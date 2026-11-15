@@ -17,6 +17,111 @@ data class ProviderTrack(
     val isrc: String? = null,
     val artworkUrl: String? = null,
     val providerId: String = "",
+    /** Identificador de elemento de una playlist remota, distinto del videoId. */
+    val remoteSetVideoId: String? = null,
+)
+
+/** Si una colección es un álbum, una lista, un artista o una categoría. */
+enum class ProviderCollectionKind(val wire: String) {
+    ALBUM("album"),
+    PLAYLIST("playlist"),
+    ARTIST("artist"),
+    CATEGORY("category"),
+    ;
+
+    companion object {
+        fun fromWire(value: String): ProviderCollectionKind = when (value.trim().lowercase()) {
+            "playlist", "lista", "list" -> PLAYLIST
+            "artist", "artista" -> ARTIST
+            "category", "categoria", "categoría", "mood", "moods" -> CATEGORY
+            else -> ALBUM
+        }
+    }
+}
+
+/**
+ * Un álbum o una lista que aparece junto a las canciones.
+ *
+ * No es una pista: todavía no se puede reproducir directamente, pero sirve
+ * para que la búsqueda enseñe el mismo catálogo que YouTube Music y no solo
+ * una lista plana de canciones.
+ */
+data class ProviderCollection(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val artworkUrl: String? = null,
+    val kind: ProviderCollectionKind = ProviderCollectionKind.ALBUM,
+    val providerId: String = "",
+    /** El `params` del `browseEndpoint`, para artistas y categorías. */
+    val params: String? = null,
+)
+
+/** El artista que encabeza la búsqueda, con su foto y su descripción. */
+data class ProviderArtist(
+    val name: String,
+    val subtitle: String = "",
+    val artworkUrl: String? = null,
+    val id: String? = null,
+    val providerId: String = "",
+)
+
+/** Todo lo que puede devolver una búsqueda de catálogo. */
+data class ProviderSearchResult(
+    val tracks: List<ProviderTrack> = emptyList(),
+    val albums: List<ProviderCollection> = emptyList(),
+    val playlists: List<ProviderCollection> = emptyList(),
+    val artist: ProviderArtist? = null,
+) {
+    /** ¿No hay nada que pintar? */
+    val isEmpty: Boolean
+        get() = tracks.isEmpty() && albums.isEmpty() && playlists.isEmpty() && artist == null
+}
+
+/** Una tarjeta del catálogo de Inicio de un proveedor. */
+data class ProviderHomeItem(
+    val title: String,
+    val subtitle: String = "",
+    val artworkUrl: String? = null,
+    /** La pista, si la tarjeta se puede reproducir directamente. */
+    val track: ProviderTrack? = null,
+    /** La ficha, si la tarjeta abre un álbum, una lista o un artista. */
+    val collection: ProviderCollection? = null,
+    val kind: String = "track",
+)
+
+/** Una sección del catálogo de Inicio. */
+data class ProviderHomeShelf(
+    val title: String,
+    val subtitle: String = "",
+    val items: List<ProviderHomeItem> = emptyList(),
+)
+
+/** El catálogo de Inicio completo de un proveedor. */
+data class ProviderHomeFeed(
+    val shelves: List<ProviderHomeShelf> = emptyList(),
+    val continuation: String? = null,
+) {
+    val isEmpty: Boolean get() = shelves.isEmpty()
+}
+
+/**
+ * Biblioteca remota de YouTube Music para la cuenta activa.
+ *
+ * Las playlists y álbumes guardados proceden de la biblioteca de la cuenta;
+ * las estanterías recomendadas proceden del Inicio personalizado de YouTube.
+ */
+data class ProviderYoutubeLibrary(
+    val playlists: List<ProviderCollection> = emptyList(),
+    val albums: List<ProviderCollection> = emptyList(),
+    val artists: List<ProviderCollection> = emptyList(),
+    val recommendationShelves: List<ProviderHomeShelf> = emptyList(),
+)
+
+/** Una página de búsqueda con el token para pedir la siguiente. */
+data class ProviderSearchPage(
+    val result: ProviderSearchResult = ProviderSearchResult(),
+    val continuation: String? = null,
 )
 
 /**
@@ -113,6 +218,25 @@ interface MetadataProvider {
 interface TrackSearchProvider {
     /** Las pistas que el proveedor encuentra para una consulta. */
     fun searchTracks(query: String, limit: Int): List<ProviderTrack>
+
+    /**
+     * El catálogo que el proveedor encuentra para una consulta.
+     *
+     * Por defecto solo devuelve pistas: así una extensión antigua sigue
+     * funcionando sin cambios. Las que sepan devolver álbumes, listas o
+     * artista lo sobrescriben.
+     */
+    fun searchCatalog(query: String, limit: Int): ProviderSearchResult =
+        ProviderSearchResult(tracks = searchTracks(query, limit))
+
+    /**
+     * Las pistas de un álbum o una lista.
+     *
+     * No todas las extensiones saben abrir una colección; las que no, dejan
+     * la lista vacía y la app enseña la ficha sin pistas. El identificador es
+     * el mismo que devolvió [searchCatalog] en [ProviderCollection.id].
+     */
+    fun getCollectionTracks(collectionId: String): List<ProviderTrack> = emptyList()
 }
 
 /** Fuentes de audio que se pueden reproducir. */

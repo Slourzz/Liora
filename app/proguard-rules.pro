@@ -1,7 +1,14 @@
-// Reglas de ProGuard/R8 para el módulo :app
-//
-// AGP 9 exige que los archivos declarados en proguardFiles existan.
-// Añade aquí reglas -keep cuando integres librerías que usen reflexión.
+# Reglas de ProGuard/R8 para el módulo :app
 
-# Conserva los nombres de las clases del modelo (usadas por serialización/reflexión futura)
--keep class com.liora.android.data.model.** { *; }
+# Mozilla Rhino JS (Requiere reflexión para evaluar el código de YouTube Music)
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.** { *; }
+-dontwarn org.mozilla.javascript.**
+
+# Ktor y Kotlinx Serialization (Para decodificar los JSON de InnerTubeX)
+-keepattributes *Annotation*, InnerClasses
+-keep class kotlinx.serialization.** { *; }
+-keep @kotlinx.serialization.Serializable class * { *; }
+
+# InnerTubeX (Asegura que las clases del resolutor no desaparezcan)
+-keep class com.github.innertubex.** { *; }

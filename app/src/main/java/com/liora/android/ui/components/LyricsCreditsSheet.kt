@@ -24,7 +24,6 @@ import com.liora.android.R
 import com.liora.android.data.model.LyricsAttribution
 import com.liora.android.data.model.LyricsContributor
 import com.styropyr0.prismal.PrismalBackdrop
-import com.styropyr0.prismal.components.PrismalGlassBottomSheet
 
 /**
  * Hoja de créditos: de dónde viene la letra y quién la subió o la creó.
@@ -41,7 +40,7 @@ fun LyricsCreditsSheet(
 ) {
     val uriHandler = LocalUriHandler.current
 
-    PrismalGlassBottomSheet(
+    LioraGlassBottomSheet(
         visible = true,
         onDismissRequest = onDismiss,
         backdrop = backdrop,

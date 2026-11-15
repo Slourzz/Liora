@@ -13,15 +13,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.liora.android.data.cache.PlaybackCache
+import com.liora.android.debug.LioraJankDiagnostics
 import com.liora.android.data.identification.SongIdentificationRepository
 import com.liora.android.data.lyrics.AppleMusicLyricsRepository
 import com.liora.android.data.lyrics.LioraLyricsRepository
 import com.liora.android.data.lyrics.LyricsStore
 import com.liora.android.data.lyrics.LyricsTranslationRepository
 import com.liora.android.data.lyrics.SpicyLyricsRepository
-import com.liora.android.data.prefs.LioraPrefs
 import com.liora.android.data.repository.MediaRepository
-import com.liora.android.extensions.ExtensionsService
 import com.liora.android.ui.LioraApp
 import com.liora.android.ui.viewmodel.MusicViewModel
 import kotlinx.coroutines.launch
@@ -47,10 +46,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val repository = MediaRepository(applicationContext)
-        val prefs = LioraPrefs(applicationContext)
-        // El sistema de extensiones: el motor, el instalador y el registro de
-        // proveedores. Las extensiones ya instaladas se cargan al abrir la app.
-        val extensions = ExtensionsService(applicationContext, prefs)
+        val app = application as LioraApplication
+        val prefs = app.prefs
+        // El sistema de extensiones es único para toda la app: la actividad, el
+        // reproductor y el servicio de descargas comparten los mismos
+        // proveedores ya cargados.
+        val extensions = app.extensions
         viewModel = MusicViewModel(
             repository = repository,
             prefs = prefs,
@@ -63,11 +64,13 @@ class MainActivity : ComponentActivity() {
             ),
             translationRepository = LyricsTranslationRepository(applicationContext),
             extensions = extensions,
+            appContext = applicationContext,
         )
         viewModel.initializeMediaController(this)
 
         lifecycleScope.launch {
-            runCatching { extensions.loadInstalled() }
+            app.awaitExtensionsLoaded()
+            viewModel.onExtensionsLoaded()
         }
 
         audioPermissionState.value = checkAudioPermission()
@@ -84,6 +87,22 @@ class MainActivity : ComponentActivity() {
                 onRequestPermissions = { requestPermissions() },
             )
         }
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        // JankStats necesita que la Window ya esté activa y tenga DecorView.
+        LioraJankDiagnostics.start(window)
+    }
+
+    override fun onPause() {
+        LioraJankDiagnostics.stop()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        LioraJankDiagnostics.stop()
+        super.onDestroy()
     }
 
     private fun checkAudioPermission(): Boolean {

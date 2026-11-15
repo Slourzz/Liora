@@ -52,6 +52,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.chrisbanes.haze.HazeState
+import com.liora.android.ui.components.glassSource
+import com.liora.android.ui.components.TopFadeBlur
 import androidx.compose.ui.unit.sp
 import com.liora.android.extensions.ExtensionsService
 import com.liora.android.extensions.model.ExtensionException
@@ -72,6 +75,7 @@ private val SectionShape = RoundedCornerShape(24.dp)
 fun ExtensionsScreen(
     service: ExtensionsService,
     onBack: () -> Unit,
+    hazeState: HazeState,
     bottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
@@ -100,8 +104,9 @@ fun ExtensionsScreen(
 
     LaunchedEffect(Unit) { refresh() }
 
+    Box(modifier = modifier.fillMaxSize()) {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .padding(top = 92.dp, bottom = 92.dp + bottomPadding),
     ) {
@@ -256,6 +261,13 @@ fun ExtensionsScreen(
                 )
             }
         }
+    }
+
+        TopFadeBlur(
+            hazeState = hazeState,
+            pageColor = MaterialTheme.colorScheme.background,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
 
     if (settingsDialog && configuring != null) {

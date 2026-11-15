@@ -79,26 +79,35 @@ class PolicyHttpDataSource(
     override fun open(dataSpec: DataSpec): Long {
         currentUrl = dataSpec.uri.toString()
         redirects = 0
+        val start = dataSpec.position.coerceAtLeast(0L)
+        val requestedLength =
+            if (dataSpec.length == C.LENGTH_UNSET.toLong()) -1L else dataSpec.length
+        val providerHeaders = ProviderSourceRegistry.headersFor(dataSpec.uri.toString()).orEmpty()
+        val providerRequestsRange = providerHeaders.keys.any { it.equals("Range", ignoreCase = true) }
         while (true) {
             policy.rejectionReason(currentUrl)?.let { throw IOException(it) }
             val isSameHost = hostOf(currentUrl) == hostOf(dataSpec.uri.toString())
-            val headers = ProviderSourceRegistry.headersFor(dataSpec.uri.toString()).orEmpty()
-            val sent = if (isSameHost) {
-                headers
+            val headers = if (isSameHost) {
+                providerHeaders
             } else {
                 // A otro dominio no viajan las cabeceras sensibles.
-                headers.filterKeys { it.lowercase() !in policy.sensitiveHeaders }
+                providerHeaders.filterKeys { it.lowercase() !in policy.sensitiveHeaders }
             }
             // La sesion del usuario viaja con la peticion: sin ella, algunos
             // servidores no sirven el archivo.
-            val withSession = sessionHeaders(currentUrl, sent)
+            val withSession = sessionHeaders(currentUrl, headers)
+            val sent = LinkedHashMap<String, String>()
+            for ((key, value) in withSession) {
+                if (!key.equals("Range", ignoreCase = true)) sent[key] = value
+            }
+            rangeFor(start, requestedLength, providerRequestsRange)?.let { sent["Range"] = it }
 
             val open = URI(currentUrl).toURL().openConnection() as HttpURLConnection
             open.connectTimeout = CONNECT_TIMEOUT_MS
             open.readTimeout = READ_TIMEOUT_MS
             open.instanceFollowRedirects = false
             open.setRequestProperty("Accept-Encoding", "identity")
-            for ((key, value) in withSession) open.setRequestProperty(key, value)
+            for ((key, value) in sent) open.setRequestProperty(key, value)
 
             val status = open.responseCode
             val location = open.getHeaderField("Location")
@@ -117,19 +126,63 @@ class PolicyHttpDataSource(
             if (status !in 200..299) {
                 com.liora.android.extensions.ExtLog.w(
                     "La fuente de audio respondió $status (${hostOf(currentUrl)}), " +
-                        "con sesión: ${withSession.containsKey("Cookie")}, " +
-                        "cabeceras: ${withSession.keys.joinToString()}",
+                        "rango: ${sent["Range"] ?: "sin rango"}, " +
+                        "con sesión: ${sent.containsKey("Cookie")}, " +
+                        "cabeceras: ${sent.keys.joinToString()}",
                 )
                 open.disconnect()
                 throw IOException("La fuente de audio respondió con el código $status")
             }
 
+            val input = open.inputStream
+            var length = open.contentLengthLong
+            if (status == HttpURLConnection.HTTP_PARTIAL) {
+                // El servidor ha respetado el rango. Si no mandó longitud,
+                // se usa la que pidió Media3 (o se deja desconocida).
+                if (length < 0L && requestedLength >= 0L) length = requestedLength
+            } else if (start > 0L) {
+                // El servidor ignoró el Range y mandó el fichero entero:
+                // se saltan los bytes ya reproducidos.
+                skipFully(input, start)
+                if (length >= 0L) length = (length - start).coerceAtLeast(0L)
+            }
+
             connection = open
-            stream = open.inputStream
+            stream = input
             open.headerFields.forEach { (key, values) ->
                 if (key != null) responseHeaders[key] = values
             }
-            return open.contentLengthLong
+            return length
+        }
+    }
+
+    /**
+     * La cabecera `Range` que corresponde a lo que pide Media3.
+     *
+     * Si la fuente ya pedía rangos (algunos clientes de YouTube los exigen),
+     * se conserva el rango completo al abrir por primera vez. En las
+     * aperturas siguientes se pide exactamente desde la posición actual.
+     */
+    private fun rangeFor(start: Long, length: Long, providerRequestsRange: Boolean): String? {
+        if (start <= 0L && length < 0L) {
+            return if (providerRequestsRange) "bytes=0-" else null
+        }
+        val end = if (length >= 0L) start + length - 1L else null
+        return if (end != null && end >= start) {
+            "bytes=$start-$end"
+        } else {
+            "bytes=$start-"
+        }
+    }
+
+    /** Descarta exactamente [count] bytes del flujo. */
+    private fun skipFully(input: InputStream, count: Long) {
+        var remaining = count
+        val scratch = ByteArray(8 * 1024)
+        while (remaining > 0L) {
+            val read = input.read(scratch, 0, minOf(scratch.size.toLong(), remaining).toInt())
+            if (read < 0) throw IOException("La fuente terminó antes de la posición pedida")
+            remaining -= read
         }
     }
 
@@ -156,6 +209,11 @@ class PolicyHttpDataSource(
                 host.endsWith(".googlevideo.com") -> SessionStore.YOUTUBE
             else -> null
         } ?: return headers
+        if (service == SessionStore.YOUTUBE) {
+            val sessionHeaders = store.youtubeHeaders("https://music.youtube.com")
+            if (sessionHeaders.isEmpty()) return headers
+            return headers.toMutableMap().apply { putAll(sessionHeaders) }
+        }
         val cookie = store.cookieHeader(service) ?: return headers
         val result = headers.toMutableMap()
         result["Cookie"] = cookie

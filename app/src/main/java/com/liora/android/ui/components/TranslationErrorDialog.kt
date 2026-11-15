@@ -18,7 +18,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.styropyr0.prismal.PrismalBackdrop
-import com.styropyr0.prismal.components.PrismalGlassDialog
 
 /**
  * Diálogo de error de la traducción: un panel de cristal en el centro de la
@@ -34,7 +33,7 @@ fun TranslationErrorDialog(
     backdrop: PrismalBackdrop,
     modifier: Modifier = Modifier,
 ) {
-    PrismalGlassDialog(
+    LioraGlassDialog(
         visible = true,
         onDismissRequest = onDismiss,
         backdrop = backdrop,

@@ -1,5 +1,7 @@
 package com.liora.android.ui.components
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -7,6 +9,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -27,26 +30,41 @@ fun GlassTopBar(
     modifier: Modifier = Modifier,
     navigationIcon: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
+    showTopFadeBlur: Boolean = true,
 ) {
-    TopAppBar(
-        title = {
-            Text(
-                text = title,
-                fontWeight = FontWeight.SemiBold,
+    Box(modifier = modifier.fillMaxWidth()) {
+        // En pantallas sencillas la barra puede montar el blur por sí misma.
+        // Pantallas con un chrome propio pueden dibujarlo como capa hermana.
+        if (showTopFadeBlur) {
+            TopFadeBlur(
+                hazeState = hazeState,
+                pageColor = MaterialTheme.colorScheme.background,
+                modifier = Modifier.align(Alignment.TopCenter),
             )
-        },
-        navigationIcon = { navigationIcon?.invoke() },
-        actions = actions,
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = Color.Transparent,
-            scrolledContainerColor = Color.Transparent,
-        ),
-        modifier = modifier.lioraGlass(
-            liquidGlass = liquidGlass,
-            backdrop = backdrop,
-            hazeState = hazeState,
-            surfaceColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
-            shape = RectangleShape,
-        ),
-    )
+        }
+
+        TopAppBar(
+            title = {
+                Text(
+                    text = title,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            navigationIcon = { navigationIcon?.invoke() },
+            actions = actions,
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = Color.Transparent,
+                scrolledContainerColor = Color.Transparent,
+            ),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .lioraGlass(
+                    liquidGlass = liquidGlass,
+                    backdrop = backdrop,
+                    hazeState = hazeState,
+                    surfaceColor = lioraGlassTint(),
+                    shape = RectangleShape,
+                ),
+        )
+    }
 }

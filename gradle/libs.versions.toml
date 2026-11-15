@@ -13,9 +13,16 @@ startup = "1.2.0"
 rhino = "1.7.15.1"
 junit = "4.13.2"
 json = "20231013"
+ktor = "2.3.12"
+kotlinxSerialization = "1.6.3"
+kotlinxCoroutines = "1.8.1"
+metrics = "1.0.0-alpha04"
+documentfile = "1.0.1"
+desugarJdk = "2.0.4"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycleRuntimeKtx" }
 androidx-lifecycle-viewmodel-compose = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "lifecycleRuntimeKtx" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
@@ -40,12 +47,22 @@ haze = { group = "dev.chrisbanes.haze", name = "haze", version.ref = "haze" }
 haze-blur = { group = "dev.chrisbanes.haze", name = "haze-blur", version.ref = "haze" }
 haze-blur-materials = { group = "dev.chrisbanes.haze", name = "haze-blur-materials", version.ref = "haze" }
 
-# Backdrop (cristal líquido de Kyant0)
-backdrop = { group = "io.github.kyant0", name = "backdrop", version.ref = "backdrop" }
-
 # Motor JavaScript de las extensiones. Rhino es Java puro: sin JNI, sin
 # binarios nativos y con un límite de instrucciones real para los tiempos.
 mozilla-rhino = { group = "org.mozilla", name = "rhino", version.ref = "rhino" }
+
+# Red y serializacion
+ktor-client-core = { group = "io.ktor", name = "ktor-client-core", version.ref = "ktor" }
+ktor-client-okhttp = { group = "io.ktor", name = "ktor-client-okhttp", version.ref = "ktor" }
+ktor-client-content-negotiation = { group = "io.ktor", name = "ktor-client-content-negotiation", version.ref = "ktor" }
+ktor-serialization-kotlinx-json = { group = "io.ktor", name = "ktor-serialization-kotlinx-json", version.ref = "ktor" }
+kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
+kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "kotlinxCoroutines" }
+innertubex = { group = "com.github.MetrolistGroup.innertubex", name = "innertubex-android", version = "v0.10.0" }
+androidx-metrics-performance = { group = "androidx.metrics", name = "metrics-performance", version.ref = "metrics" }
+
+# Desugaring
+desugar-jdk-libs = { group = "com.android.tools", name = "desugar_jdk_libs", version.ref = "desugarJdk" }
 
 # Pruebas
 junit = { group = "junit", name = "junit", version.ref = "junit" }

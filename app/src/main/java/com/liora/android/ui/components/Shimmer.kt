@@ -1,14 +1,14 @@
 package com.liora.android.ui.components
 
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -18,6 +18,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
+
+/**
+ * Allows scrollable pages to suspend decorative artwork motion while the user
+ * is actively scrolling. The default keeps existing shimmer behavior in places
+ * that do not provide a scroll policy.
+ */
+val LocalShimmerMotionEnabled = compositionLocalOf { true }
 
 /**
  * La banda de luz: el brillo que recorre el contenido mientras espera.
@@ -38,42 +45,54 @@ import androidx.compose.ui.graphics.drawscope.rotate
  * @param baseAlpha cuán apagado queda el contenido bajo el brillo.
  */
 fun Modifier.shimmerBand(travel: () -> Float, baseAlpha: Float = 0.34f): Modifier =
-    drawWithContent {
+    drawWithCache {
+        // La geometría no depende de la posición animada de la banda. Se
+        // prepara una vez por tamaño, en lugar de asignar objetos en cada frame.
         val w = size.width
+        val bounds = Rect(Offset.Zero, size)
         val bandHalf = w * 0.35f
-        val center = w * travel()
+        val bandTopLeft = Offset(-w * 2f, -w * 2f)
+        val bandSize = Size(w * 4f, w * 4f)
+        val pivot = Offset(w / 2f, size.height / 2f)
+        val baseLayerPaint = Paint().apply { alpha = baseAlpha }
+        val highlightLayerPaint = Paint()
+        val bandColors = listOf(
+            Color.Transparent,
+            Color.Transparent,
+            Color.White.copy(alpha = 0.95f),
+            Color.Transparent,
+            Color.Transparent,
+        )
 
-        // La base: el contenido se ve, pero sin brillo.
-        drawIntoCanvas { canvas ->
-            canvas.saveLayer(Rect(Offset.Zero, size), Paint().apply { alpha = baseAlpha })
-            drawContent()
-            canvas.restore()
-        }
+        onDrawWithContent {
+            val center = w * travel()
 
-        // Y la banda por encima, recortada con la forma del contenido.
-        drawIntoCanvas { canvas ->
-            canvas.saveLayer(Rect(Offset.Zero, size), Paint())
-            drawContent()
-            rotate(degrees = 45f, pivot = Offset(w / 2f, size.height / 2f)) {
-                val band = Brush.horizontalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        Color.Transparent,
-                        Color.White.copy(alpha = 0.95f),
-                        Color.Transparent,
-                        Color.Transparent,
-                    ),
-                    startX = center - bandHalf,
-                    endX = center + bandHalf,
-                )
-                drawRect(
-                    brush = band,
-                    topLeft = Offset(-w * 2f, -w * 2f),
-                    size = Size(w * 4f, w * 4f),
-                    blendMode = BlendMode.SrcIn,
-                )
+            // La base: el contenido se ve, pero sin brillo.
+            drawIntoCanvas { canvas ->
+                canvas.saveLayer(bounds, baseLayerPaint)
+                drawContent()
+                canvas.restore()
             }
-            canvas.restore()
+
+            // La segunda pasada conserva la máscara SrcIn de la forma original.
+            drawIntoCanvas { canvas ->
+                canvas.saveLayer(bounds, highlightLayerPaint)
+                drawContent()
+                rotate(degrees = 45f, pivot = pivot) {
+                    val band = Brush.horizontalGradient(
+                        colors = bandColors,
+                        startX = center - bandHalf,
+                        endX = center + bandHalf,
+                    )
+                    drawRect(
+                        brush = band,
+                        topLeft = bandTopLeft,
+                        size = bandSize,
+                        blendMode = BlendMode.SrcIn,
+                    )
+                }
+                canvas.restore()
+            }
         }
     }
 
@@ -86,16 +105,28 @@ fun Modifier.shimmerBand(travel: () -> Float, baseAlpha: Float = 0.34f): Modifie
  * salto al final del bucle.
  */
 @Composable
-fun Modifier.shimmerWhileWorking(durationMs: Int = 1400): Modifier {
-    val transition = rememberInfiniteTransition(label = "brillo de trabajo")
-    val travel = transition.animateFloat(
-        initialValue = -1.3f,
-        targetValue = 1.3f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMs, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "banda de luz",
-    )
-    return shimmerBand(travel = { travel.value })
+fun Modifier.shimmerWhileWorking(
+    durationMs: Int = 1400,
+    baseAlpha: Float = 0.34f,
+): Modifier {
+    val motionEnabled = LocalShimmerMotionEnabled.current
+    // Animatable conserva la posición si el scroll suspende el brillo; al
+    // reanudarse continúa desde ese punto en lugar de reiniciar visualmente.
+    val travel = remember { Animatable(-1.3f) }
+
+    LaunchedEffect(motionEnabled, durationMs) {
+        if (!motionEnabled) return@LaunchedEffect
+
+        while (true) {
+            val remaining = ((1.3f - travel.value) / 2.6f).coerceIn(0f, 1f)
+            val remainingDuration = (durationMs * remaining).toInt().coerceAtLeast(1)
+            travel.animateTo(
+                targetValue = 1.3f,
+                animationSpec = tween(remainingDuration, easing = LinearEasing),
+            )
+            travel.snapTo(-1.3f)
+        }
+    }
+
+    return shimmerBand(travel = { travel.value }, baseAlpha = baseAlpha)
 }

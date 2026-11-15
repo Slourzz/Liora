@@ -48,22 +48,34 @@ class AudioSourceAdapter(context: Context) {
      * contaminar a otra ni a la música local.
      *
      * @param trackId el identificador de la pista en el proveedor.
+     * @param album nombre del álbum, cuando el proveedor lo conoce.
+     * @param durationMs duración de la pista, para la notificación y la sesión.
+     * @param artworkUri portada remota o local, si se conoce.
      */
-    fun toMediaItem(source: AudioSource, trackId: String, title: String, artist: String): MediaItem {
+    fun toMediaItem(
+        source: AudioSource,
+        trackId: String,
+        title: String,
+        artist: String,
+        album: String = "",
+        durationMs: Long = 0L,
+        artworkUri: Uri? = null,
+    ): MediaItem {
         val resolved = resolve(source)
         if (resolved.headers.isNotEmpty()) {
             ProviderSourceRegistry.register(resolved.url, resolved.headers)
         }
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(artist)
+            .setAlbumTitle(album)
+            .setArtworkUri(artworkUri)
+            .setIsPlayable(resolved.kind != AudioSourceKind.SAMPLE)
+        if (durationMs > 0L) metadata.setDurationMs(durationMs)
         return MediaItem.Builder()
             .setUri(resolved.url)
             .setMediaId(trackId)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(title)
-                    .setArtist(artist)
-                    .setIsPlayable(resolved.kind != AudioSourceKind.SAMPLE)
-                    .build(),
-            )
+            .setMediaMetadata(metadata.build())
             .build()
     }
 

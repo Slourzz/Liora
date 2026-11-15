@@ -2,6 +2,7 @@ package com.liora.android.ui.theme
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
@@ -14,9 +15,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import com.liora.android.ui.theme.Typography
 
 /**
  * Paleta de respaldo (rosa cálido de Liora) para dispositivos sin Material You
@@ -145,6 +148,7 @@ fun LioraTheme(
 
     MaterialTheme(
         colorScheme = colorScheme,
+        typography = Typography,
         content = content,
     )
 }
@@ -182,9 +186,23 @@ val ColorScheme.isDark: Boolean
 @Composable
 fun LioraSystemBars(darkTheme: Boolean) {
     val view = LocalView.current
+    // El fondo real del tema activo (no el del sistema): así la ventana que se
+    // ve detrás de Compose —y durante el arranque— nunca destella en blanco.
+    val windowBackground = MaterialTheme.colorScheme.background
+    val backgroundArgb = windowBackground.toArgb()
+    val transparent = android.graphics.Color.TRANSPARENT
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
+            window.setBackgroundDrawable(ColorDrawable(backgroundArgb))
+            @Suppress("DEPRECATION")
+            window.statusBarColor = transparent
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = transparent
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isStatusBarContrastEnforced = false
+                window.isNavigationBarContrastEnforced = false
+            }
             val controller = WindowCompat.getInsetsController(window, view)
             controller.isAppearanceLightStatusBars = !darkTheme
             controller.isAppearanceLightNavigationBars = !darkTheme

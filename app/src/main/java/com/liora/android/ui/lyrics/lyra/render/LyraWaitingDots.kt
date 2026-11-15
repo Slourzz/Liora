@@ -69,17 +69,10 @@ internal fun LyraWaitingDots(
      * desvanece. Después, el hueco que ocupan los puntos se pliega antes de
      * que la letra empiece.
      */
-    val enterHoldMs =
-        remember(gap.startMs) {
-            if (gap.startMs <= 0.0) {
-                0.0
-            } else {
-                LYRA_DOTS_ENTER_HOLD_MS
-            }
-        }
+    val enterHoldMs = 0.0
 
     val dotAnimationStartMs =
-        gap.startMs + enterHoldMs
+        gap.startMs
 
     val dotAnimationEndMs =
         max(
@@ -1141,7 +1134,7 @@ private val LyraDotsExitFadeEasing =
     )
 
 private val LYRA_DOT_DIAMETER =
-    12.25.dp
+    15.dp
 
 private val LYRA_DOT_GAP =
     2.dp
@@ -1680,46 +1673,9 @@ private class LyraAmllDotsState(
             )
         }
 
-        val cycleT =
-            (internalMs %
-                    breathePeriodMs) /
-                    breathePeriodMs
 
-        val breathing =
-            lyraAmllBreathingProgress(
-                cycleT,
-            )
 
-        val scale =
-            if (
-                breathing <=
-                0.5
-            ) {
-                1f +
-                        (
-                                breathing /
-                                        0.5
-                                )
-                            .toFloat() *
-                        (
-                                LYRA_DOTS_MAX_SCALE -
-                                        1f
-                                )
-            } else {
-                LYRA_DOTS_MAX_SCALE -
-                        (
-                                (
-                                        breathing -
-                                                0.5
-                                        ) /
-                                        0.5
-                                )
-                            .toFloat() *
-                        (
-                                LYRA_DOTS_MAX_SCALE -
-                                        LYRA_DOTS_MIN_SCALE
-                                )
-            }
+        val scale = 1f
 
         return LyraAmllDotsSnapshot(
             groupVisual =

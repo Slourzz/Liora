@@ -3,6 +3,7 @@ package com.liora.android.ui.components
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,9 +22,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -42,13 +53,45 @@ fun SongRow(
     subtitle: String? = null,
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
+    trailingContent: (@Composable () -> Unit)? = null,
+    /** Deslizar hacia la derecha añade la canción a la cola manual. */
+    onSwipeToQueue: (() -> Unit)? = null,
 ) {
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val currentSwipeAction by rememberUpdatedState(onSwipeToQueue)
+    val swipeThresholdPx = with(density) { 82.dp.toPx() }
+    var dragOffset by remember(song.id) { mutableFloatStateOf(0f) }
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer { translationX = dragOffset }
+            .pointerInput(song.id) {
+                if (currentSwipeAction != null) {
+                    detectHorizontalDragGestures(
+                        onHorizontalDrag = { _, amount ->
+                            dragOffset = (dragOffset + amount).coerceIn(0f, swipeThresholdPx * 1.3f)
+                        },
+                        onDragEnd = {
+                            if (dragOffset >= swipeThresholdPx) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                currentSwipeAction?.invoke()
+                            }
+                            dragOffset = 0f
+                        },
+                        onDragCancel = { dragOffset = 0f },
+                    )
+                }
+            }
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(
+                start = 16.dp,
+                end = if (trailingContent != null) 4.dp else 16.dp,
+                top = 8.dp,
+                bottom = 8.dp,
+            ),
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -104,5 +147,7 @@ fun SongRow(
                 modifier = Modifier.size(20.dp),
             )
         }
+
+        trailingContent?.invoke()
     }
 }

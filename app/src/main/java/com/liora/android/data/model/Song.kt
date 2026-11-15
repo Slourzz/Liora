@@ -14,24 +14,28 @@ data class Song(
     val folder: String,
     /** Alarmas, timbres o avisos del teléfono; Ajustes puede ocultarlos. */
     val systemSound: Boolean = false,
-    /**
-     * Id de Spotify de la pista, cuando la fuente lo trae. Spicy Lyrics lo usa
-     * como primera vía; si falta, la app cae a Apple Music sin fallar.
-     */
+    /** Id de Spotify de la pista, cuando la fuente lo trae. */
     val spotifyTrackId: String? = null,
-    /**
-     * Las letras de la canción, cuando ya están guardadas con ella.
-     *
-     * Viajan dentro de la propia pista: en cuanto una fuente entrega la letra
-     * se guarda con la canción y a partir de ahí ya no hay que buscarla otra
-     * vez. Va nulo mientras nadie la ha buscado todavía.
-     */
+    /** Letras guardadas con la canción; nulo hasta que se obtienen. */
     val lyrics: LyricsResult? = null,
+    /** Unix timestamp de MediaStore (segundos); invalida la caché si cambia el archivo. */
+    val dateModified: Long = 0L,
+    /**
+     * Intérprete del álbum. MediaStore puede dejar ARTIST vacío en algunas pistas;
+     * este campo permite usar ALBUM_ARTIST como respaldo sin perder el artista
+     * específico de la pista cuando sí está disponible.
+     */
+    val albumArtist: String = "",
 ) {
+    /** Artista válido para la interfaz, evitando etiquetas genéricas del catálogo. */
+    val displayArtist: String
+        get() = firstUsableArtist(artist, albumArtist)
 
-    /** "Artista • Álbum" sin partes vacías, listo para los subtítulos. */
+    /** "Artista • Álbum" sin partes vacías, listo para subtítulos. */
     val subtitle: String
-        get() = listOf(artist, album)
-            .filter { it.isNotBlank() }
+        get() = listOf(displayArtist, album)
+            .map(String::trim)
+            .filter(String::isNotBlank)
+            .distinctBy { it.lowercase() }
             .joinToString(" • ")
 }

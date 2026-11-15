@@ -1,4 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.LioraAndroid" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- Tema de la ventana en modo claro. La app puede forzar claro/oscuro
+         desde Ajustes; este tema cubre el arranque y lo que se ve antes de
+         que Compose pinte. -->
+    <style name="Theme.LioraAndroid" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/liora_window_background</item>
+        <item name="android:colorBackground">@color/liora_window_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
 </resources>

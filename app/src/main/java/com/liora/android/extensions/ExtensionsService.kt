@@ -20,8 +20,10 @@ import com.liora.android.extensions.repository.CatalogEntry
 import com.liora.android.extensions.repository.RepositoryManager
 import com.liora.android.extensions.repository.RepositoryStore
 import com.liora.android.extensions.runtime.ExtensionHostApi
+import com.liora.android.extensions.session.AccountManager
 import com.liora.android.extensions.session.SessionStore
 import com.liora.android.extensions.runtime.JsExtensionRuntime
+import com.liora.android.extensions.youtube.YoutubeResolver
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,8 +58,22 @@ class ExtensionsService(
     /** El registro de proveedores aportados por las extensiones. */
     val registry = ProviderRegistry()
 
-    /** El uso de esos proveedores. */
-    val providers = ProviderManager(registry)
+    /** Las sesiones de cuenta que el usuario ha iniciado. */
+    val sessions = SessionStore(appContext)
+
+    /** El resolutor nativo de YouTube Music, compartido por las extensiones. */
+    val youtube = YoutubeResolver(sessions)
+
+    /** Login, validación y selección de las cuentas/canales de YouTube Music. */
+    val accounts = AccountManager(sessions, youtube)
+
+    /**
+     * El uso de esos proveedores.
+     *
+     * YouTube Music va por el motor nativo; las demás extensiones siguen
+     * pasando por su runtime de JavaScript.
+     */
+    val providers = ProviderManager(registry, youtube)
 
     /** Los repositorios que el usuario ha añadido. */
     val repositories = RepositoryManager(
@@ -74,11 +90,19 @@ class ExtensionsService(
     /** El instalador de extensiones. */
     val installer = ExtensionInstaller(rootDir, http, PackageValidator(appVersion()))
 
-    /** El gestor de descargas de audio. */
-    val downloads = DownloadManager(appContext)
-
-    /** Las sesiones de cuenta que el usuario ha iniciado. */
-    val sessions = SessionStore(appContext)
+    /**
+     * El gestor de descargas de audio.
+     *
+     * La URL se resuelve por el camino nativo cuando existe y el archivo se
+     * baja con el cliente de la app, no con el hilo de la extensión.
+     */
+    val downloads = DownloadManager(
+        context = appContext,
+        http = http,
+        sourceResolver = { provider, trackId, quality ->
+            providers.downloadSource(provider, trackId, quality)
+        },
+    )
 
     /** El adaptador que traduce las fuentes de los proveedores a Media3. */
     val audio = AudioSourceAdapter(appContext)
@@ -94,15 +118,17 @@ class ExtensionsService(
     /** Los repositorios añadidos. */
     fun repositories(): List<String> = repositories.repositories()
 
-    /** El catálogo de extensiones disponibles. */
+    /** El catálogo de extensiones disponibles; YouTube Music ya forma parte de Liora. */
     suspend fun catalog(): List<CatalogEntry> =
-        repositories.catalog(installedVersions())
+        repositories.catalog(installedVersions()).filterNot { it.id.equals(BUILTIN_YOUTUBE_ID, true) }
 
     // --------------------------------------------------------------- catálogo
 
     /** Las extensiones instaladas y su versión. */
     fun installedVersions(): Map<String, String> =
-        installer.installed().associate { it.id to it.version }
+        installer.installed()
+            .filterNot { it.id.equals(BUILTIN_YOUTUBE_ID, ignoreCase = true) }
+            .associate { it.id to it.version }
 
     /** Las extensiones instaladas, con su estado. */
     fun installedEntries(): List<ProviderEntry> = registry.all()
@@ -117,6 +143,12 @@ class ExtensionsService(
      * el usuario vea qué pasa sin que la app se rompa.
      */
     suspend fun install(entry: RegistryExtension): ProviderEntry = withContext(Dispatchers.IO) {
+        if (entry.id.equals(BUILTIN_YOUTUBE_ID, ignoreCase = true)) {
+            throw ExtensionException.NotSupported(
+                BUILTIN_YOUTUBE_ID,
+                "instalar como extensión (YouTube Music ya viene integrado en Liora)",
+            )
+        }
         val manifest = installer.install(entry)
         load(manifest)
     }
@@ -150,6 +182,7 @@ class ExtensionsService(
      */
     suspend fun setExtensionSettings(extensionId: String, values: Map<String, String>) =
         withContext(Dispatchers.IO) {
+            if (extensionId.equals(BUILTIN_YOUTUBE_ID, ignoreCase = true)) return@withContext
             prefs.extensionSettings = prefs.extensionSettings + (extensionId to values)
             registry.find(extensionId)?.runtime?.unload()
             registry.unregister(extensionId)
@@ -169,6 +202,7 @@ class ExtensionsService(
      */
     suspend fun reloadSessionUsers(service: String) = withContext(Dispatchers.IO) {
         for (manifest in installer.installed()) {
+            if (manifest.id.equals(BUILTIN_YOUTUBE_ID, ignoreCase = true)) continue
             if (!manifest.permissions.allowsSession(service)) continue
             registry.find(manifest.id)?.runtime?.unload()
             registry.unregister(manifest.id)
@@ -177,8 +211,10 @@ class ExtensionsService(
     }
 
     /** El manifiesto de una extensión instalada. */
-    fun manifestOf(extensionId: String): ExtensionManifest? =
-        installer.installed().firstOrNull { it.id == extensionId }
+    fun manifestOf(extensionId: String): ExtensionManifest? {
+        if (extensionId.equals(BUILTIN_YOUTUBE_ID, ignoreCase = true)) return null
+        return installer.installed().firstOrNull { it.id == extensionId }
+    }
 
     /**
      * Carga las extensiones instaladas.
@@ -189,6 +225,15 @@ class ExtensionsService(
     suspend fun loadInstalled(): List<ProviderEntry> = withContext(Dispatchers.IO) {
         val loaded = mutableListOf<ProviderEntry>()
         for (manifest in installer.installed()) {
+            if (manifest.id.equals(BUILTIN_YOUTUBE_ID, ignoreCase = true)) {
+                // Migración: la antigua extensión JS `ytmusic` ya no participa.
+                // El motor Innertube integrado sigue usando el id estable `ytmusic`
+                // para reconocer las pistas y las playlists ya guardadas.
+                registry.find(manifest.id)?.runtime?.unload()
+                registry.unregister(manifest.id)
+                installer.remove(manifest.id)
+                continue
+            }
             val entry = load(manifest)
             loaded += entry
         }
@@ -221,6 +266,7 @@ class ExtensionsService(
                         manifest = manifest,
                         http = http,
                         sessions = sessions,
+                        youtube = youtube,
                     ),
                 ),
                 enabled = false,
@@ -238,6 +284,7 @@ class ExtensionsService(
             assetResolver = { name -> resolveAsset(name) },
             logger = { message -> Log.i("LioraExt", message) },
             sessions = sessions,
+            youtube = youtube,
             // Carpetas donde la extension puede escribir: la de sus datos, la
             // de los temporales de descarga y la de las descargas ya hechas.
             extraRoots = listOf(
@@ -310,4 +357,9 @@ class ExtensionsService(
 
     /** Los proveedores de un tipo, para la interfaz. */
     fun providers(type: ProviderType): List<ProviderEntry> = registry.providers(type)
+
+    private companion object {
+        const val BUILTIN_YOUTUBE_ID = "ytmusic"
+    }
+
 }

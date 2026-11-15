@@ -151,9 +151,9 @@ internal object LyraAnimationSpec {
 
     const val COMPACT_BREAKPOINT_PX = 520f
 
-    const val COMPACT_FONT_SIZE_PX = 28f
+    const val COMPACT_FONT_SIZE_PX = 34f
     const val COMPACT_BACKGROUND_VOCAL_FONT_SIZE = 0.857f
-    const val COMPACT_LINE_SPACING_PX = 20f
+    const val COMPACT_LINE_SPACING_PX = 17f
 
     const val COMPACT_SELECTED_POSITION = 0.18f
 

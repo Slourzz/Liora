@@ -2,14 +2,17 @@ package com.liora.android.extensions.runtime
 
 import android.content.Context
 import com.liora.android.extensions.model.ExtensionManifest
+import com.liora.android.extensions.model.ProviderType
 import com.liora.android.extensions.net.HttpClient
 import com.liora.android.extensions.net.NetworkPolicy
 import com.liora.android.extensions.net.hostOf
 import com.liora.android.extensions.session.SessionStore
+import com.liora.android.extensions.youtube.YoutubeResolver
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -49,6 +52,15 @@ class ExtensionHostApi(
      * el manifiesto pide esa sesión y el dominio está permitido.
      */
     private val sessions: SessionStore? = null,
+    /**
+     * El resolutor nativo de YouTube Music.
+     *
+     * Es el mismo motor que usa BitChord: elige un cliente de InnerTube,
+     * descifra la firma con QuickJS y comprueba que la URL firmada responde
+     * de verdad. La extensión solo recibe la URL y sus cabeceras; las cookies
+     * siguen siendo de la app.
+     */
+    private val youtube: YoutubeResolver? = null,
 ) {
 
     /** El directorio de datos de la extensión: su almacenamiento y sus ficheros. */
@@ -229,6 +241,200 @@ class ExtensionHostApi(
     fun hasSession(service: String): Boolean {
         if (!manifest.permissions.allowsSession(service)) return false
         return sessions?.has(service) == true
+    }
+
+    // --------------------------------------------------------------- youtube
+
+    /**
+     * Busca canciones en YouTube Music.
+     *
+     * Es nativa para que la extensión no tenga que bajar y recorrer el JSON
+     * completo de YouTube (casi 250 KB) con Rhino. Se usa el filtro de
+     * canciones y se devuelven solo las pistas ya convertidas.
+     */
+    fun youtubeSearch(query: String, limit: Int): String {
+        if (!manifest.has(ProviderType.TRACK_SEARCH) &&
+            !manifest.has(ProviderType.AUDIO_SOURCE) &&
+            !manifest.has(ProviderType.AUDIO_DOWNLOAD)
+        ) {
+            return error(
+                "youtube_denied",
+                "La extensión '${manifest.id}' no es un proveedor de música",
+            )
+        }
+        if (!manifest.permissions.allowsSession(SessionStore.YOUTUBE)) {
+            return error(
+                "youtube_denied",
+                "La extensión '${manifest.id}' no tiene permiso para usar la sesión de YouTube",
+            )
+        }
+        if (!manifest.permissions.allowsDomain("music.youtube.com")) {
+            return error(
+                "youtube_denied",
+                "La extensión '${manifest.id}' no tiene permiso para hablar con YouTube Music",
+            )
+        }
+        val resolver = youtube
+            ?: return error("youtube_unavailable", "El resolutor de YouTube no está disponible")
+        return try {
+            val tracks = runBlocking { resolver.search(query, limit) }
+            val array = JSONArray()
+            tracks.forEach { array.put(it.toJson()) }
+            JSONObject()
+                .put("ok", true)
+                .put("tracks", array)
+                .put("count", tracks.size)
+                .toString()
+        } catch (error: YoutubeResolver.SearchException) {
+            JSONObject()
+                .put("ok", false)
+                .put("errorType", "youtube_search_${error.reason}")
+                .put("error", error.message ?: "No se pudo buscar en YouTube Music")
+                .toString()
+        } catch (error: Exception) {
+            error("youtube_search_failed", error.message ?: "No se pudo buscar en YouTube Music")
+        }
+    }
+
+    /**
+     * Busca el catálogo completo: pistas, álbumes, listas y artista.
+     *
+     * Es la misma puerta que [youtubeSearch], con los mismos permisos. Se
+     * separa para que resolver una canción concreta (que solo necesita
+     * pistas) no pague el precio de pedir también las colecciones.
+     */
+    fun youtubeSearchCatalog(query: String, limit: Int): String {
+        if (!manifest.has(ProviderType.TRACK_SEARCH) &&
+            !manifest.has(ProviderType.AUDIO_SOURCE) &&
+            !manifest.has(ProviderType.AUDIO_DOWNLOAD)
+        ) {
+            return error(
+                "youtube_denied",
+                "La extensión '${manifest.id}' no es un proveedor de música",
+            )
+        }
+        if (!manifest.permissions.allowsSession(SessionStore.YOUTUBE)) {
+            return error(
+                "youtube_denied",
+                "La extensión '${manifest.id}' no tiene permiso para usar la sesión de YouTube",
+            )
+        }
+        if (!manifest.permissions.allowsDomain("music.youtube.com")) {
+            return error(
+                "youtube_denied",
+                "La extensión '${manifest.id}' no tiene permiso para hablar con YouTube Music",
+            )
+        }
+        val resolver = youtube
+            ?: return error("youtube_unavailable", "El resolutor de YouTube no está disponible")
+        return try {
+            val catalog = runBlocking { resolver.searchCatalog(query, limit) }
+            catalog.toJson()
+                .put("ok", true)
+                .put("count", catalog.tracks.size)
+                .toString()
+        } catch (error: YoutubeResolver.SearchException) {
+            JSONObject()
+                .put("ok", false)
+                .put("errorType", "youtube_search_${error.reason}")
+                .put("error", error.message ?: "No se pudo buscar en YouTube Music")
+                .toString()
+        } catch (error: Exception) {
+            error("youtube_search_failed", error.message ?: "No se pudo buscar en YouTube Music")
+        }
+    }
+
+    /**
+     * Abre un álbum o una lista de YouTube Music y devuelve sus pistas.
+     *
+     * Comparte los permisos de [youtubeSearchCatalog]: es la misma puerta a
+     * YouTube Music, solo que con el id de una colección en vez de una
+     * consulta. La respuesta se parsea en Kotlin para no meter el JSON en
+     * Rhino.
+     */
+    fun youtubeCollection(collectionId: String, limit: Int): String {
+        if (!manifest.has(ProviderType.TRACK_SEARCH) &&
+            !manifest.has(ProviderType.AUDIO_SOURCE) &&
+            !manifest.has(ProviderType.AUDIO_DOWNLOAD)
+        ) {
+            return error(
+                "youtube_denied",
+                "La extensión '${manifest.id}' no es un proveedor de música",
+            )
+        }
+        if (!manifest.permissions.allowsSession(SessionStore.YOUTUBE)) {
+            return error(
+                "youtube_denied",
+                "La extensión '${manifest.id}' no tiene permiso para usar la sesión de YouTube",
+            )
+        }
+        if (!manifest.permissions.allowsDomain("music.youtube.com")) {
+            return error(
+                "youtube_denied",
+                "La extensión '${manifest.id}' no tiene permiso para hablar con YouTube Music",
+            )
+        }
+        val resolver = youtube
+            ?: return error("youtube_unavailable", "El resolutor de YouTube no está disponible")
+        return try {
+            val tracks = runBlocking { resolver.collectionTracks(collectionId, limit) }
+            val array = JSONArray()
+            tracks.forEach { array.put(it.toJson()) }
+            JSONObject()
+                .put("ok", true)
+                .put("tracks", array)
+                .put("count", tracks.size)
+                .toString()
+        } catch (error: YoutubeResolver.SearchException) {
+            JSONObject()
+                .put("ok", false)
+                .put("errorType", "youtube_collection_${error.reason}")
+                .put("error", error.message ?: "No se pudo abrir la colección")
+                .toString()
+        } catch (error: Exception) {
+            error("youtube_collection_failed", error.message ?: "No se pudo abrir la colección")
+        }
+    }
+
+    /**
+     * Resuelve el audio de un vídeo de YouTube Music.
+     *
+     * Esta llamada es nativa a propósito: la extensión no puede descifrar la
+     * firma ni elegir clientes por su cuenta sin acabar recibiendo un 403.
+     * Aun así se comprueban los permisos del manifiesto antes de hacer nada.
+     */
+    fun youtubeResolve(videoId: String): String {
+        if (!manifest.has(ProviderType.AUDIO_SOURCE) && !manifest.has(ProviderType.AUDIO_DOWNLOAD)) {
+            return error(
+                "youtube_denied",
+                "La extensión '${manifest.id}' no es un proveedor de audio",
+            )
+        }
+        if (!manifest.permissions.allowsSession(SessionStore.YOUTUBE)) {
+            return error(
+                "youtube_denied",
+                "La extensión '${manifest.id}' no tiene permiso para usar la sesión de YouTube",
+            )
+        }
+        if (!manifest.permissions.allowsDomain("music.youtube.com")) {
+            return error(
+                "youtube_denied",
+                "La extensión '${manifest.id}' no tiene permiso para hablar con YouTube Music",
+            )
+        }
+        val resolver = youtube
+            ?: return error("youtube_unavailable", "El resolutor de YouTube no está disponible")
+        return try {
+            runBlocking { resolver.resolve(videoId).toJson().toString() }
+        } catch (error: YoutubeResolver.ResolveException) {
+            JSONObject()
+                .put("ok", false)
+                .put("errorType", "youtube_${error.reason}")
+                .put("error", error.message ?: "No se pudo resolver el audio")
+                .toString()
+        } catch (error: Exception) {
+            error("youtube_failed", error.message ?: "No se pudo resolver el audio")
+        }
     }
 
     // ----------------------------------------------------------------- files

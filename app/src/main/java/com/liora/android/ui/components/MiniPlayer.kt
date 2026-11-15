@@ -1,6 +1,8 @@
 package com.liora.android.ui.components
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -28,8 +30,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,18 +61,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import kotlin.math.sqrt
 import androidx.compose.ui.unit.sp
 import com.styropyr0.prismal.PrismalBackdrop
 import com.liora.android.data.model.Song
 import com.liora.android.ui.theme.isDark
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.ui.res.painterResource
+import com.liora.android.R
 
 /** Alto del mini reproductor expandido y cuánto se comprime al colapsar. */
-internal val MiniPlayerHeight = 62.dp
-private val MiniPlayerCollapsedDelta = 16.dp
+internal val MiniPlayerHeight = 50.dp
+private val MiniPlayerCollapsedDelta = 4.dp
 
 /** Alto del mini reproductor ya comprimido; lo usa el área inferior para alinear. */
 internal val MiniPlayerCollapsedHeight = MiniPlayerHeight - MiniPlayerCollapsedDelta
@@ -79,9 +84,9 @@ internal val MiniPlayerCollapsedHeight = MiniPlayerHeight - MiniPlayerCollapsedD
 /** Margen lateral de la barra; el área inferior lo descuenta al comprimir. */
 internal val MiniPlayerSidePadding = 12.dp
 
-/** Ancho de los tres controles expandidos (3 botones de 40 dp + margen). */
-private val MiniPlayerControlsWidth = 132.dp
-private val MiniPlayerButtonSize = 40.dp
+/** Ancho de los tres controles expandidos (2 botones de 40 dp + margen). */
+private val MiniPlayerControlsWidth = 95.dp
+private val MiniPlayerButtonSize = 30.dp
 private val CompactButtonSize = 36.dp
 
 /** Fracción del ancho que hay que recorrer para confirmar el cambio de pista. */
@@ -92,6 +97,17 @@ private const val CommitVelocity = 900f
 
 /** Esquinas de la barra flotante de cristal. */
 private val MiniPlayerShape = RoundedCornerShape(28.dp)
+
+/** Igual que BitChord: la barra cede al dedo cada vez menos al elevarse. */
+private val MiniPlayerPullLiftEase = 72.dp
+private const val MiniPlayerPullLiftRate = 0.5f
+
+private fun miniPlayerPullLift(pulledPx: Float, easePx: Float): Float =
+    if (pulledPx <= 0f || easePx <= 0f) {
+        0f
+    } else {
+        MiniPlayerPullLiftRate * 2f * easePx * (sqrt(1f + pulledPx / easePx) - 1f)
+    }
 
 /**
  * Modo simple (Haze): una sola barra a todo lo ancho, con las esquinas de
@@ -151,8 +167,8 @@ fun MiniPlayer(
     onOpenDragStart: () -> Unit,
     /** Tramo de dedo (px, negativo arriba) para mover el despliegue. */
     onOpenDrag: (Float) -> Unit,
-    /** Se soltó el dedo: quien conduce el progreso decide dónde se asienta. */
-    onOpenDragEnd: () -> Unit,
+    /** Se soltó el dedo: entrega la velocidad vertical al dueño del panel. */
+    onOpenDragEnd: (Float) -> Unit,
     liquidGlass: Boolean,
     backdrop: PrismalBackdrop,
     hazeState: HazeState,
@@ -168,13 +184,9 @@ fun MiniPlayer(
     val barShape = if (simpleBar) SimplePlayerShape else MiniPlayerShape
 
     // El resplandor de la barra sigue al tema activo de la app, no al modo del
-    // teléfono: con el tema forzado a claro u oscuro cambia igual.
-    val darkMode = MaterialTheme.colorScheme.isDark
-    val surfaceTint = if (darkMode) {
-        Color(0xFF121212).copy(alpha = 0.24f)
-    } else {
-        Color(0xFFFAFAFA).copy(alpha = 0.30f)
-    }
+    // teléfono: con el tema forzado a claro u oscuro cambia igual. Se usa el
+    // mismo tinte y el mismo espesor óptico que la navegación y la búsqueda.
+    val surfaceTint = lioraGlassTint()
     val contentColor = MaterialTheme.colorScheme.onSurface
     val secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant
 
@@ -197,6 +209,11 @@ fun MiniPlayer(
     var initialized by remember { mutableStateOf(false) }
     val currentSongId = rememberUpdatedState(song.id)
     val density = LocalDensity.current
+    // El mini reproductor se levanta con una goma elástica mientras el dedo
+    // tira de él; al soltar vuelve con el mismo muelle que usa BitChord.
+    var pullLiftPx by remember { mutableFloatStateOf(0f) }
+    val pullLiftSettle = remember { arrayOfNulls<Job>(1) }
+    val pullLiftEasePx = with(density) { MiniPlayerPullLiftEase.toPx() }
 
     // En cristal el asentamiento es con muelle; en material, un desliz seco.
     val settleSpec = if (liquidGlass) {
@@ -223,7 +240,7 @@ fun MiniPlayer(
     BoxWithConstraints(
         modifier = modifier
             .padding(horizontal = if (simpleBar) 0.dp else MiniPlayerSidePadding)
-            .height(playerHeight),
+            .height(playerHeight)
     ) {
         val windowStart = 12.dp
         val windowWidth = (maxWidth - windowStart - MiniPlayerControlsWidth - 8.dp)
@@ -270,9 +287,6 @@ fun MiniPlayer(
                 hazeState = hazeState,
                 surfaceColor = surfaceTint,
                 shape = barShape,
-                refractionHeight = if (simpleBar) 0.dp else 16.dp,
-                refractionAmount = 32.dp,
-                blurRadius = 4.dp,
                 shadowRadius = 8.dp,
                 layerBlock = if (liquidGlass) {
                     {
@@ -285,8 +299,11 @@ fun MiniPlayer(
                 },
             )
 
+        // Esta caja recibe los gestos y permanece fija para conservar las
+        // coordenadas y la velocidad reales del dedo. Solo se mueve lo visual.
         Box(
-            modifier = pillModifier
+            modifier = Modifier
+                .fillMaxSize()
                 // Un toque sobre la barra (sin deslizar) abre el reproductor.
                 .pointerInput(Unit) {
                     detectTapGestures(onTap = { currentOnOpenFromTap() })
@@ -300,6 +317,7 @@ fun MiniPlayer(
 
                 // 0 = aún sin decidir, 1 = deslizar la cinta, 2 = subir la barra.
                 var axis = 0
+                var pulledPx = 0f
 
                 /** Un dedo agarró la barra para subir el reproductor. */
                 var pulling = false
@@ -307,29 +325,35 @@ fun MiniPlayer(
                 detectDragGestures(
                     onDragStart = {
                         velocityTracker.resetTracking()
+                        pullLiftSettle[0]?.cancel()
+                        pullLiftPx = 0f
+                        pulledPx = 0f
                         dragging = true
                         axis = 0
                         pulling = false
                     },
                     onDrag = { change, dragAmount ->
+                        // Conserva la velocidad del gesto vertical para entregarla
+                        // al mismo muelle que asienta el panel al soltar.
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
                         if (axis == 0) {
-                            axis = if (abs(dragAmount.y) > abs(dragAmount.x) * 1.2f) 2 else 1
+                            axis = if (abs(dragAmount.y) > abs(dragAmount.x) * 1.5f) 2 else 1
                         }
                         if (axis == 2) {
-                            // Subir la barra es tirar del reproductor: el panel
-                            // sube pegado al dedo y vuelve a bajar si se
-                            // retrocede antes de soltar.
+                            // Subir la barra es tirar del reproductor: la barra
+                            // cede con resistencia y el panel sigue el mismo dedo.
                             if (!pulling && dragAmount.y < 0f) {
                                 pulling = true
                                 currentOnOpenDragStart()
                             }
                             if (pulling) {
                                 change.consume()
+                                pulledPx = (pulledPx - dragAmount.y).coerceAtLeast(0f)
+                                pullLiftPx = miniPlayerPullLift(pulledPx, pullLiftEasePx)
                                 currentOnOpenDrag(dragAmount.y)
                             }
                         } else {
                             change.consume()
-                            velocityTracker.addPosition(change.uptimeMillis, change.position)
 
                             val width = windowWidthState.value
                             val raw = slide.value + dragAmount.x
@@ -351,7 +375,18 @@ fun MiniPlayer(
                             // panel termina de subir o vuelve a ser barra.
                             if (pulling) {
                                 pulling = false
-                                currentOnOpenDragEnd()
+                                currentOnOpenDragEnd(velocityTracker.calculateVelocity().y)
+                                val liftAtRelease = pullLiftPx
+                                pullLiftSettle[0] = scope.launch {
+                                    animate(
+                                        initialValue = liftAtRelease,
+                                        targetValue = 0f,
+                                        animationSpec = spring(
+                                            dampingRatio = 0.65f,
+                                            stiffness = Spring.StiffnessMediumLow,
+                                        ),
+                                    ) { value, _ -> pullLiftPx = value }
+                                }
                             }
                         } else {
                             val velocity = velocityTracker.calculateVelocity().x
@@ -401,7 +436,18 @@ fun MiniPlayer(
                         if (axis == 2) {
                             if (pulling) {
                                 pulling = false
-                                currentOnOpenDragEnd()
+                                currentOnOpenDragEnd(0f)
+                                val liftAtRelease = pullLiftPx
+                                pullLiftSettle[0] = scope.launch {
+                                    animate(
+                                        initialValue = liftAtRelease,
+                                        targetValue = 0f,
+                                        animationSpec = spring(
+                                            dampingRatio = 0.65f,
+                                            stiffness = Spring.StiffnessMediumLow,
+                                        ),
+                                    ) { value, _ -> pullLiftPx = value }
+                                }
                             }
                         } else {
                             settleBack()
@@ -410,6 +456,13 @@ fun MiniPlayer(
                 )
             },
         ) {
+            // Se traslada toda la cápsula, incluida la superficie Glass,
+            // junto con portada, textos, controles y progreso.
+            Box(
+                modifier = Modifier
+                    .graphicsLayer { translationY = -pullLiftPx }
+                    .then(pillModifier),
+            ) {
             // 1) Ventana deslizante: la pista anterior, la actual y la
             // siguiente viajan juntas; solo se ve la que toca.
             Box(
@@ -448,31 +501,13 @@ fun MiniPlayer(
                 val buttonY = (playerHeight - MiniPlayerButtonSize) / 2f
                 val previousX = pillWidth - MiniPlayerControlsWidth + 6.dp
 
-                IconButton(
-                    onClick = {
-                        hintedDirection = -1
-                        onPrevious()
-                    },
-                    enabled = expandedEnabled,
-                    modifier = Modifier
-                        .offset(x = previousX, y = buttonY)
-                        .size(MiniPlayerButtonSize)
-                        .graphicsLayer { alpha = expandedControlsAlpha },
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SkipPrevious,
-                        contentDescription = "Canción anterior",
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-
                 if (liquidGlass) {
                     // En cristal no hay círculo: solo el icono.
                     IconButton(
                         onClick = onTogglePlay,
                         enabled = expandedEnabled,
                         modifier = Modifier
-                            .offset(x = previousX + MiniPlayerButtonSize, y = buttonY)
+                            .offset(x = previousX, y = buttonY)
                             .size(MiniPlayerButtonSize)
                             .graphicsLayer { alpha = expandedControlsAlpha },
                     ) {
@@ -487,7 +522,7 @@ fun MiniPlayer(
                         onClick = onTogglePlay,
                         enabled = expandedEnabled,
                         modifier = Modifier
-                            .offset(x = previousX + MiniPlayerButtonSize, y = buttonY)
+                            .offset(x = previousX, y = buttonY)
                             .size(MiniPlayerButtonSize)
                             .graphicsLayer { alpha = expandedControlsAlpha },
                     ) {
@@ -506,12 +541,12 @@ fun MiniPlayer(
                     },
                     enabled = expandedEnabled,
                     modifier = Modifier
-                        .offset(x = previousX + MiniPlayerButtonSize * 2, y = buttonY)
+                        .offset(x = previousX + MiniPlayerButtonSize +6.dp, y = buttonY)
                         .size(MiniPlayerButtonSize)
                         .graphicsLayer { alpha = expandedControlsAlpha },
                 ) {
                     Icon(
-                        imageVector = Icons.Default.SkipNext,
+                        painter = painterResource(R.drawable.forward_fill),
                         contentDescription = "Canción siguiente",
                         modifier = Modifier.size(24.dp),
                     )
@@ -566,7 +601,7 @@ fun MiniPlayer(
                         .graphicsLayer { alpha = compactControlsAlpha },
                 ) {
                     Icon(
-                        imageVector = Icons.Default.SkipNext,
+                        painter = painterResource(R.drawable.forward_fill),
                         contentDescription = "Canción siguiente",
                         modifier = Modifier.size(22.dp),
                     )
@@ -613,6 +648,7 @@ fun MiniPlayer(
                     )
                 }
             }
+            }
         }
     }
 }
@@ -641,9 +677,9 @@ private fun MiniPlayerInfoRow(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(44.dp - 10.dp * collapse)
+                .size(36.dp - 2.dp * collapse)
                 .then(artworkModifier)
-                .clip(RoundedCornerShape(12.dp - 3.dp * collapse))
+                .clip(RoundedCornerShape(10.dp - 1.dp * collapse))
                 .background(
                     Brush.linearGradient(
                         listOf(

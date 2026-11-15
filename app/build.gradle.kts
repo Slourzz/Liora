@@ -19,16 +19,19 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+        isCoreLibraryDesugaringEnabled = true
     }
     buildFeatures {
         compose = true
@@ -51,6 +54,7 @@ dependencies {
     // Jetpack Media3
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.session)
+    implementation(libs.androidx.documentfile)
     implementation(libs.androidx.browser)
 
     // Haze: alternativa de desenfoque para el modo simple y para API 24.
@@ -66,6 +70,19 @@ dependencies {
     // (MPL-2.0): no añade JNI ni binarios nativos, y su límite de
     // instrucciones da un tiempo de ejecución real por llamada.
     implementation(libs.mozilla.rhino)
+
+    // JankStats para medir jank y rendimiento de UI en producción / desarrollo
+    implementation("androidx.metrics:metrics-performance:1.0.0-beta01")
+
+    // Resolutor nativo de YouTube Music. InnerTubeX (GPL-3.0) es el mismo
+    // resolutor que usa BitChord: descifra la firma y la "n" del reproductor
+    // con QuickJS y prueba los clientes de InnerTube hasta dar con un audio
+    // que el CDN acepte. La licencia es compatible con la AGPL-3.0 de Liora.
+    implementation(libs.innertubex)
+    implementation(libs.ktor.client.okhttp)
+    implementation(libs.ktor.client.content.negotiation)
+    implementation(libs.ktor.serialization.kotlinx.json)
+    coreLibraryDesugaring(libs.desugar.jdk.libs)
 
     testImplementation(libs.junit)
     // org.json real para las pruebas unitarias: en la JVM el android.jar

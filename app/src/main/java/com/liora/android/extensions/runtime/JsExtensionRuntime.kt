@@ -10,8 +10,12 @@ import com.liora.android.extensions.model.ExtensionException
 import com.liora.android.extensions.model.ExtensionManifest
 import com.liora.android.extensions.model.LyricsProvider
 import com.liora.android.extensions.model.MetadataProvider
+import com.liora.android.extensions.model.ProviderArtist
+import com.liora.android.extensions.model.ProviderCollection
+import com.liora.android.extensions.model.ProviderCollectionKind
 import com.liora.android.extensions.model.ProviderLyricLine
 import com.liora.android.extensions.model.ProviderLyrics
+import com.liora.android.extensions.model.ProviderSearchResult
 import com.liora.android.extensions.model.ProviderTrack
 import com.liora.android.extensions.model.ProviderType
 import com.liora.android.extensions.model.TrackSearchProvider
@@ -168,20 +172,42 @@ class JsExtensionRuntime(
         return result.toTrack(manifest.id)
     }
 
-    override fun searchTracks(query: String, limit: Int): List<ProviderTrack> {
+    override fun searchTracks(query: String, limit: Int): List<ProviderTrack> =
+        callSearch("searchTracks", query, limit).tracks
+
+    override fun searchCatalog(query: String, limit: Int): ProviderSearchResult =
+        callSearch("searchCatalog", query, limit)
+
+    override fun getCollectionTracks(collectionId: String): List<ProviderTrack> {
         if (!manifest.has(ProviderType.TRACK_SEARCH)) return emptyList()
         val result = callObject(
-            "searchTracks",
-            JSONObject().put("query", query).put("limit", limit),
+            "getCollection",
+            JSONObject().put("collectionId", collectionId).put("limit", 200),
         ) ?: return emptyList()
-        val array = result.optJSONArray("tracks")
-            ?: result.optJSONArray("results")
-            ?: return emptyList()
-        val tracks = mutableListOf<ProviderTrack>()
-        for (index in 0 until array.length()) {
-            array.optJSONObject(index)?.toTrack(manifest.id)?.let { tracks += it }
+        return result.toSearchResult(manifest.id).tracks
+    }
+
+    /**
+     * Llama a la búsqueda de la extensión.
+     *
+     * `searchCatalog` es opcional: si la extensión es antigua y no lo tiene,
+     * se usa `searchTracks` y el resultado queda solo con pistas. Así no se
+     * rompe ninguna extensión instalada.
+     */
+    private fun callSearch(
+        functionName: String,
+        query: String,
+        limit: Int,
+    ): ProviderSearchResult {
+        if (!manifest.has(ProviderType.TRACK_SEARCH)) return ProviderSearchResult()
+        val payload = JSONObject().put("query", query).put("limit", limit)
+        val fallback = if (functionName == "searchCatalog") {
+            callObject("searchTracks", payload)
+        } else {
+            null
         }
-        return tracks
+        val result = callObject(functionName, payload) ?: fallback ?: return ProviderSearchResult()
+        return result.toSearchResult(manifest.id)
     }
 
     override fun checkAvailability(trackId: String): Availability {
@@ -422,6 +448,27 @@ class JsExtensionRuntime(
         define("__host_session_has") { args ->
             host.hasSession(args.getOrNull(0)?.toString().orEmpty())
         }
+        define("__host_youtube_resolve") { args ->
+            host.youtubeResolve(args.getOrNull(0)?.toString().orEmpty())
+        }
+        define("__host_youtube_search") { args ->
+            host.youtubeSearch(
+                args.getOrNull(0)?.toString().orEmpty(),
+                args.getOrNull(1)?.toString()?.toIntOrNull() ?: 20,
+            )
+        }
+        define("__host_youtube_search_catalog") { args ->
+            host.youtubeSearchCatalog(
+                args.getOrNull(0)?.toString().orEmpty(),
+                args.getOrNull(1)?.toString()?.toIntOrNull() ?: 20,
+            )
+        }
+        define("__host_youtube_collection") { args ->
+            host.youtubeCollection(
+                args.getOrNull(0)?.toString().orEmpty(),
+                args.getOrNull(1)?.toString()?.toIntOrNull() ?: 200,
+            )
+        }
     }
 
     /**
@@ -473,6 +520,73 @@ class JsExtensionRuntime(
         artworkUrl = optString("artworkUrl", optString("coverUrl")).ifBlank { null },
         providerId = providerId,
     )
+
+    /** Convierte la respuesta de búsqueda en pistas y colecciones. */
+    private fun JSONObject.toSearchResult(providerId: String): ProviderSearchResult {
+        val trackArray = optJSONArray("tracks") ?: optJSONArray("results")
+        val tracks = mutableListOf<ProviderTrack>()
+        if (trackArray != null) {
+            for (index in 0 until trackArray.length()) {
+                trackArray.optJSONObject(index)?.toTrack(providerId)?.let { tracks += it }
+            }
+        }
+        val albums = collectionList(optJSONArray("albums"), ProviderCollectionKind.ALBUM, providerId)
+        val playlists = collectionList(
+            optJSONArray("playlists"),
+            ProviderCollectionKind.PLAYLIST,
+            providerId,
+        )
+        val artistObject = optJSONObject("artist")
+        val artist = artistObject?.let {
+            val name = it.optString("name", it.optString("title")).trim()
+            if (name.isEmpty()) {
+                null
+            } else {
+                ProviderArtist(
+                    name = name,
+                    subtitle = it.optString("subtitle"),
+                    artworkUrl = it.optString("artworkUrl", it.optString("coverUrl"))
+                        .ifBlank { null },
+                    id = it.optString("browseId", it.optString("id")).ifBlank { null },
+                    providerId = providerId,
+                )
+            }
+        }
+        return ProviderSearchResult(
+            tracks = tracks,
+            albums = albums,
+            playlists = playlists,
+            artist = artist,
+        )
+    }
+
+    /** Lee la lista de álbumes o listas de una respuesta. */
+    private fun collectionList(
+        array: JSONArray?,
+        kind: ProviderCollectionKind,
+        providerId: String,
+    ): List<ProviderCollection> {
+        if (array == null) return emptyList()
+        val collections = mutableListOf<ProviderCollection>()
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val id = item.optString("id").trim()
+            val title = item.optString("title", item.optString("name")).trim()
+            if (id.isEmpty() || title.isEmpty()) continue
+            collections += ProviderCollection(
+                id = id,
+                title = title,
+                subtitle = item.optString("subtitle"),
+                artworkUrl = item.optString("artworkUrl", item.optString("coverUrl"))
+                    .ifBlank { null },
+                kind = ProviderCollectionKind.fromWire(
+                    item.optString("kind", kind.wire),
+                ),
+                providerId = providerId,
+            )
+        }
+        return collections
+    }
 
     private fun JSONObject.toAudioSource(): AudioSource? {
         val url = optString("url").ifBlank { optString("downloadUrl") }
@@ -603,6 +717,33 @@ class JsExtensionRuntime(
                     // La extension solo pregunta si hay sesion: la cookie la
                     // pone la app en la peticion, no le llega al script.
                     has: function(service) { return __host_session_has(String(service)); }
+                },
+                youtube: {
+                    // Resuelve el audio con el motor nativo de Liora. Devuelve
+                    // la URL, sus cabeceras y los metadatos de la pista.
+                    resolve: function(videoId) {
+                        return JSON.parse(__host_youtube_resolve(String(videoId)));
+                    },
+                    // Busca canciones con el cliente WEB_REMIX y devuelve las
+                    // pistas ya parseadas, sin pasar el JSON por Rhino.
+                    search: function(query, limit) {
+                        return JSON.parse(__host_youtube_search(
+                            String(query), String(limit || 25)));
+                    },
+                    // Busca el catálogo completo (pistas, álbumes, listas y
+                    // artista) de una sola vez. Se usa al pintar la pantalla
+                    // de búsqueda; resolver una canción concreta sigue usando
+                    // search() para no pedir de más.
+                    searchCatalog: function(query, limit) {
+                        return JSON.parse(__host_youtube_search_catalog(
+                            String(query), String(limit || 20)));
+                    },
+                    // Abre un álbum o una lista por el id que devolvió la
+                    // búsqueda y entrega sus pistas ya parseadas.
+                    collection: function(collectionId, limit) {
+                        return JSON.parse(__host_youtube_collection(
+                            String(collectionId), String(limit || 200)));
+                    }
                 }
             };
             function registerExtension(functions) {

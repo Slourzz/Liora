@@ -1,5 +1,14 @@
 package com.liora.android.ui
 
+import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Animatable
@@ -10,7 +19,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -26,11 +34,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,16 +53,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.zIndex
+import androidx.core.content.ContextCompat
 import com.liora.android.data.art.ArtworkRepository
+import com.liora.android.debug.LioraJankDiagnostics
 import com.liora.android.data.prefs.AppStyle
 import com.liora.android.data.prefs.AppThemeMode
 import com.liora.android.data.prefs.LioraPrefs
@@ -72,9 +85,11 @@ import com.liora.android.ui.navigation.navBarSidePadding
 import com.liora.android.ui.player.AtmosphereFields
 import com.liora.android.ui.player.LioraFullPlayer
 import com.liora.android.ui.player.PlayerPanelSpec
+import com.liora.android.ui.player.PlayerDock
 import com.liora.android.ui.screens.HomeScreen
 import com.liora.android.ui.screens.LibraryScreen
 import com.liora.android.ui.screens.SearchScreen
+import com.liora.android.ui.screens.DownloadsScreen
 import com.liora.android.extensions.ExtensionsService
 import com.liora.android.ui.screens.ExtensionsScreen
 import com.liora.android.ui.screens.SettingsScreen
@@ -82,9 +97,10 @@ import com.liora.android.ui.theme.LioraSystemBars
 import com.liora.android.ui.theme.LioraTheme
 import com.liora.android.ui.theme.neutralScheme
 import com.liora.android.ui.theme.rememberDynamicColorScheme
-import com.liora.android.ui.viewmodel.MusicViewModel
-import com.styropyr0.prismal.PrismalGlass
+import com.liora.android.ui.components.isLiquidGlassSupported
 import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
+import com.liora.android.ui.viewmodel.MusicViewModel
+import com.liora.android.service.PlaybackService
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.launch
 
@@ -199,28 +215,37 @@ private fun LioraAppContent(
     lyricsAnimationLevel: LyricAnimationLevel,
     onLyricsAnimationLevelChange: (LyricAnimationLevel) -> Unit,
 ) {
-    // Solo el estilo Glass usa el cristal líquido; Material You y Dinámico se
-    // quedan con la navegación simple. Prismal necesita API 25 o superior:
-    // en Android 7.0 el estilo Glass conserva la navegación simple con Haze.
-    val liquidGlass = appStyle == AppStyle.Glass && PrismalGlass.isSupported()
+    // Solo el estilo Glass usa PrismalAGSL; Material You y Dinámico conservan
+    // la navegación simple. Prismal degrada sus efectos automáticamente en
+    // API 25–32; Android 7.0 (API 24) mantiene el fallback Haze.
+    val liquidGlass = appStyle == AppStyle.Glass && isLiquidGlassSupported()
     var selectedIndex by rememberSaveable { mutableIntStateOf(0) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var downloadsOpen by rememberSaveable { mutableStateOf(false) }
 
     // La seccion de extensiones ocupa la pantalla entera: su catalogo puede
     // ser largo y no cabe dentro del scroll de Ajustes.
     var showExtensions by rememberSaveable { mutableStateOf(false) }
 
     /** El reproductor completo se despliega al tocar el mini reproductor. */
-    var playerOpen by rememberSaveable { mutableStateOf(false) }
+    var playerOpen by remember { mutableStateOf(false) }
 
     val hazeState = rememberHazeState()
     val backgroundColor = MaterialTheme.colorScheme.background
-    val backdrop = rememberPrismalGlassLayer {
-        drawRect(backgroundColor)
-        drawContent()
-    }
+    val backdrop = rememberPrismalGlassLayer(
+        onDraw = remember(backgroundColor) {
+            {
+                drawRect(backgroundColor)
+                drawContent()
+            }
+        },
+    )
 
     val currentSong by viewModel.currentSong.collectAsState()
+    val currentProviderTrack by viewModel.providerTrack.collectAsState()
+    val youtubeSignedInForPlayer by viewModel.signedIn.collectAsState()
+    val currentYoutubeLiked by viewModel.currentYoutubeLiked.collectAsState()
+    val youtubeLikeBusy by viewModel.youtubeLikeBusy.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
     // La intención de sonar: el botón la mira, porque mientras la canción
     // carga todavía no suena pero va a sonar.
@@ -228,6 +253,8 @@ private fun LioraAppContent(
     val playbackProgress by viewModel.progress.collectAsState()
     val neighbors by viewModel.neighbors.collectAsState()
     val queueSongs by viewModel.queueSongs.collectAsState()
+    val upNextQueue by viewModel.upNextQueue.collectAsState()
+    val queueCurrentIndex by viewModel.queueCurrentIndex.collectAsState()
     val shuffleEnabled by viewModel.shuffleEnabled.collectAsState()
     val repeatMode by viewModel.repeatMode.collectAsState()
     val lyrics by viewModel.lyrics.collectAsState()
@@ -237,13 +264,100 @@ private fun LioraAppContent(
     val lyricsTranslationVisible by viewModel.lyricsTranslationVisible.collectAsState()
     val translationError by viewModel.translationError.collectAsState()
     val streamMatch by viewModel.streamMatch.collectAsState()
+    val downloadMessage by viewModel.downloadMessage.collectAsState()
+    val playlists by viewModel.playlists.collectAsState()
+    val notificationPermissionRequests by viewModel.notificationPermissionRequests.collectAsState()
+    val downloadSnackbar = remember { SnackbarHostState() }
+
+    // El permiso de notificaciones se pide al empezar la primera descarga, no
+    // al abrir la app. Si el usuario lo deniega, la descarga sigue igual: solo
+    // se queda sin el aviso de progreso.
+    val context = LocalContext.current
+    val permissionContext = context
+    val playerUiPrefs = remember {
+        context.getSharedPreferences("liora_player_ui", android.content.Context.MODE_PRIVATE)
+    }
+    var fullBleedArtwork by remember {
+        mutableStateOf(playerUiPrefs.getBoolean("full_bleed_artwork", true))
+    }
+
+    // La acción Me gusta de la notificación entra por el mismo ViewModel que
+    // usa PlayerUi, de modo que el estado remoto y el espejo local no divergen.
+    DisposableEffect(context, viewModel) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: android.content.Context, intent: Intent) {
+                if (intent.action == PlaybackService.ACTION_NOTIFICATION_LIKE) {
+                    viewModel.likeCurrentYoutubeTrack()
+                }
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter(PlaybackService.ACTION_NOTIFICATION_LIKE),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+
+    // El servicio usa estos datos para mostrar Outline o Bold y desactivar el
+    // botón cuando la pista activa no pertenece a una sesión de YouTube Music.
+    LaunchedEffect(
+        currentSong?.id,
+        currentProviderTrack?.id,
+        currentYoutubeLiked,
+        youtubeSignedInForPlayer,
+    ) {
+        context.sendBroadcast(
+            Intent(PlaybackService.ACTION_UPDATE_NOTIFICATION_LIKE_STATE)
+                .setPackage(context.packageName)
+                .putExtra(PlaybackService.EXTRA_NOTIFICATION_LIKED, currentYoutubeLiked)
+                .putExtra(
+                    PlaybackService.EXTRA_NOTIFICATION_LIKE_ENABLED,
+                    currentProviderTrack?.providerId == "ytmusic" && youtubeSignedInForPlayer,
+                ),
+        )
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+    LaunchedEffect(notificationPermissionRequests) {
+        if (notificationPermissionRequests <= 0) return@LaunchedEffect
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@LaunchedEffect
+        val granted = ContextCompat.checkSelfPermission(
+            permissionContext,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(downloadMessage) {
+        val message = downloadMessage ?: return@LaunchedEffect
+        downloadSnackbar.showSnackbar(message)
+        viewModel.dismissDownloadMessage()
+    }
 
     /** Altura a la que reposa la barra del mini reproductor, en píxeles. */
     var miniTopPx by remember { mutableStateOf(0f) }
+    /** Recorrido vertical de la hoja: la altura real del viewport en píxeles. */
+    var playerViewportHeightPx by remember { mutableFloatStateOf(0f) }
+    val playerSheetTravelPx = playerViewportHeightPx.takeIf { it > 1f } ?: 2000f
 
-    /** Dónde y cómo de grande es la portada en la barra: origen del vuelo. */
-    var miniArtworkPos by remember { mutableStateOf(Offset.Zero) }
-    var miniArtworkSize by remember { mutableStateOf(Size.Zero) }
+    // El dock conserva la geometría compartida entre la barra y la portada grande.
+    // La copia compartida debe estar lista antes de ocultar la portada de la
+    // barra. Evita el destello cuando el reproductor aún está midiendo el destino.
+    var coverFlightReady by remember { mutableStateOf(false) }
+    // Distingue el regreso desde PlayerUi de la aparición normal de una nueva pista.
+    var returningToMini by remember { mutableStateOf(false) }
+    LaunchedEffect(currentSong?.id) {
+        coverFlightReady = false
+        returningToMini = false
+    }
 
     val collapseController = rememberBottomAreaCollapseController()
     val hasSong = currentSong != null
@@ -255,19 +369,32 @@ private fun LioraAppContent(
     // cuando la barra deja de existir.
     val playerUnfold = remember { Animatable(0f) }
     val playerScope = rememberCoroutineScope()
+    // Lee exactamente el progreso que anima el panel: no crea un segundo reloj.
+    val playerDock = remember(playerUnfold) { PlayerDock { playerUnfold.value } }
+    // Solo cambia dos veces por apertura: evita recomponer LioraApp en cada
+    // fotograma del Animatable y sirve como salida segura si una portada aún
+    // no tiene geometría disponible para el vuelo compartido.
+    val playerFullyExpanded by remember(playerUnfold) {
+        derivedStateOf { playerUnfold.value >= 0.9985f }
+    }
 
     /** Un dedo lleva el reproductor: la barra sigue viva con él. */
     var miniDragging by remember { mutableStateOf(false) }
 
     // Al cerrar del todo, la barra recupera el mando y suelta el arrastre.
     LaunchedEffect(playerOpen) {
-        if (!playerOpen) miniDragging = false
+        if (!playerOpen) {
+            miniDragging = false
+            coverFlightReady = false
+        } else {
+            returningToMini = false
+        }
     }
 
     // El color de la portada —y, si el fondo es el vivo, su campo con la receta
     // de kawarp— se preparan mientras la canción suena en el mini reproductor:
-    // así el reproductor completo nace ya con su fondo puesto.
-    val context = LocalContext.current
+    // así el reproductor completo nace ya con su fondo puesto. Se reutiliza el
+    // mismo context declarado arriba para el receptor de la notificación.
     LaunchedEffect(currentSong?.id, backgroundStyle) {
         currentSong?.let {
             ArtworkRepository.seedColor(context, it)
@@ -279,6 +406,20 @@ private fun LioraAppContent(
 
     val tabs = LioraTab.entries
     val selectedTab = tabs[selectedIndex.coerceIn(0, tabs.lastIndex)]
+    val diagnosticScreen = when {
+        playerOpen -> "Player"
+        showExtensions -> "Extensions"
+        downloadsOpen -> "Downloads"
+        searchOpen -> "Search"
+        else -> selectedTab.name
+    }
+    SideEffect {
+        LioraJankDiagnostics.setUiState("Screen", diagnosticScreen)
+        LioraJankDiagnostics.setUiState(
+            "RenderMode",
+            if (liquidGlass) "LiquidGlass" else appStyle.name,
+        )
+    }
 
     val navigationBarInsets = WindowInsets.navigationBars
         .asPaddingValues()
@@ -291,26 +432,51 @@ private fun LioraAppContent(
 
     val onSelect: (LioraTab) -> Unit = { tab ->
         searchOpen = false
+        downloadsOpen = false
         // Al cambiar de seccion tambien se cierra la pantalla de extensiones:
         // si no, el boton no hace nada y parece que la app esta colgada.
         showExtensions = false
         selectedIndex = tab.ordinal
     }
 
-    BackHandler(enabled = searchOpen || showExtensions) {
-        if (showExtensions) showExtensions = false else searchOpen = false
+    BackHandler(enabled = searchOpen || showExtensions || downloadsOpen) {
+        when {
+            showExtensions -> showExtensions = false
+            downloadsOpen -> downloadsOpen = false
+            else -> searchOpen = false
+        }
     }
 
     // Cambiar de pantalla devuelve la lista arriba, así que el área inferior
     // vuelve a su sitio: si no, quedaría comprimida sin nada que lo explique.
-    LaunchedEffect(selectedTab, searchOpen, showExtensions) { collapseController.expand() }
+    LaunchedEffect(selectedTab, searchOpen, showExtensions, downloadsOpen) {
+        collapseController.expand()
+    }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            // El fondo lo pinta la app, no la ventana. Sin esto, las pantallas
+            // que no dibujan su propia superficie dejaban ver el blanco del
+            // tema Light del manifest y el modo oscuro se rompía por completo.
+            .background(backgroundColor)
+            .onSizeChanged { playerViewportHeightPx = it.height.toFloat() },
+    ) {
         if (showExtensions) {
             ExtensionsScreen(
                 service = extensions,
                 onBack = { showExtensions = false },
+                hazeState = hazeState,
                 bottomPadding = bottomPadding,
+            )
+        } else if (downloadsOpen) {
+            DownloadsScreen(
+                viewModel = viewModel,
+                liquidGlass = liquidGlass,
+                backdrop = backdrop,
+                hazeState = hazeState,
+                bottomPadding = bottomPadding,
+                onBack = { downloadsOpen = false },
             )
         } else if (searchOpen) {
             SearchScreen(
@@ -333,6 +499,7 @@ private fun LioraAppContent(
                     bottomPadding = bottomPadding,
                     collapseConnection = collapseController.nestedScrollConnection,
                     onOpenSearch = { searchOpen = true },
+                    onOpenDownloads = { downloadsOpen = true },
                 )
 
                 LioraTab.Library -> LibraryScreen(
@@ -342,6 +509,8 @@ private fun LioraAppContent(
                     hazeState = hazeState,
                     bottomPadding = bottomPadding,
                     collapseConnection = collapseController.nestedScrollConnection,
+                    onOpenDownloads = { downloadsOpen = true },
+                    onOpenAccount = viewModel::startYoutubeSignIn,
                 )
 
                 LioraTab.Settings -> SettingsScreen(
@@ -376,7 +545,7 @@ private fun LioraAppContent(
                         // del reproductor: así se la ve bajar y apagarse durante
                         // el despliegue, como en Apple Music, y la superficie que
                         // se recolorea es la suya.
-                        .zIndex(10.5f)
+                        .zIndex(if (liquidGlass) 9f else 10.5f)
                         .fillMaxWidth()
                         .height(
                             if (liquidGlass) {
@@ -385,7 +554,7 @@ private fun LioraAppContent(
                                 // En modo simple el bloque es la suma de sus piezas (la
                                 // navegación ya incluye su inset de gestos).
                                 navigationBarInsets +
-                                    if (hasSong) SimpleBottomAreaWithPlayerHeight else SimpleNavBarHeight
+                                        if (hasSong) SimpleBottomAreaWithPlayerHeight else SimpleNavBarHeight
                             },
                         ),
                 ) {
@@ -416,17 +585,17 @@ private fun LioraAppContent(
                     val navRowCenter =
                         LiquidNavBarPadding + LiquidNavBarHeight / 2 + navigationBarInsets
                     val collapseDrop = (
-                        BottomAreaWithPlayerHeight - navRowCenter - MiniPlayerCollapsedHeight / 2
-                        ).coerceAtLeast(0.dp)
+                            BottomAreaWithPlayerHeight - navRowCenter - MiniPlayerCollapsedHeight / 2
+                            ).coerceAtLeast(0.dp)
                     // Al comprimirse, la navegación se abre hacia los bordes (con el
                     // mismo margen que usa la barra), así que el mini reproductor
                     // arranca donde termina el círculo y acaba donde empieza la
                     // búsqueda: los tres comparten fila y respiro.
                     val sideInset = if (liquidGlass) {
                         (
-                            navBarSidePadding(collapse) + LiquidNavBarCollapsedSize +
-                                LiquidNavBarCollapsedGap - MiniPlayerSidePadding
-                            ) * collapse
+                                navBarSidePadding(collapse) + LiquidNavBarCollapsedSize +
+                                        LiquidNavBarCollapsedGap - MiniPlayerSidePadding
+                                ) * collapse
                     } else {
                         0.dp
                     }
@@ -434,6 +603,7 @@ private fun LioraAppContent(
                     val collapseDropPx = with(density) {
                         (if (liquidGlass) collapseDrop else 0.dp).toPx()
                     }
+                    val expandedDropPx = with(density) { 12.dp.toPx() }
                     val miniPlayerWidth = (maxWidth - sideInset * 2).coerceAtLeast(1.dp)
 
                     // Cuánto baja la franja de navegación al abrirse el
@@ -451,13 +621,17 @@ private fun LioraAppContent(
                     // mitad del despliegue) y se apaga antes de llegar abajo.
                     // Va por encima del reproductor para que se la vea caer, y
                     // por debajo de la barra del mini.
-                    val navSlide = Modifier
-                        .zIndex(10.5f)
-                        .graphicsLayer {
-                            val unfold = playerUnfold.value
-                            translationY = navSlidePx * (unfold / 0.5f).coerceIn(0f, 1f)
-                            alpha = (1f - unfold / 0.25f).coerceIn(0f, 1f)
-                        }
+                    val navSlide = if (liquidGlass) {
+                        Modifier
+                    } else {
+                        Modifier
+                            .zIndex(10.5f)
+                            .graphicsLayer {
+                                val unfold = playerUnfold.value
+                                translationY = navSlidePx * (unfold / 0.5f).coerceIn(0f, 1f)
+                                alpha = (1f - unfold / 0.25f).coerceIn(0f, 1f)
+                            }
+                    }
 
                     if (liquidGlass) {
                         LiquidGlassNavBar(
@@ -489,14 +663,23 @@ private fun LioraAppContent(
                         // La barra se retira cuando el reproductor toma la pantalla;
                         // al cerrar vuelve, deslizándose desde el propio reproductor.
                         AnimatedVisibility(
-                            visible = !playerOpen || miniDragging,
-                            enter = fadeIn(
-                                animationSpec = tween(
-                                    durationMillis = 220,
-                                    delayMillis = 40,
-                                    easing = FastOutSlowInEasing,
-                                ),
-                            ),
+                            // Mantiene la barra visible hasta que el destino del
+                            // vuelo esté medido. Así no desaparece la portada antes
+                            // de que exista la copia compartida.
+                            visible = !playerOpen || miniDragging || !playerFullyExpanded,
+                            // El cierre del panel ya conduce la entrada: la barra
+                            // aparece en el mismo punto en el que aterriza la portada.
+                            enter = if (playerOpen || returningToMini) {
+                                EnterTransition.None
+                            } else {
+                                fadeIn(
+                                    animationSpec = tween(
+                                        durationMillis = 220,
+                                        delayMillis = 40,
+                                        easing = FastOutSlowInEasing,
+                                    ),
+                                )
+                            },
                             exit = fadeOut(
                                 animationSpec = tween(
                                     durationMillis = 120,
@@ -507,8 +690,10 @@ private fun LioraAppContent(
                                 Modifier
                                     .width(miniPlayerWidth)
                                     .graphicsLayer {
+                                        val progress = collapseState.value
                                         translationX = sideInsetPx
-                                        translationY = collapseDropPx * collapseState.value
+                                        translationY = expandedDropPx * (1f - progress) +
+                                                collapseDropPx * progress
                                     }
                                     .zIndex(11f)
                             } else {
@@ -518,7 +703,7 @@ private fun LioraAppContent(
                                 // de Apple Music, y se apaga cuando el panel la tapa.
                                 Modifier
                                     .fillMaxWidth()
-                                    .zIndex(11f)
+                                    .zIndex(if (playerOpen && coverFlightReady) 9.5f else 11f)
                             },
                         ) {
                             MiniPlayer(
@@ -536,6 +721,8 @@ private fun LioraAppContent(
                                 onNext = { viewModel.skipToNext() },
                                 onOpenFromTap = {
                                     if (!playerOpen) {
+                                        returningToMini = false
+                                        coverFlightReady = false
                                         playerOpen = true
                                         playerScope.launch {
                                             playerUnfold.animateTo(1f, PlayerPanelSpec)
@@ -545,6 +732,8 @@ private fun LioraAppContent(
                                 onOpenDragStart = {
                                     // El reproductor nace ya con el panel en su
                                     // sitio: desde el primer tramo el dedo manda.
+                                    returningToMini = false
+                                    coverFlightReady = false
                                     if (!playerOpen) playerOpen = true
                                     miniDragging = true
                                 },
@@ -558,23 +747,33 @@ private fun LioraAppContent(
                                         )
                                     }
                                 },
-                                onOpenDragEnd = {
-                                    if (playerUnfold.value >= 0.45f) {
+                                onOpenDragEnd = { velocityY ->
+                                    val range = if (miniTopPx > 1f) miniTopPx else 2000f
+                                    val targetOpen = when {
+                                        velocityY < -1_200f -> true
+                                        velocityY > 1_200f -> false
+                                        else -> playerUnfold.value >= 0.45f
+                                    }
+                                    val normalizedVelocity = (-velocityY / range).coerceIn(-3f, 3f)
+                                    if (targetOpen) {
                                         miniDragging = false
                                         playerScope.launch {
-                                            playerUnfold.animateTo(1f, PlayerPanelSpec)
+                                            playerUnfold.animateTo(
+                                                targetValue = 1f,
+                                                animationSpec = PlayerPanelSpec,
+                                                initialVelocity = normalizedVelocity,
+                                            )
                                         }
                                     } else {
                                         // Vuelve a su sitio: el panel baja y, ya
                                         // invisible, la barra se rearma sola.
                                         playerScope.launch {
                                             playerUnfold.animateTo(
-                                                targetValue = 0f,
-                                                animationSpec = tween(
-                                                    durationMillis = 280,
-                                                    easing = FastOutSlowInEasing,
-                                                ),
+                                                targetValue = 1f,
+                                                animationSpec = PlayerPanelSpec,
+                                                initialVelocity = normalizedVelocity,
                                             )
+                                            returningToMini = true
                                             playerOpen = false
                                             miniDragging = false
                                         }
@@ -584,20 +783,6 @@ private fun LioraAppContent(
                                 backdrop = backdrop,
                                 hazeState = hazeState,
                                 modifier = Modifier
-                                    // La barra se apaga a medida que el panel la
-                                    // releva, tanto al abrir como al cerrar.
-                                    .graphicsLayer {
-                                        if (playerOpen) {
-                                            // La barra no se apaga: se
-                                            // recolorea. Su superficie deja
-                                            // paso a la teñida en un par de
-                                            // fotogramas —el cromo desaparece
-                                            // de golpe, como en Apple— y al
-                                            // cerrar vuelve igual de rápido.
-                                            alpha = (1f - playerUnfold.value / 0.04f)
-                                                .coerceIn(0f, 1f)
-                                        }
-                                    }
                                     .onGloballyPositioned { coords ->
                                         // Dónde reposa la barra: es la altura desde
                                         // la que arranca el despliegue del reproductor.
@@ -612,12 +797,13 @@ private fun LioraAppContent(
                                     // mismo píxel) la de la barra se apaga, para
                                     // que nunca haya dos portadas a la vez.
                                     .graphicsLayer {
-                                        if (playerUnfold.value > 0.0015f) alpha = 0f
+                                        // Solo se oculta cuando la copia compartida
+                                        // ya tiene un destino válido y se dibuja encima.
+                                        alpha = if (playerOpen && coverFlightReady) 0f else 1f
                                     }
                                     .onGloballyPositioned { coords ->
                                         if (coords.size.width > 0) {
-                                            miniArtworkPos = coords.positionInRoot()
-                                            miniArtworkSize = coords.size.toSize()
+                                            playerDock.reportMiniArtwork(coords)
                                         }
                                     },
                             )
@@ -630,10 +816,11 @@ private fun LioraAppContent(
                 AnimatedVisibility(
                     visible = playerOpen && currentSong != null,
                     enter = EnterTransition.None,
+                    // El recorrido vertical lo conduce `unfold`; al llegar al
+                    // mini solo hace falta retirar el resto del panel sin retraso.
                     exit = fadeOut(
                         animationSpec = tween(
-                            durationMillis = 320,
-                            delayMillis = 80,
+                            durationMillis = 120,
                             easing = FastOutSlowInEasing,
                         ),
                     ),
@@ -647,6 +834,16 @@ private fun LioraAppContent(
                             backgroundStyle = backgroundStyle,
                             progress = playbackProgress,
                             queue = queueSongs,
+                            upNextQueue = upNextQueue,
+                            queueCurrentIndex = queueCurrentIndex,
+                            onPlayUpNext = viewModel::playUserQueueItem,
+                            onRemoveUpNext = viewModel::removeFromUserQueue,
+                            onMoveUpNext = viewModel::moveUserQueueItemBy,
+                            onClearUpNext = viewModel::clearUserQueue,
+                            onPlayContextQueueIndex = viewModel::playContextQueueAt,
+                            playlists = playlists,
+                            currentPlaylistTrack = viewModel.currentPlaylistTrack(),
+                            onAddToPlaylists = viewModel::addCurrentSongToPlaylists,
                             lyrics = lyrics,
                             lyricsLoading = lyricsLoading,
                             lyricsAttribution = lyricsAttribution,
@@ -658,24 +855,46 @@ private fun LioraAppContent(
                             lyricsAnimationLevel = lyricsAnimationLevel,
                             shuffleEnabled = shuffleEnabled,
                             repeatMode = repeatMode,
-                            onClose = { playerOpen = false },
+                            onClose = {
+                                returningToMini = true
+                                playerOpen = false
+                            },
                             unfold = playerUnfold,
-                            onDraggingChange = { miniDragging = it },
                             onPlayPause = { viewModel.togglePlayPause() },
                             onPrevious = { viewModel.skipToPrevious() },
                             onNext = { viewModel.skipToNext() },
                             onSeek = { viewModel.seekTo(it) },
                             onToggleShuffle = { viewModel.toggleShuffle() },
                             onCycleRepeat = { viewModel.cycleRepeat() },
-                            onPlaySong = { viewModel.playSong(it) },
-                            miniTopPx = miniTopPx,
-                            miniArtworkPos = miniArtworkPos,
-                            miniArtworkSize = miniArtworkSize,
+                            onLikeYoutubeTrack = viewModel::likeCurrentYoutubeTrack,
+                            canLikeYoutubeTrack = currentProviderTrack?.providerId == "ytmusic" && youtubeSignedInForPlayer,
+                            youtubeTrackLiked = currentYoutubeLiked,
+                            youtubeLikeBusy = youtubeLikeBusy,
+                            sheetTravelPx = playerSheetTravelPx,
+                            dock = playerDock,
+                            onCoverFlightStateChange = { ready ->
+                                // Una vez lista, permanece así durante todo el
+                                // reproductor; solo playerOpen=false la reinicia.
+                                if (ready) coverFlightReady = true
+                            },
                             liquidGlass = liquidGlass,
+                            fullBleedArtwork = fullBleedArtwork,
+                            onFullBleedArtworkChange = { value ->
+                                fullBleedArtwork = value
+                                playerUiPrefs.edit().putBoolean("full_bleed_artwork", value).apply()
+                            },
                         )
                     }
                 }
             }
         }
+
+        SnackbarHost(
+            hostState = downloadSnackbar,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = bottomPadding + 12.dp),
+        )
+
     }
 }

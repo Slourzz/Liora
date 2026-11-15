@@ -10,12 +10,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.core.graphics.ColorUtils
 import com.liora.android.data.model.Song
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -37,8 +43,23 @@ object ArtworkRepository {
     /** Tamaño con el que se analiza el color de una portada. */
     private const val SEED_PX = 96
 
-    /** Tamaño con el que se entrega una portada para mostrarla. */
+    /** Tamaño habitual que se entrega al reproductor. */
     private const val DISPLAY_PX = 512
+
+    /** Techo para tarjetas grandes; las miniaturas normales quedan mucho abajo. */
+    private const val MAX_CARD_PX = 768
+
+    /** Maestro remoto moderado: alcanza para el player y se reduce para las tarjetas. */
+    private const val REMOTE_HD_PX = 512
+
+    /** Tamaño de la portada que viaja en la notificación multimedia. */
+    private const val NOTIFICATION_PX = 512
+
+    /** Calidad del JPEG que se entrega a Media3; prima el tamaño del Binder. */
+    private const val NOTIFICATION_QUALITY = 86
+
+    /** Por debajo de este ancho, una portada guardada se vuelve a pedir. */
+    private const val MIN_REMOTE_WIDTH = 320
 
     /** Cuánto tiene que votar el segundo tono, y cuánto distar del primero. */
     private const val SECOND_WEIGHT = 0.20f
@@ -59,31 +80,142 @@ object ArtworkRepository {
     /** Colores ya sacados, por artista y álbum. */
     private val seeds = LruCache<String, Color>(24)
 
-    /** Portadas listas para pintar, por canción y tamaño. */
-    private val displays = LruCache<String, Bitmap>(32)
+    /**
+     * Portadas listas para pintar, por canción y tamaño.
+     * La caché se mide en bytes (no en número de entradas): así una portada
+     * de 512 px no pesa lo mismo que una miniatura de 96 px.
+     */
+    private val displayCacheLimitBytes = (
+        Runtime.getRuntime().maxMemory() / 12L
+    ).coerceIn(12L * 1024 * 1024, 40L * 1024 * 1024).toInt()
+
+    private val displays = object : LruCache<String, Bitmap>(displayCacheLimitBytes) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            value.allocationByteCount.coerceAtLeast(1)
+    }
 
     /**
-     * Portada de [song] lista para mostrar, o null si no se encontró. Quien la
-     * pida es responsable de reciclarla cuando termine.
+     * Portadas ya comprimidas para la notificación, por canción y tamaño.
+     *
+     * Media3 copia estos bytes en la sesión cada vez que cambia la pista. Se
+     * guardan aquí para no volver a leer y comprimir la misma imagen, que es
+     * justo lo que ocurre al abrir la app con una sesión que sigue sonando.
+     */
+    private val notifications = LruCache<String, ByteArray>(16)
+
+    /** Evita que varias filas pidan/decodifiquen simultáneamente la misma portada. */
+    private val artworkLocks = ConcurrentHashMap<String, Mutex>()
+    private val displayLocks = ConcurrentHashMap<String, Mutex>()
+    /** Evita ráfagas de decodificación cuando una lista compone muchas filas. */
+    private val displayLoadSemaphore = Semaphore(permits = 3)
+
+    /**
+     * Calcula la resolución adecuada para una tarjeta ya medida.
+     * Usa el lado mayor, añade un 15 % para mantener nitidez al escalar y
+     * redondea en bloques de 32 px para reutilizar variantes entre tarjetas.
+     */
+    fun displaySizeForCard(widthPx: Int, heightPx: Int): Int {
+        val longestSide = max(widthPx, heightPx)
+        if (longestSide <= 0) return 0
+        val withSharpnessMargin = (longestSide * 1.15f).roundToInt()
+        val bucketed = ((withSharpnessMargin + 31) / 32) * 32
+        return bucketed.coerceIn(96, MAX_CARD_PX)
+    }
+
+    /**
+     * Portada de [song] lista para mostrar, o null si no se encontró.
+     * Cada resolución tiene su propia variante en disco: una miniatura de
+     * color/una tarjeta pequeña nunca reemplaza la imagen del reproductor.
      */
     suspend fun artwork(context: Context, song: Song, sizePx: Int = DISPLAY_PX): Bitmap? =
         withContext(Dispatchers.IO) {
-            embeddedArtwork(context, song, sizePx)
-                ?: indexedArtwork(context, song.albumArtUri, sizePx)
-                ?: remoteArtwork(context, song, sizePx)
+            val key = artworkDiskKey(song)
+            val variantKey = "$key@$sizePx"
+            val lock = artworkLocks.computeIfAbsent(key) { Mutex() }
+            lock.withLock {
+                ArtworkDiskCache.readBitmap(context, "songs", variantKey, sizePx)?.let {
+                    return@withLock it
+                }
+                // Migra sin red las portadas guardadas por la versión anterior,
+                // que usaba una única variante maestra de 512 px por canción.
+                ArtworkDiskCache.readBitmap(context, "songs", key, sizePx)?.let { legacy ->
+                    ArtworkDiskCache.writeBitmap(context, "songs", variantKey, legacy)
+                    return@withLock legacy
+                }
+
+                // Decodifica únicamente lo que va a pintar esta tarjeta. El
+                // archivo remoto maestro mantiene una fuente más grande en disco.
+                val bitmap = embeddedArtwork(context, song, sizePx)
+                    ?: indexedArtwork(context, song.albumArtUri, sizePx)
+                    ?: remoteArtwork(context, song, sizePx)
+
+                if (bitmap != null) {
+                    ArtworkDiskCache.writeBitmap(context, "songs", variantKey, bitmap)
+                }
+                bitmap
+            }
         }
 
     /**
      * Portada para la interfaz, guardada en memoria por canción y tamaño (las
      * filas piden copias pequeñas y el reproductor, una más grande).
      */
-    suspend fun displayArtwork(context: Context, song: Song, sizePx: Int): Bitmap? {
-        val key = "${song.id}@$sizePx"
-        displays.get(key)?.let { return it }
+    /**
+     * Consulta sincrónica de la portada ya residente en RAM.
+     * Permite que una fila que vuelve a entrar en pantalla pinte la imagen
+     * durante el primer frame, sin mostrar otra vez el placeholder.
+     */
+    fun peekDisplayArtwork(song: Song, sizePx: Int): Bitmap? {
+        val key = "${artworkDiskKey(song)}@$sizePx"
+        return displays.get(key)
+    }
 
-        val bitmap = artwork(context, song, sizePx) ?: return null
-        displays.put(key, bitmap)
-        return bitmap
+    suspend fun displayArtwork(context: Context, song: Song, sizePx: Int): Bitmap? {
+        val key = "${artworkDiskKey(song)}@$sizePx"
+        displays.get(key)?.let { return it }
+        val lock = displayLocks.computeIfAbsent(key) { Mutex() }
+        lock.lock()
+        try {
+            displays.get(key)?.let { return it }
+            val bitmap = displayLoadSemaphore.withPermit {
+                artwork(context, song, sizePx)
+            } ?: return null
+            displays.put(key, bitmap)
+            return bitmap
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    /**
+     * Portada de [song] comprimida para los metadatos de Media3.
+     *
+     * La notificación del sistema no puede leer una URL de proveedor por sí
+     * sola en todos los Android: los bytes viajan dentro de [MediaMetadata] y
+     * el sistema pinta la carátula también con la pantalla bloqueada.
+     */
+    suspend fun notificationArtwork(
+        context: Context,
+        song: Song,
+        sizePx: Int = NOTIFICATION_PX,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        val key = "${song.id}@${artKey(song)}@$sizePx"
+        notifications.get(key)?.let { return@withContext it }
+
+        val bitmap = artwork(context, song, sizePx) ?: return@withContext null
+        val bytes = try {
+            ByteArrayOutputStream().use { output ->
+                if (bitmap.compress(Bitmap.CompressFormat.JPEG, NOTIFICATION_QUALITY, output)) {
+                    output.toByteArray()
+                } else {
+                    null
+                }
+            }
+        } finally {
+            bitmap.recycle()
+        }
+        if (bytes != null) notifications.put(key, bytes)
+        bytes
     }
 
     /** Color dominante de la portada de [song], o null si no hay una útil. */
@@ -146,17 +278,30 @@ object ArtworkRepository {
     private fun remoteArtwork(context: Context, song: Song, sizePx: Int): Bitmap? {
         val key = artKey(song)
         val file = File(artworkFolder(context), fileName(key))
+        val known = knownArtwork.get(key)
 
         if (file.exists() && isFresh(file)) {
-            return decodeFile(file, sizePx)
+            // Las portadas que guardó una versión anterior podían venir de una
+            // miniatura de 60 px. Se detectan por su ancho y se vuelven a pedir
+            // una sola vez por sesión, ya en alta resolución.
+            val tooSmall = known != null && bitmapWidth(file) in 1 until MIN_REMOTE_WIDTH
+            if (!tooSmall || !healedCovers.add(key)) {
+                return decodeFile(file, sizePx)
+            }
         }
 
         // Si el proveedor dio su portada, esa es la buena: es la de esa
         // version exacta. Buscar en iTunes por titulo y artista podria
-        // devolver la portada de la cancion original para una cover.
-        val url = knownArtwork.get(key) ?: remoteUrl(context, key, song)
+        // devolver la portada de la cancion original para una cover. La URI
+        // guardada en la canción cubre las sesiones recuperadas tras cerrar
+        // la app, cuando ya no está la ficha del proveedor en memoria.
+        val providerUrl = song.albumArtUri
+            ?.takeIf { it.scheme.equals("http", ignoreCase = true) ||
+                it.scheme.equals("https", ignoreCase = true) }
+            ?.toString()
+        val url = known ?: providerUrl ?: remoteUrl(context, key, song)
         if (!url.isNullOrEmpty()) {
-            downloadBytes(url)?.let { bytes ->
+            downloadArtwork(url)?.let { bytes ->
                 runCatching {
                     artworkFolder(context).mkdirs()
                     file.writeBytes(bytes)
@@ -164,6 +309,17 @@ object ArtworkRepository {
             }
         }
         return if (file.exists()) decodeFile(file, sizePx) else null
+    }
+
+    /** Las portadas que ya se intentaron mejorar en esta sesión. */
+    private val healedCovers = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /** Baja la portada probando primero la versión de mayor calidad. */
+    private fun downloadArtwork(url: String): ByteArray? {
+        for (address in ArtworkUrl.candidates(url, REMOTE_HD_PX)) {
+            downloadBytes(address)?.let { return it }
+        }
+        return null
     }
 
     /** Las portadas que dio un proveedor, por canción. */
@@ -177,7 +333,9 @@ object ArtworkRepository {
      */
     fun rememberArtwork(song: Song, url: String?) {
         if (url.isNullOrBlank()) return
-        knownArtwork.put(artKey(song), url)
+        // Se guarda ya en alta resolución: el reproductor pinta la portada a
+        // pantalla completa y la miniatura de la búsqueda no alcanza.
+        knownArtwork.put(artKey(song), ArtworkUrl.highResolution(url, REMOTE_HD_PX))
     }
 
     /** Dirección de la portada en iTunes, guardada para no repetir la búsqueda. */
@@ -240,6 +398,15 @@ object ArtworkRepository {
     }
 
     // ------------------------------------------------------------------ color
+
+    /**
+     * El color con el que una portada ya descargada tiñe una ficha.
+     *
+     * Es el mismo criterio que usa el estilo Dinámico para el tema; se expone
+     * para que la ficha de un álbum pueda pintar su fondo sin volver a bajar
+     * la imagen.
+     */
+    fun colorFor(bitmap: Bitmap): Color? = dominantColor(bitmap)
 
     /**
      * Los dos colores con más presencia de la portada: cada píxel vota en su
@@ -350,6 +517,15 @@ object ArtworkRepository {
 
     // ----------------------------------------------------------------- varios
 
+    /** Incluye la URI y la fecha de MediaStore para invalidar portadas editadas. */
+    private fun artworkDiskKey(song: Song): String = listOf(
+        song.id.toString(),
+        song.contentUri.toString(),
+        song.albumArtUri?.toString().orEmpty(),
+        song.dateModified.toString(),
+        artKey(song),
+    ).joinToString("|")
+
     internal fun artKey(song: Song): String {
         val artist = song.artist.ifBlank { "?" }.trim().lowercase()
         val release = if (song.album.isNotBlank()) song.album else song.title
@@ -383,6 +559,13 @@ object ArtworkRepository {
             inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, sizePx)
         }
         return BitmapFactory.decodeFile(file.absolutePath, options)
+    }
+
+    /** El ancho real del archivo guardado, sin decodificarlo entero. */
+    private fun bitmapWidth(file: File): Int {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        return bounds.outWidth
     }
 
     private fun sampleSize(width: Int, height: Int, sizePx: Int): Int {
