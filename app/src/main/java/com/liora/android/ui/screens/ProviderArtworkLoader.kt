@@ -61,4 +61,10 @@ object ProviderArtworkLoader {
         }
         return sample
     }
+
+    /** Devuelve la portada de la caché si ya está bajada, o null si no. */
+    fun peek(url: String, maxSizePx: Int = 256): Bitmap? {
+        if (url.isBlank()) return null
+        return cache.get(url)
+    }
 }
