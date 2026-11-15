@@ -1,15 +1,21 @@
 package com.liora.android.ui.screens
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,37 +28,45 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.NorthWest
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -60,36 +74,38 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.liora.android.R
 import com.liora.android.data.downloads.downloadKey
 import com.liora.android.data.downloads.isMarkedDownloaded
@@ -98,9 +114,6 @@ import com.liora.android.extensions.model.ProviderArtist
 import com.liora.android.extensions.model.ProviderCollection
 import com.liora.android.extensions.model.ProviderTrack
 import com.liora.android.extensions.youtube.YoutubeResolver
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.withContext
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import com.liora.android.ui.components.AddToPlaylistSheet
 import com.liora.android.ui.components.GlassTopBar
@@ -116,6 +129,9 @@ import com.liora.android.ui.theme.isDark
 import com.liora.android.ui.viewmodel.MusicViewModel
 import com.liora.android.ui.viewmodel.UiState
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /** Texto de ayuda del campo vacío. */
 private const val SearchHint = "Canciones, artistas o álbumes"
@@ -126,6 +142,18 @@ private val SearchFieldTop = 96.dp
 /** Alto del campo de búsqueda. */
 private val SearchFieldHeight = 54.dp
 
+/** Margen lateral de la página, como el PAGE_GUTTER de BitChord. */
+private val PageGutter = 20.dp
+
+/** Dónde empieza el texto de una fila con portada de 52 dp: el divisor arranca aquí. */
+private val RowDividerInset = 86.dp
+
+/** Cuántas búsquedas recientes se guardan. */
+private const val HistoryMax = 12
+
+/** Cuántos álbumes y listas se enseñan en «Todo» antes de pasar a su filtro. */
+private const val ShelfPreview = 4
+
 /** Qué se está buscando: en el telefono o en todo lo que dan los proveedores. */
 private enum class SearchScope(val label: String) {
     LIBRARY("Biblioteca"),
@@ -133,12 +161,34 @@ private enum class SearchScope(val label: String) {
 }
 
 /**
- * Pantalla de búsqueda: filtra la biblioteca por título, artista o álbum
- * mientras se escribe, y además busca en los proveedores de las extensiones.
+ * Las búsquedas recientes, guardadas en el teléfono como texto. La más nueva
+ * va primero y no se repite.
+ */
+private class SearchHistoryStore(context: Context) {
+    private val prefs = context.getSharedPreferences("liora_search_history", Context.MODE_PRIVATE)
+
+    fun read(): List<String> =
+        prefs.getString("items", "").orEmpty()
+            .split(SEPARATOR)
+            .filter { it.isNotBlank() }
+
+    fun write(items: List<String>) {
+        prefs.edit().putString("items", items.joinToString(SEPARATOR)).apply()
+    }
+
+    private companion object {
+        const val SEPARATOR = "\u001F"
+    }
+}
+
+/**
+ * Pantalla de búsqueda, con la estructura de la de BitChord: campo y filtros
+ * fijos arriba y una única lista debajo.
  *
- * Abajo del campo hay dos filtros: **Biblioteca** (lo que hay en el teléfono)
- * y **Global** (lo que devuelven los proveedores externos, que se puede
- * reproducir aunque la canción no esté descargada).
+ * - Vacía: búsquedas recientes.
+ * - Escribiendo: sugerencias con la flecha que las lleva al campo.
+ * - Resultados: «Mejor resultado», y después Canciones, Artistas, Álbumes y
+ *   Listas como filas planas con divisores finos.
  */
 @Composable
 fun SearchScreen(
@@ -173,6 +223,27 @@ fun SearchScreen(
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
 
+    // Búsquedas recientes: se guardan al enviar, al elegir una sugerencia y al
+    // abrir o reproducir un resultado.
+    val appContext = LocalContext.current
+    val historyStore = remember { SearchHistoryStore(appContext) }
+    var history by remember { mutableStateOf(historyStore.read()) }
+    fun commitSearch(term: String) {
+        val clean = term.trim()
+        if (clean.length < 2) return
+        history = (listOf(clean) + history.filterNot { it.equals(clean, ignoreCase = true) })
+            .take(HistoryMax)
+        historyStore.write(history)
+    }
+    fun removeFromHistory(term: String) {
+        history = history.filterNot { it == term }
+        historyStore.write(history)
+    }
+    fun clearHistory() {
+        history = emptyList()
+        historyStore.write(history)
+    }
+
     val songs = (uiState as? UiState.Success)?.songs.orEmpty()
     val needle = query.trim()
     val results = remember(needle, songs) {
@@ -181,8 +252,8 @@ fun SearchScreen(
         } else {
             songs.filter { song ->
                 song.title.contains(needle, ignoreCase = true) ||
-                    song.artist.contains(needle, ignoreCase = true) ||
-                    song.album.contains(needle, ignoreCase = true)
+                        song.artist.contains(needle, ignoreCase = true) ||
+                        song.album.contains(needle, ignoreCase = true)
             }
         }
     }
@@ -286,7 +357,7 @@ fun SearchScreen(
     }
 
     // Las sugerencias se piden solo mientras el usuario escribe y está en la
-    // búsqueda global; al elegir una o enviar, el desplegable se cierra.
+    // búsqueda global; al elegir una o enviar, se cierran.
     LaunchedEffect(needle, showSuggestions, scope) {
         if (scope == SearchScope.GLOBAL && showSuggestions && needle.length >= 2) {
             viewModel.loadSearchSuggestions(needle)
@@ -313,272 +384,414 @@ fun SearchScreen(
         }
     }
 
-    // Misma estructura que la búsqueda de BitChord: una cabecera fija con el
-    // campo y los filtros, y debajo una única lista que se lleva el scroll. Las
-    // sugerencias viven dentro de esa lista, así que empujan el contenido en
-    // vez de taparlo, y desaparecen al elegir una o al enviar la búsqueda.
+    // Lo que se escribe pasa a la lista como sugerencias (máximo 4, sin repetir
+    // el propio texto), igual que el typeahead de BitChord.
+    val inlineSuggestions = if (
+        scope == SearchScope.GLOBAL && showSuggestions && needle.length >= 2
+    ) {
+        searchSuggestions.filterNot { it.equals(needle, ignoreCase = true) }.take(4)
+    } else {
+        emptyList()
+    }
+
+    val runSearch: (String) -> Unit = { term ->
+        query = term
+        showSuggestions = false
+        commitSearch(term)
+        keyboard?.hide()
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-        Spacer(modifier = Modifier.height(SearchFieldTop))
+            Spacer(modifier = Modifier.height(SearchFieldTop))
 
-        SearchField(
-            query = query,
-            onQueryChange = {
-                query = it
-                showSuggestions = true
-            },
-            liquidGlass = liquidGlass,
-            backdrop = backdrop,
-            hazeState = hazeState,
-            focusRequester = focusRequester,
-            onSubmit = {
-                showSuggestions = false
-                keyboard?.hide()
-            },
-            modifier = Modifier
-                .padding(horizontal = 20.dp)
-                .height(SearchFieldHeight),
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        ScopeBar(
-            scope = scope,
-            onSelect = { scope = it },
-            modifier = Modifier.padding(horizontal = 20.dp),
-        )
-
-        if (scope == SearchScope.GLOBAL) {
-            Spacer(modifier = Modifier.height(8.dp))
-            ProviderFilterBar(
-                filter = searchFilter,
-                onSelect = { filter ->
-                    showSuggestions = false
-                    viewModel.setSearchFilter(filter)
+            SearchField(
+                query = query,
+                onQueryChange = {
+                    query = it
+                    showSuggestions = true
                 },
-                modifier = Modifier.padding(horizontal = 20.dp),
+                liquidGlass = liquidGlass,
+                backdrop = backdrop,
+                hazeState = hazeState,
+                focusRequester = focusRequester,
+                onSubmit = {
+                    commitSearch(needle)
+                    showSuggestions = false
+                    keyboard?.hide()
+                },
+                modifier = Modifier
+                    .padding(horizontal = PageGutter)
+                    .height(SearchFieldHeight),
             )
-        }
 
-        Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState),
-        ) {
-            when {
-                uiState !is UiState.Success -> SearchMessage(
-                    title = "Todavía no podemos buscar",
-                    message = "Concede el permiso de audio y vuelve a intentarlo.",
-                    icon = Icons.Default.Search,
-                )
+            PillSegmentedControl(
+                options = SearchScope.entries.map { it.label },
+                selectedIndex = scope.ordinal,
+                onSelect = { scope = SearchScope.entries[it] },
+                modifier = Modifier
+                    .padding(horizontal = PageGutter)
+                    .fillMaxWidth(),
+                height = 40.dp,
+            )
 
-                scope == SearchScope.LIBRARY && needle.isEmpty() -> SearchMessage(
-                    title = "¿Qué quieres escuchar?",
-                    message = "Busca entre ${songs.size} canciones por título, artista o álbum.",
-                    icon = Icons.Default.Search,
-                )
+            // Los filtros solo significan algo cuando hay algo que filtrar.
+            AnimatedVisibility(
+                visible = scope == SearchScope.GLOBAL && needle.isNotEmpty(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                val filters = YoutubeResolver.SearchFilter.entries
+                Box(modifier = Modifier.padding(top = 8.dp)) {
+                    PillSegmentedControl(
+                        options = filters.map { it.label },
+                        selectedIndex = filters.indexOf(searchFilter),
+                        onSelect = { index ->
+                            showSuggestions = false
+                            viewModel.setSearchFilter(filters[index])
+                        },
+                        modifier = Modifier
+                            .padding(horizontal = PageGutter)
+                            .fillMaxWidth(),
+                        height = 36.dp,
+                        scrollable = true,
+                    )
+                }
+            }
 
-                scope == SearchScope.GLOBAL && needle.isEmpty() -> SearchMessage(
-                    title = "Buscar en todo",
-                    message = "Busca en los proveedores que hayas instalado: " +
-                        "las canciones que no tienes descargadas también se pueden reproducir.",
-                    icon = Icons.Default.Search,
-                )
+            Spacer(modifier = Modifier.height(8.dp))
 
-                scope == SearchScope.LIBRARY && results.isEmpty() -> SearchMessage(
-                    title = "Sin resultados",
-                    message = "No hay nada que coincida con «$needle».",
-                    icon = Icons.Default.MusicNote,
-                )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState),
+            ) {
+                when {
+                    uiState !is UiState.Success -> SearchMessage(
+                        title = "Todavía no podemos buscar",
+                        message = "Concede el permiso de audio y vuelve a intentarlo.",
+                        icon = Icons.Default.Search,
+                    )
 
-                scope == SearchScope.GLOBAL && providerResults.isEmpty && !providerSearching ->
-                    SearchMessage(
+                    needle.isEmpty() && history.isEmpty() && scope == SearchScope.LIBRARY -> SearchMessage(
+                        title = "¿Qué quieres escuchar?",
+                        message = "Busca entre ${songs.size} canciones por título, artista o álbum.",
+                        icon = Icons.Default.Search,
+                    )
+
+                    needle.isEmpty() && history.isEmpty() -> SearchMessage(
+                        title = "Buscar en todo",
+                        message = "Busca en los proveedores que hayas instalado: " +
+                                "las canciones que no tienes descargadas también se pueden reproducir.",
+                        icon = Icons.Default.Search,
+                    )
+
+                    // Inicio: las búsquedas recientes.
+                    needle.isEmpty() -> LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(collapseConnection),
+                        contentPadding = PaddingValues(bottom = bottomPadding + 8.dp),
+                    ) {
+                        item(key = "recent-header") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = PageGutter, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = "Búsquedas recientes",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "Borrar",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { clearHistory() }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                        items(history, key = { "recent-$it" }) { term ->
+                            TermRow(
+                                leadingIcon = Icons.Rounded.History,
+                                term = term,
+                                onClick = { runSearch(term) },
+                                trailingIcon = Icons.Rounded.Close,
+                                trailingDescription = "Quitar «$term» de las recientes",
+                                onTrailing = { removeFromHistory(term) },
+                            )
+                        }
+                    }
+
+                    scope == SearchScope.LIBRARY && results.isEmpty() -> SearchMessage(
+                        title = "Sin resultados",
+                        message = "No hay nada que coincida con «$needle».",
+                        icon = Icons.Default.MusicNote,
+                    )
+
+                    scope == SearchScope.GLOBAL &&
+                            providerResults.isEmpty &&
+                            !providerSearching &&
+                            inlineSuggestions.isEmpty() -> SearchMessage(
                         title = "Sin resultados",
                         message = "Ningún proveedor ha encontrado «$needle».",
                         icon = Icons.Default.MusicNote,
                     )
 
-                else -> LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .nestedScroll(collapseConnection),
-                    contentPadding = PaddingValues(
-                        bottom = bottomPadding + 8.dp,
-                    ),
-                ) {
-                    // Sugerencias como filas de la propia lista: misma
-                    // mecánica que el typeahead de BitChord, sin desplegable
-                    // flotante sobre los resultados.
-                    val inlineSuggestions = if (
-                        scope == SearchScope.GLOBAL &&
-                        showSuggestions &&
-                        needle.length >= 2 &&
-                        !providerSearching
+                    else -> LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(collapseConnection),
+                        contentPadding = PaddingValues(bottom = bottomPadding + 8.dp),
                     ) {
-                        searchSuggestions.take(6)
-                    } else {
-                        emptyList()
-                    }
-                    if (inlineSuggestions.isNotEmpty()) {
-                        item(key = "search-suggestions-title") {
-                            SearchSectionHeader("Sugerencias")
-                        }
-                        items(
-                            items = inlineSuggestions,
-                            key = { "suggestion-$it" },
-                        ) { suggestion ->
-                            SuggestionRow(
-                                term = suggestion,
-                                onClick = {
-                                    query = suggestion
-                                    showSuggestions = false
-                                    keyboard?.hide()
-                                },
-                            )
-                        }
-                        item(key = "search-suggestions-divider") {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                            )
-                        }
-                    }
-
-                    if (scope == SearchScope.LIBRARY && results.isNotEmpty()) {
-                        item(key = "library-title") {
-                            SearchSectionHeader("En tu biblioteca", results.size)
-                        }
-                        items(
-                            items = results,
-                            key = { it.id },
-                        ) { song ->
-                            LocalSongRow(
-                                song = song,
-                                onClick = { viewModel.playSong(song) },
-                                liquidGlass = liquidGlass,
-                                backdrop = backdrop,
-                                onAddToPlaylist = { addTrack = PlaylistTrack.from(it) },
-                                onAddToQueue = viewModel::addSongToQueue,
-                                onPlayNext = viewModel::playSongNext,
-                                modifier = Modifier.searchResultCard(),
-                                subtitle = song.subtitle,
-                                isCurrent = song.id == currentSong?.id,
-                                isPlaying = isPlaying,
-                            )
-                        }
-                    }
-
-                    if (providerSearching && providerResults.isEmpty) {
-                        item {
-                            SearchSkeleton(
-                                modifier = Modifier.padding(top = 8.dp),
-                            )
-                        }
-                    }
-
-                    if (!providerResults.isEmpty) {
-                        val hero = providerResults.artist
-                            ?: providerResults.tracks
-                                .firstOrNull { it.artist.isNotBlank() }
-                                ?.let {
-                                    ProviderArtist(
-                                        name = it.artist,
-                                        artworkUrl = it.artworkUrl,
-                                        providerId = it.providerId,
-                                    )
-                                }
-                        if (hero != null) {
-                            item(key = "provider-artist") {
-                                ProviderArtistHeader(
-                                    artist = hero,
-                                    onClick = {
-                                        artistPage = ArtistPageData.from(hero, providerResults)
-                                        artistDiscography = false
-                                        keyboard?.hide()
+                        // Sugerencias: tocar el texto busca; la flecha lo lleva
+                        // al campo para seguir escribiendo.
+                        if (inlineSuggestions.isNotEmpty()) {
+                            item(key = "suggestions-inset") { Spacer(Modifier.height(4.dp)) }
+                            items(
+                                items = inlineSuggestions,
+                                key = { "suggestion-$it" },
+                            ) { suggestion ->
+                                TermRow(
+                                    leadingIcon = Icons.Default.Search,
+                                    term = suggestion,
+                                    onClick = { runSearch(suggestion) },
+                                    trailingIcon = Icons.Rounded.NorthWest,
+                                    trailingDescription = "Usar «$suggestion» en el campo",
+                                    onTrailing = {
+                                        query = suggestion
+                                        showSuggestions = true
                                     },
+                                )
+                            }
+                            item(key = "suggestions-divider") {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = PageGutter, vertical = 4.dp),
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                                 )
                             }
                         }
 
-                        if (providerResults.albums.isNotEmpty()) {
-                            item(key = "provider-albums-title") {
-                                SearchSectionHeader("Álbumes", providerResults.albums.size)
-                            }
-                            item(key = "provider-albums") {
-                                ProviderCollectionRow(
-                                    collections = providerResults.albums,
-                                    onClick = { collection ->
-                                        viewModel.openProviderCollection(collection)
-                                        keyboard?.hide()
-                                    },
-                                )
-                            }
-                        }
-
-                        if (providerResults.playlists.isNotEmpty()) {
-                            item(key = "provider-playlists-title") {
-                                SearchSectionHeader("Listas", providerResults.playlists.size)
-                            }
-                            item(key = "provider-playlists") {
-                                ProviderCollectionRow(
-                                    collections = providerResults.playlists,
-                                    onClick = { collection ->
-                                        viewModel.openProviderCollection(collection)
-                                        keyboard?.hide()
-                                    },
-                                )
-                            }
-                        }
-
-                        if (providerResults.tracks.isNotEmpty()) {
-                            item(key = "provider-songs-title") {
-                                SearchSectionHeader("Canciones", providerResults.tracks.size)
+                        if (scope == SearchScope.LIBRARY && results.isNotEmpty()) {
+                            item(key = "library-title") {
+                                SearchSectionHeader("En tu biblioteca")
                             }
                             items(
-                                items = providerResults.tracks,
-                                key = { "ext-${it.providerId}-${it.id}" },
-                            ) { track ->
-                                ProviderRow(
-                                    title = track.title,
-                                    subtitle = listOf(track.artist, track.album)
-                                        .filter { it.isNotBlank() }
-                                        .joinToString(" • "),
-                                    artworkUrl = track.artworkUrl,
-                                    onClick = { viewModel.playProviderTrack(track) },
-                                    onAddToQueue = { viewModel.addProviderTrackToQueue(track) },
-                                    onMore = { selectedProviderOptions = track },
-                                    modifier = Modifier.searchResultCard(),
+                                items = results,
+                                key = { it.id },
+                            ) { song ->
+                                LocalSongRow(
+                                    song = song,
+                                    onClick = {
+                                        commitSearch(needle)
+                                        viewModel.playSong(song)
+                                    },
+                                    liquidGlass = liquidGlass,
+                                    backdrop = backdrop,
+                                    onAddToPlaylist = { addTrack = PlaylistTrack.from(it) },
+                                    onAddToQueue = viewModel::addSongToQueue,
+                                    onPlayNext = viewModel::playSongNext,
+                                    modifier = Modifier,
+                                    subtitle = song.subtitle,
+                                    isCurrent = song.id == currentSong?.id,
+                                    isPlaying = isPlaying,
                                 )
                             }
                         }
 
-                        if (scope == SearchScope.GLOBAL &&
-                            searchFilter != YoutubeResolver.SearchFilter.ALL &&
-                            searchLoadingMore
-                        ) {
-                            item(key = "provider-loading-more") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 14.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                        if (providerSearching && providerResults.isEmpty) {
+                            item(key = "provider-skeleton") {
+                                SearchSkeleton(
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                            }
+                        }
+
+                        if (!providerResults.isEmpty) {
+                            val isAll = searchFilter == YoutubeResolver.SearchFilter.ALL
+                            val tracks = providerResults.tracks
+
+                            // «Mejor resultado»: solo en Todo, con la primera pista.
+                            val topTrack = if (isAll) tracks.firstOrNull() else null
+                            val songRows = if (topTrack != null) tracks.drop(1) else tracks
+
+                            if (topTrack != null) {
+                                item(key = "top-result") {
+                                    TopResultCard(
+                                        track = topTrack,
+                                        onPlay = {
+                                            commitSearch(needle)
+                                            viewModel.playProviderTrack(topTrack)
+                                        },
+                                        onPlaylist = { addTrack = PlaylistTrack.from(topTrack) },
+                                        onMore = { selectedProviderOptions = topTrack },
+                                    )
+                                }
+                            }
+
+                            if (songRows.isNotEmpty()) {
+                                if (isAll) {
+                                    item(key = "provider-songs-title") {
+                                        SearchSectionHeader("Canciones")
+                                    }
+                                }
+                                itemsIndexed(
+                                    items = songRows,
+                                    key = { _, track -> "ext-${track.providerId}-${track.id}" },
+                                ) { index, track ->
+                                    Column {
+                                        ProviderRow(
+                                            title = track.title,
+                                            subtitle = listOf(track.artist, track.album)
+                                                .filter { it.isNotBlank() }
+                                                .joinToString(" • "),
+                                            artworkUrl = track.artworkUrl,
+                                            onClick = {
+                                                commitSearch(needle)
+                                                viewModel.playProviderTrack(track)
+                                            },
+                                            onAddToQueue = { viewModel.addProviderTrackToQueue(track) },
+                                            onMore = { selectedProviderOptions = track },
+                                        )
+                                        if (index < songRows.lastIndex) RowDivider()
+                                    }
+                                }
+                            }
+
+                            // El artista: en Todo sale siempre (si el proveedor no lo
+                            // trae, se deduce de la primera pista); con otros
+                            // filtros, solo si el proveedor lo devolvió.
+                            val hero = providerResults.artist
+                                ?: if (isAll) {
+                                    tracks.firstOrNull { it.artist.isNotBlank() }?.let {
+                                        ProviderArtist(
+                                            name = it.artist,
+                                            artworkUrl = it.artworkUrl,
+                                            providerId = it.providerId,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                }
+                            if (hero != null) {
+                                if (isAll) {
+                                    item(key = "provider-artist-title") {
+                                        SearchSectionHeader("Artistas")
+                                    }
+                                }
+                                item(key = "provider-artist") {
+                                    BrowseRow(
+                                        title = hero.name,
+                                        subtitle = hero.subtitle.ifBlank { "Artista" },
+                                        artworkUrl = hero.artworkUrl,
+                                        circular = true,
+                                        onClick = {
+                                            commitSearch(needle)
+                                            artistPage = ArtistPageData.from(hero, providerResults)
+                                            artistDiscography = false
+                                            keyboard?.hide()
+                                        },
+                                    )
+                                }
+                            }
+
+                            val albums = if (isAll) {
+                                providerResults.albums.take(ShelfPreview)
+                            } else {
+                                providerResults.albums
+                            }
+                            if (albums.isNotEmpty()) {
+                                if (isAll) {
+                                    item(key = "provider-albums-title") {
+                                        SearchSectionHeader("Álbumes")
+                                    }
+                                }
+                                itemsIndexed(
+                                    items = albums,
+                                    key = { _, c -> "album-${c.providerId}-${c.id}" },
+                                ) { index, collection ->
+                                    Column {
+                                        BrowseRow(
+                                            title = collection.title,
+                                            subtitle = collection.subtitle.ifBlank { "Álbum" },
+                                            artworkUrl = collection.artworkUrl,
+                                            circular = false,
+                                            onClick = {
+                                                commitSearch(needle)
+                                                viewModel.openProviderCollection(collection)
+                                                keyboard?.hide()
+                                            },
+                                        )
+                                        if (index < albums.lastIndex) RowDivider()
+                                    }
+                                }
+                            }
+
+                            val lists = if (isAll) {
+                                providerResults.playlists.take(ShelfPreview)
+                            } else {
+                                providerResults.playlists
+                            }
+                            if (lists.isNotEmpty()) {
+                                if (isAll) {
+                                    item(key = "provider-playlists-title") {
+                                        SearchSectionHeader("Listas")
+                                    }
+                                }
+                                itemsIndexed(
+                                    items = lists,
+                                    key = { _, c -> "playlist-${c.providerId}-${c.id}" },
+                                ) { index, collection ->
+                                    Column {
+                                        BrowseRow(
+                                            title = collection.title,
+                                            subtitle = collection.subtitle.ifBlank { "Lista" },
+                                            artworkUrl = collection.artworkUrl,
+                                            circular = false,
+                                            onClick = {
+                                                commitSearch(needle)
+                                                viewModel.openProviderCollection(collection)
+                                                keyboard?.hide()
+                                            },
+                                        )
+                                        if (index < lists.lastIndex) RowDivider()
+                                    }
+                                }
+                            }
+
+                            if (!isAll && searchLoadingMore) {
+                                item(key = "provider-loading-more") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 14.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    item(key = "results-bottom-air") {
-                        Spacer(modifier = Modifier.height(10.dp))
+                        item(key = "results-bottom-air") {
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
                     }
                 }
             }
-        }
         } // cierra la columna de cabecera + lista
 
         GlassTopBar(
@@ -598,7 +811,7 @@ fun SearchScreen(
         val isLiked = likedPlaylist?.contains(PlaylistTrack.from(optionsTrack)) == true
         val matchingAlbum = providerResults.albums.firstOrNull {
             it.title.equals(optionsTrack.album, ignoreCase = true) &&
-                (it.providerId.isBlank() || optionsTrack.providerId.isBlank() || it.providerId == optionsTrack.providerId)
+                    (it.providerId.isBlank() || optionsTrack.providerId.isBlank() || it.providerId == optionsTrack.providerId)
         } ?: providerResults.albums.firstOrNull {
             it.title.equals(optionsTrack.album, ignoreCase = true)
         }
@@ -622,18 +835,18 @@ fun SearchScreen(
                 if (artistName.isNotEmpty()) {
                     val artist = providerResults.artist?.takeIf {
                         it.name.equals(artistName, ignoreCase = true) &&
-                            (it.providerId.isBlank() || optionsTrack.providerId.isBlank() || it.providerId == optionsTrack.providerId)
+                                (it.providerId.isBlank() || optionsTrack.providerId.isBlank() || it.providerId == optionsTrack.providerId)
                     } ?: ProviderArtist(
                         name = artistName,
                         artworkUrl = optionsTrack.artworkUrl,
                         providerId = optionsTrack.providerId,
                     )
                     val artistTracks = (
-                        providerResults.tracks.filter { it.artist.equals(artistName, ignoreCase = true) } + optionsTrack
-                    ).distinctBy { "${it.providerId}:${it.id}" }
+                            providerResults.tracks.filter { it.artist.equals(artistName, ignoreCase = true) } + optionsTrack
+                            ).distinctBy { "${it.providerId}:${it.id}" }
                     val artistAlbums = providerResults.albums.filter {
                         it.subtitle.contains(artistName, ignoreCase = true) ||
-                            it.title.equals(optionsTrack.album, ignoreCase = true)
+                                it.title.equals(optionsTrack.album, ignoreCase = true)
                     }
                     val artistResults = providerResults.copy(
                         tracks = artistTracks,
@@ -681,184 +894,326 @@ fun SearchScreen(
     )
 }
 
-/** La fila de filtros: biblioteca o todo. Pastillas planas, como BitChord. */
+/**
+ * El selector de BitChord: una pista redondeada con una píldora que se desliza
+ * hasta la opción elegida. Con [scrollable] las opciones toman su ancho natural
+ * y la pista se desplaza; sin él, se reparten el ancho a partes iguales.
+ */
 @Composable
-private fun ScopeBar(
-    scope: SearchScope,
-    onSelect: (SearchScope) -> Unit,
+private fun PillSegmentedControl(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    height: Dp = 40.dp,
+    scrollable: Boolean = false,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(40.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        SearchScope.entries.forEach { option ->
-            val selected = option == scope
-            val background by animateColorAsState(
-                targetValue = if (selected) {
-                    MaterialTheme.colorScheme.onBackground
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                },
-                animationSpec = tween(durationMillis = 180),
-                label = "filtro de búsqueda",
-            )
-            val textColor by animateColorAsState(
-                targetValue = if (selected) {
-                    MaterialTheme.colorScheme.background
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                animationSpec = tween(durationMillis = 180),
-                label = "texto del filtro",
-            )
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(background)
-                    .clickable { onSelect(option) },
-            ) {
-                Text(
-                    text = option.label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = textColor,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    textAlign = TextAlign.Center,
+    if (options.isEmpty()) return
+    val density = LocalDensity.current
+    val dark = MaterialTheme.colorScheme.isDark
+    val trackColor = if (dark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.06f)
+    val pillColor = if (dark) Color.White.copy(alpha = 0.20f) else Color.White
+
+    // Dónde está y cuánto mide cada opción, medido en el propio layout.
+    val starts = remember(options.size) {
+        mutableStateListOf<Int>().apply { repeat(options.size) { add(0) } }
+    }
+    val widths = remember(options.size) {
+        mutableStateListOf<Int>().apply { repeat(options.size) { add(0) } }
+    }
+    val index = selectedIndex.coerceIn(0, options.lastIndex)
+    val ready = widths[index] > 0
+
+    // La primera medición coloca la píldora de golpe; los cambios siguientes
+    // la deslizan con un muelle.
+    var settled by remember { mutableStateOf(false) }
+    LaunchedEffect(ready) { if (ready) settled = true }
+    val spec: AnimationSpec<Int> = if (settled) {
+        spring<Int>(dampingRatio = 0.82f, stiffness = 520f)
+    } else {
+        snap<Int>()
+    }
+    val pillX by animateIntAsState(starts[index], spec, label = "píldora x")
+    val pillWidth by animateIntAsState(widths[index], spec, label = "píldora ancho")
+    val scroll = rememberScrollState()
+
+    val body: @Composable () -> Unit = {
+        Box(modifier = if (scrollable) Modifier.fillMaxHeight() else Modifier.fillMaxSize()) {
+            if (ready) {
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(pillX, 0) }
+                        .width(with(density) { pillWidth.toDp() })
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(pillColor),
                 )
+            }
+            Row(modifier = if (scrollable) Modifier.fillMaxHeight() else Modifier.fillMaxSize()) {
+                options.forEachIndexed { i, label ->
+                    val selected = i == index
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .then(if (scrollable) Modifier else Modifier.weight(1f))
+                            .fillMaxHeight()
+                            .onGloballyPositioned { coordinates ->
+                                starts[i] = coordinates.positionInParent().x.roundToInt()
+                                widths[i] = coordinates.size.width
+                            }
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) { onSelect(i) }
+                            .padding(horizontal = 16.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onBackground
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
             }
         }
     }
-}
 
-/** Los filtros de tipo de resultado de YouTube Music, también planos. */
-@Composable
-private fun ProviderFilterBar(
-    filter: YoutubeResolver.SearchFilter,
-    onSelect: (YoutubeResolver.SearchFilter) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    LazyRow(
+    Box(
         modifier = modifier
-            .fillMaxWidth()
-            .height(34.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .height(height)
+            .clip(CircleShape)
+            .background(trackColor)
+            .padding(3.dp),
     ) {
-        items(
-            items = YoutubeResolver.SearchFilter.entries,
-            key = { it.name },
-        ) { option ->
-            val selected = option == filter
-            val background by animateColorAsState(
-                targetValue = if (selected) {
-                    MaterialTheme.colorScheme.onBackground
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                },
-                animationSpec = tween(durationMillis = 180),
-                label = "filtro del proveedor",
-            )
-            val textColor by animateColorAsState(
-                targetValue = if (selected) {
-                    MaterialTheme.colorScheme.background
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                animationSpec = tween(durationMillis = 180),
-                label = "texto del proveedor",
-            )
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(background)
-                    .clickable { onSelect(option) }
-                    .padding(horizontal = 14.dp),
-            ) {
-                Text(
-                    text = option.label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = textColor,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                )
-            }
+        if (scrollable) {
+            Box(modifier = Modifier.fillMaxHeight().horizontalScroll(scroll)) { body() }
+        } else {
+            body()
         }
     }
 }
 
 /**
- * Una sugerencia dentro de la lista, con la misma forma que las filas del
- * typeahead de BitChord: lupa, texto y la flecha para llevarlo al campo sin
- * lanzar la búsqueda todavía.
+ * Una fila de texto: una sugerencia o una búsqueda reciente. Tocar el texto
+ * lanza la búsqueda; el botón del final hace lo suyo (llevar al campo o quitar).
  */
 @Composable
-private fun SuggestionRow(
+private fun TermRow(
+    leadingIcon: ImageVector,
     term: String,
     onClick: () -> Unit,
+    trailingIcon: ImageVector,
+    trailingDescription: String,
+    onTrailing: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+            .padding(start = PageGutter, end = 8.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            imageVector = Icons.Default.Search,
+            imageVector = leadingIcon,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(22.dp),
         )
         Spacer(modifier = Modifier.width(16.dp))
         Text(
             text = term,
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onTrailing),
+        ) {
+            Icon(
+                imageVector = trailingIcon,
+                contentDescription = trailingDescription,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 
-/** Cabecera de una sección de resultados, con su contador. */
+/** Cabecera de una sección de resultados. */
 @Composable
-private fun SearchSectionHeader(
+private fun SearchSectionHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(
+            start = PageGutter,
+            end = PageGutter,
+            top = 16.dp,
+            bottom = 6.dp,
+        ),
+    )
+}
+
+/** El divisor fino entre filas, que arranca a la altura del texto. */
+@Composable
+private fun RowDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = RowDividerInset),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+    )
+}
+
+/**
+ * La tarjeta «Mejor resultado» de BitChord: portada grande, título, artista y
+ * dos botones, Reproducir y Playlist.
+ */
+@Composable
+private fun TopResultCard(
+    track: ProviderTrack,
+    onPlay: () -> Unit,
+    onPlaylist: () -> Unit,
+    onMore: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = PageGutter, end = 8.dp, top = 18.dp, bottom = 8.dp),
+    ) {
+        Text(
+            text = "Mejor resultado",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onPlay),
+        ) {
+            ProviderArtwork(
+                artworkUrl = track.artworkUrl,
+                iconSize = 28.dp,
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(10.dp)),
+            )
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = listOf(track.artist, track.album)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" • "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(onClick = onMore) {
+                Icon(
+                    imageVector = Icons.Default.MoreVert,
+                    contentDescription = "Más opciones",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = onPlay,
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+            ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Reproducir")
+            }
+            OutlinedButton(
+                onClick = onPlaylist,
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+            ) {
+                Icon(Icons.Rounded.PlaylistAdd, contentDescription = null)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Playlist")
+            }
+        }
+    }
+}
+
+/**
+ * Una fila de artista, álbum o lista: portada de 52 dp (circular en los
+ * artistas), título y subtítulo, como el BrowseRow de BitChord.
+ */
+@Composable
+private fun BrowseRow(
     title: String,
-    count: Int? = null,
+    subtitle: String,
+    artworkUrl: String?,
+    circular: Boolean,
+    onClick: () -> Unit,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
+            .clickable(onClick = onClick)
+            .padding(horizontal = PageGutter, vertical = 8.dp),
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontWeight = FontWeight.Bold,
+        ProviderArtwork(
+            artworkUrl = artworkUrl,
+            iconSize = 22.dp,
+            modifier = Modifier
+                .size(52.dp)
+                .clip(if (circular) CircleShape else RoundedCornerShape(8.dp)),
         )
-        if (count != null) {
-            Spacer(modifier = Modifier.width(8.dp))
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-            ) {
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle.isNotBlank()) {
                 Text(
-                    text = count.toString(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -866,22 +1221,9 @@ private fun SearchSectionHeader(
 }
 
 /**
- * Tarjeta de un resultado. Vive dentro del contenido que se copia al backdrop,
- * así que es superficie Material y nunca Prismal: una lente que muestrea la
- * capa que la contiene recrearía el ciclo de RenderNode.
+ * Campo de búsqueda de cristal. La lupa es también el botón de buscar, y la X
+ * borra el texto y deja el teclado listo para escribir otra cosa.
  */
-@Composable
-private fun Modifier.searchResultCard(): Modifier = this
-    .padding(horizontal = 12.dp, vertical = 3.dp)
-    .clip(RoundedCornerShape(18.dp))
-    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.52f))
-    .border(
-        width = 1.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f),
-        shape = RoundedCornerShape(18.dp),
-    )
-
-/** Campo de búsqueda de cristal: lupa, texto y botón para borrar. */
 @Composable
 private fun SearchField(
     query: String,
@@ -894,6 +1236,7 @@ private fun SearchField(
     modifier: Modifier = Modifier,
 ) {
     val fieldTint = lioraGlassTint()
+    val keyboard = LocalSoftwareKeyboardController.current
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -908,15 +1251,23 @@ private fun SearchField(
                 showShadow = true,
                 shadowRadius = 10.dp,
             )
-            .padding(horizontal = 16.dp),
+            .padding(start = 8.dp, end = 12.dp),
     ) {
-        Icon(
-            imageVector = Icons.Default.Search,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(modifier = Modifier.width(10.dp))
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .clickable(enabled = query.isNotBlank(), onClick = onSubmit),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = "Buscar",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Spacer(modifier = Modifier.width(4.dp))
 
         Box(modifier = Modifier.weight(1f)) {
             if (query.isEmpty()) {
@@ -924,6 +1275,8 @@ private fun SearchField(
                     text = SearchHint,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             BasicTextField(
@@ -943,165 +1296,30 @@ private fun SearchField(
         }
 
         if (query.isNotEmpty()) {
-            Icon(
-                imageVector = Icons.Default.Clear,
-                contentDescription = "Borrar búsqueda",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(20.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { onQueryChange("") },
-            )
-        }
-    }
-}
-
-/**
- * La cabecera del artista con el mismo reparto que la plantilla de carga:
- * círculo grande a la izquierda y nombre/descripción a la derecha.
- */
-@Composable
-private fun ProviderArtistHeader(
-    artist: ProviderArtist,
-    onClick: () -> Unit,
-) {
-    val description = artist.subtitle
-        .substringAfter("•", artist.subtitle)
-        .trim()
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.50f),
-                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.58f),
-                    ),
-                ),
-            )
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f),
-                shape = RoundedCornerShape(22.dp),
-            )
-            .clickable(onClick = onClick)
-            .padding(16.dp),
-    ) {
-        ProviderArtwork(
-            artworkUrl = artist.artworkUrl,
-            iconSize = 32.dp,
-            modifier = Modifier
-                .size(96.dp)
-                .clip(CircleShape),
-        )
-        Spacer(modifier = Modifier.width(18.dp))
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Text(
-                text = "ARTISTA",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = artist.name,
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (description.isNotBlank()) {
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .clickable {
+                        onQueryChange("")
+                        // Borrar es editar, no irse: el teclado queda listo.
+                        focusRequester.requestFocus()
+                        keyboard?.show()
+                    },
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Clear,
+                    contentDescription = "Borrar búsqueda",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
     }
 }
 
-/** La fila horizontal de álbumes o listas. */
-@Composable
-private fun ProviderCollectionRow(
-    collections: List<ProviderCollection>,
-    onClick: (ProviderCollection) -> Unit,
-) {
-    LazyRow(
-        modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        items(
-            items = collections,
-            key = { "collection-${it.providerId}-${it.id}" },
-        ) { collection ->
-            ProviderCollectionCard(
-                collection = collection,
-                onClick = { onClick(collection) },
-            )
-        }
-    }
-}
-
-/** Una tarjeta de álbum o lista, con el mismo aire que las del inicio. */
-@Composable
-private fun ProviderCollectionCard(
-    collection: ProviderCollection,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .width(140.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.48f))
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
-                shape = RoundedCornerShape(18.dp),
-            )
-            .clickable(onClick = onClick)
-            .padding(8.dp),
-    ) {
-        ProviderArtwork(
-            artworkUrl = collection.artworkUrl,
-            iconSize = 28.dp,
-            modifier = Modifier
-                .size(124.dp)
-                .clip(RoundedCornerShape(14.dp)),
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = collection.title,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (collection.subtitle.isNotBlank()) {
-            Text(
-                text = collection.subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-/** Una fila de resultado de un proveedor externo. */
+/** Una fila de resultado de un proveedor externo: plana, con portada de 52 dp. */
 @Composable
 private fun ProviderRow(
     title: String,
@@ -1138,29 +1356,28 @@ private fun ProviderRow(
                 )
             }
             .clickable(onClick = onClick)
-            .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = PageGutter, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ProviderArtwork(
             artworkUrl = artworkUrl,
             modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(12.dp)),
+                .size(52.dp)
+                .clip(RoundedCornerShape(8.dp)),
         )
         Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (subtitle.isNotBlank()) {
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1509,12 +1726,7 @@ private fun SearchMessage(
             modifier = Modifier
                 .size(76.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f))
-                .border(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.34f),
-                    shape = CircleShape,
-                ),
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)),
         ) {
             Icon(
                 imageVector = icon,

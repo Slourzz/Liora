@@ -93,6 +93,7 @@ import com.liora.android.ui.screens.DownloadsScreen
 import com.liora.android.extensions.ExtensionsService
 import com.liora.android.ui.screens.ExtensionsScreen
 import com.liora.android.ui.screens.SettingsScreen
+import com.liora.android.ui.screens.YoutubeLoginScreen
 import com.liora.android.ui.theme.LioraSystemBars
 import com.liora.android.ui.theme.LioraTheme
 import com.liora.android.ui.theme.neutralScheme
@@ -267,6 +268,9 @@ private fun LioraAppContent(
     val downloadMessage by viewModel.downloadMessage.collectAsState()
     val playlists by viewModel.playlists.collectAsState()
     val notificationPermissionRequests by viewModel.notificationPermissionRequests.collectAsState()
+    val youtubeLoginRequest by viewModel.youtubeLoginRequest.collectAsState()
+    val youtubeLoginError by viewModel.youtubeLoginError.collectAsState()
+    val youtubeLoginValidating by viewModel.youtubeLoginValidating.collectAsState()
     val downloadSnackbar = remember { SnackbarHostState() }
 
     // El permiso de notificaciones se pide al empezar la primera descarga, no
@@ -406,7 +410,9 @@ private fun LioraAppContent(
 
     val tabs = LioraTab.entries
     val selectedTab = tabs[selectedIndex.coerceIn(0, tabs.lastIndex)]
+    val youtubeLoginReq = youtubeLoginRequest
     val diagnosticScreen = when {
+        youtubeLoginReq != null -> "Login"
         playerOpen -> "Player"
         showExtensions -> "Extensions"
         downloadsOpen -> "Downloads"
@@ -439,8 +445,9 @@ private fun LioraAppContent(
         selectedIndex = tab.ordinal
     }
 
-    BackHandler(enabled = searchOpen || showExtensions || downloadsOpen) {
+    BackHandler(enabled = youtubeLoginReq != null || searchOpen || showExtensions || downloadsOpen) {
         when {
+            youtubeLoginReq != null -> viewModel.cancelYoutubeLogin()
             showExtensions -> showExtensions = false
             downloadsOpen -> downloadsOpen = false
             else -> searchOpen = false
@@ -462,7 +469,16 @@ private fun LioraAppContent(
             .background(backgroundColor)
             .onSizeChanged { playerViewportHeightPx = it.height.toFloat() },
     ) {
-        if (showExtensions) {
+        if (youtubeLoginReq != null) {
+            YoutubeLoginScreen(
+                request = youtubeLoginReq,
+                errorMessage = youtubeLoginError,
+                validating = youtubeLoginValidating,
+                onCaptured = viewModel::onYoutubeSessionCaptured,
+                onCancel = { viewModel.cancelYoutubeLogin() },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (showExtensions) {
             ExtensionsScreen(
                 service = extensions,
                 onBack = { showExtensions = false },
@@ -536,7 +552,8 @@ private fun LioraAppContent(
 
         // El mini reproductor y el reproductor completo viven en el mismo
         // lienzo: la barra se apaga bajo el panel y el panel la releva.
-        Box(modifier = Modifier.fillMaxSize()) {
+        if (youtubeLoginReq == null) {
+            Box(modifier = Modifier.fillMaxSize()) {
             Box(modifier = Modifier.fillMaxSize()) {
                 BoxWithConstraints(
                     modifier = Modifier
@@ -896,5 +913,6 @@ private fun LioraAppContent(
                 .padding(bottom = bottomPadding + 12.dp),
         )
 
+    }
     }
 }

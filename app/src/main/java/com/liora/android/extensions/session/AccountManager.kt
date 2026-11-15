@@ -52,9 +52,9 @@ class AccountManager(
      * Devuelve false si la cuenta ya no existe.
      */
     suspend fun prepareNewLogin() {
-        // Espera las confirmaciones del CookieManager: abrir Google antes de
-        // terminar el borrado es lo que deja el WebView con cookies mezcladas.
-        BrowserSession.clearGoogleCookiesAndWait()
+        runCatching {
+            BrowserSession.clearGoogleCookiesAndWait()
+        }
     }
 
     suspend fun prepareChannelSwitcher(accountId: String): Boolean {

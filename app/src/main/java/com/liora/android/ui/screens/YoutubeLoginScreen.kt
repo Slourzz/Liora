@@ -1,6 +1,8 @@
 package com.liora.android.ui.screens
 
 import android.annotation.SuppressLint
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -56,8 +58,9 @@ private const val MUSIC_ORIGIN = "https://music.youtube.com"
 private const val MUSIC_URL = "$MUSIC_ORIGIN/"
 private const val LOGIN_URL =
     "https://accounts.google.com/ServiceLogin" +
-        "?ltmpl=music&service=youtube&prompt=select_account" +
-        "&continue=https%3A%2F%2Fmusic.youtube.com%2F"
+            "?service=youtube&uilel=3&passive=true" +
+            "&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue" +
+            "%26app%3Ddesktop%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F"
 
 /**
  * Login de YouTube Music mediante la sesión web real de Google.
@@ -78,7 +81,7 @@ fun YoutubeLoginScreen(
 ) {
     val context = LocalContext.current
     val switchChannel = request.mode == WebSessionMode.SWITCH_CHANNEL
-    val targetUrl = if (switchChannel) MUSIC_URL else LOGIN_URL
+    val targetUrl = MUSIC_URL
 
     var webView by remember(request) { mutableStateOf<WebView?>(null) }
     var loading by remember(request) { mutableStateOf(true) }
@@ -98,6 +101,7 @@ fun YoutubeLoginScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .statusBarsPadding()
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -133,8 +137,8 @@ fun YoutubeLoginScreen(
                 "Abre el selector de canales de YouTube Music y elige el canal que " +
                     "quieres usar. Después confirma aquí para guardar esa identidad."
             } else {
-                "Inicia sesión en Google y espera a que YouTube Music termine de cargar. " +
-                    "Liora guardará la sesión de forma local; nunca recibe tu contraseña."
+                "Toca \"Acceder\" en YouTube Music, inicia sesión en Google y espera a que " +
+                        "cargue tu cuenta. Liora guardará la sesión de forma local; nunca recibe tu contraseña."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -148,31 +152,20 @@ fun YoutubeLoginScreen(
                     val activity = context.findActivity() ?: context
                     val cookies = CookieManager.getInstance()
                     cookies.setAcceptCookie(true)
+                    if (!switchChannel) {
+                        cookies.removeAllCookies(null)
+                        cookies.flush()
+                    }
                     WebView(activity).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
                         settings.loadsImagesAutomatically = true
                         settings.javaScriptCanOpenWindowsAutomatically = true
-                        // Google abre algunos pasos con target=_blank/window.open.
-                        // En WebView es más fiable mantenerlos en la misma ventana:
-                        // una WebView secundaria no adjunta pierde POSTs de login y
-                        // puede dejar el estado de cookies a medias.
                         settings.setSupportMultipleWindows(false)
                         settings.cacheMode = WebSettings.LOAD_DEFAULT
-                        // Google rechaza el marcador `; wv` del agente de WebView y
-                        // llega a mostrar un falso aviso de configuración de cookies.
-                        // Partimos del agente del WebView instalado (versión real de
-                        // Chromium del dispositivo) y retiramos solo los marcadores
-                        // que lo identifican como WebView.
-                        settings.userAgentString = WebSettings.getDefaultUserAgent(context)
-                            .replace("; wv", "")
-                            .replace("Version/4.0 ", "")
-                        settings.databaseEnabled = true
                         runCatching { cookies.setAcceptThirdPartyCookies(this, true) }
                         if (!switchChannel) {
-                            // El alta de una cuenta empieza con un jar limpio. Quitar
-                            // también el caché evita reutilizar páginas intermedias del
-                            // login anterior, sin tocar los datos de otras aplicaciones.
                             clearCache(true)
                             clearHistory()
                             clearFormData()
@@ -198,12 +191,17 @@ fun YoutubeLoginScreen(
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
-                                // Persistir las cookies establecidas durante la
-                                // redirección Google -> YouTube Music antes de permitir
-                                // que el usuario confirme la sesión.
                                 CookieManager.getInstance().flush()
                                 loading = false
-                                if (isMusicUrl(url)) pageReady = true
+                                if (isMusicUrl(url) && view != null) {
+                                    view.evaluateJavascript(
+                                        "Boolean(window.ytcfg && window.ytcfg.get && window.ytcfg.get('LOGGED_IN'))",
+                                    ) { result ->
+                                        pageReady = result == "true"
+                                    }
+                                } else {
+                                    pageReady = false
+                                }
                             }
 
                             override fun shouldOverrideUrlLoading(
@@ -241,6 +239,7 @@ fun YoutubeLoginScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -357,9 +356,13 @@ private fun isMusicUrl(url: String?): Boolean = runCatching {
 
 private fun isGoogleOrYoutubeUrl(url: String): Boolean {
     val host = runCatching { Uri.parse(url).host.orEmpty().lowercase() }.getOrDefault("")
-    return host == "accounts.google.com" || host == "google.com" ||
-        host.endsWith(".google.com") || host == "youtube.com" ||
-        host.endsWith(".youtube.com")
+    val isGoogle = host == "google.com" ||
+            host.startsWith("google.") ||
+            host.contains(".google.")
+    val isYoutube = host == "youtube.com" ||
+            host.endsWith(".youtube.com") ||
+            host == "youtu.be"
+    return isGoogle || isYoutube
 }
 
 private fun openExternal(context: Context, url: String) {

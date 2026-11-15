@@ -38,6 +38,15 @@ android {
     }
 }
 
+configurations.all {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "io.ktor") {
+            useVersion("3.6.0")
+            because("InnerTubeX v0.10.0 requiere el bytecode de Ktor 2.x")
+        }
+    }
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -79,6 +88,7 @@ dependencies {
     // con QuickJS y prueba los clientes de InnerTube hasta dar con un audio
     // que el CDN acepte. La licencia es compatible con la AGPL-3.0 de Liora.
     implementation(libs.innertubex)
+    implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.okhttp)
     implementation(libs.ktor.client.content.negotiation)
     implementation(libs.ktor.serialization.kotlinx.json)
