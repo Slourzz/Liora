@@ -2,9 +2,11 @@ package com.liora.android.automix.engine
 
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
 import android.os.SystemClock
+import kotlin.math.roundToInt
 
 /** Propiedad exclusiva del hilo de render de AutoMix, incluido su cierre. */
 internal interface MixPcmOutput : AutoCloseable {
@@ -21,22 +23,26 @@ internal interface MixPcmOutput : AutoCloseable {
     fun checkHealthy() {}
 }
 
-internal class AudioTrackMixOutput(rate: Int) : MixPcmOutput {
+internal class AudioTrackMixOutput(
+    rate: Int,
+    audioSessionId: Int = AudioManager.AUDIO_SESSION_ID_GENERATE,
+) : MixPcmOutput {
     private val track: AudioTrack
     private var lastHead = 0L
     private var wraps = 0L
     private var contentSamplesWritten = 0L
     private var finishedContentFrames: Long? = null
-    private val terminalSilence = FloatArray(2048)
+    private var pcm16Scratch = ShortArray(4096)
+    private val terminalSilence = ShortArray(2048)
     private val terminalGuardFrames = maxOf(4096, rate / 10)
 
     init {
         val minimum = AudioTrack.getMinBufferSize(
             rate,
             AudioFormat.CHANNEL_OUT_STEREO,
-            AudioFormat.ENCODING_PCM_FLOAT,
+            AudioFormat.ENCODING_PCM_16BIT,
         )
-        check(minimum > 0) { "El dispositivo no admite la salida PCM float solicitada" }
+        check(minimum > 0) { "El dispositivo no admite la salida PCM 16-bit solicitada" }
         val builder = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -46,28 +52,32 @@ internal class AudioTrackMixOutput(rate: Int) : MixPcmOutput {
             )
             .setAudioFormat(
                 AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setSampleRate(rate)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                     .build(),
             )
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(maxOf(minimum, 4096 * 8))
+            .setBufferSizeInBytes(maxOf(minimum, 4096 * 4))
+        if (audioSessionId > 0) {
+            builder.setSessionId(audioSessionId)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
         }
         track = builder.build()
         if (track.state != AudioTrack.STATE_INITIALIZED) {
             track.release()
             error("No se pudo abrir la salida de AutoMix")
         }
+        runCatching { track.setVolume(1.0f) }
     }
 
     override val bufferSizeInFrames: Int get() = track.bufferSizeInFrames
 
     override val underrunCount: Int get() = track.underrunCount
 
-    override val description = "AudioTrack · PCM float estéreo · $rate Hz"
+    override val description = "AudioTrack · PCM 16-bit estéreo · $rate Hz"
 
     override val playedFrames: Long
         get() {
@@ -83,7 +93,14 @@ internal class AudioTrackMixOutput(rate: Int) : MixPcmOutput {
 
     override fun write(data: FloatArray, offset: Int, samples: Int): Int {
         check(finishedContentFrames == null) { "La salida ya está drenando el final" }
-        val written = track.write(data, offset, samples, AudioTrack.WRITE_NON_BLOCKING)
+        if (pcm16Scratch.size < samples) {
+            pcm16Scratch = ShortArray(samples)
+        }
+        for (i in 0 until samples) {
+            val scaled = (data[offset + i].coerceIn(-1f, 1f) * 32767f).roundToInt()
+            pcm16Scratch[i] = scaled.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        val written = track.write(pcm16Scratch, 0, samples, AudioTrack.WRITE_NON_BLOCKING)
         if (written > 0) contentSamplesWritten += written
         return written
     }
@@ -91,9 +108,6 @@ internal class AudioTrackMixOutput(rate: Int) : MixPcmOutput {
     override fun finish() {
         if (finishedContentFrames != null) return
         check(contentSamplesWritten % 2L == 0L) { "Salida estéreo incompleta" }
-        // El contador de underrun puede avanzar cuando el hardware pide su
-        // siguiente ráfaga justo tras el último frame real. Se alimenta un
-        // colchón de silencio acotado y se para cuando drena el contenido.
         finishedContentFrames = contentSamplesWritten / 2L
         var guardSamples = 0
         val targetSamples = terminalGuardFrames * 2

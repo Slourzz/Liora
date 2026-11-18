@@ -28,12 +28,25 @@ data class DecodedAudioFormat(
  * o `file`; las fuentes de proveedores quedan fuera de AutoMix.
  */
 class LocalAudioDecoder(private val context: Context) {
+    private fun setDataSourceSafely(extractor: MediaExtractor, uri: Uri) {
+        try {
+            extractor.setDataSource(context, uri, null)
+        } catch (e: Exception) {
+            val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+            if (pfd != null) {
+                pfd.use { extractor.setDataSource(it.fileDescriptor) }
+            } else {
+                throw e
+            }
+        }
+    }
+
     /** Sondeo rápido de duración para una pista aún sin analizar. */
     fun playableDurationUs(uri: Uri): Long? {
         require(uri.scheme in listOf("content", "file"))
         val extractor = MediaExtractor()
         try {
-            extractor.setDataSource(context, uri, null)
+            setDataSourceSafely(extractor, uri)
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)
                     ?.startsWith("audio/") == true
@@ -76,7 +89,7 @@ class LocalAudioDecoder(private val context: Context) {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
-            extractor.setDataSource(context, uri, null)
+            setDataSourceSafely(extractor, uri)
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)
                     ?.startsWith("audio/") == true
@@ -112,13 +125,7 @@ class LocalAudioDecoder(private val context: Context) {
                 "audio/flac",
                 "audio/mp4a-latm",
             ) || (mime == "audio/opus" && opusPreSkip != null)
-            var mpegPackets = 0L
-            if (seek > 0 && mime == "audio/mpeg") {
-                while (extractor.sampleTime in 0 until seek) {
-                    extractor.advance()
-                    mpegPackets++
-                }
-            } else if (seek > 0 && canSeek) {
+            if (seek > 0 && canSeek) {
                 extractor.seekTo(seek, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             }
             val sought = seek > 0 && canSeek && extractor.sampleTime > 0
@@ -142,12 +149,7 @@ class LocalAudioDecoder(private val context: Context) {
                         require(ptsUs >= 0 && ptsUs < seekToUs) {
                             "El decoder no conservó un inicio anterior al cue"
                         }
-                        if (mime == "audio/mpeg") {
-                            mpegPackets * if (rate >= 32000) 1152 else 576
-                        } else {
-                            (ptsUs * (rate / 1_000_000.0)).roundToLong() +
-                                (opusPreSkip ?: 0)
-                        }
+                        (ptsUs * (rate / 1_000_000.0)).roundToLong() + (opusPreSkip ?: 0)
                     } else {
                         0L
                     }

@@ -1,5 +1,6 @@
 package com.liora.android.ui.components
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
@@ -172,6 +173,7 @@ fun MiniPlayer(
     liquidGlass: Boolean,
     backdrop: PrismalBackdrop,
     hazeState: HazeState,
+    isMixing: Boolean = false,
     modifier: Modifier = Modifier,
     boundsModifier: Modifier = Modifier,
     artworkModifier: Modifier = Modifier,
@@ -663,82 +665,72 @@ private fun MiniPlayerInfoRow(
     collapse: Float,
     translationX: () -> Float,
     artworkModifier: Modifier = Modifier,
-    /** Si un proveedor externo tiene esta cancion, se ofrece su stream. */
     streamMatch: com.liora.android.extensions.model.ProviderTrack? = null,
-    /** Pone a sonar la version en streaming. */
     onPlayStream: (() -> Unit)? = null,
+    isMixing: Boolean = false,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
+    Crossfade(
+        targetState = song,
+        animationSpec = tween(durationMillis = if (isMixing) 12000 else 300),
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { this.translationX = translationX() },
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(36.dp - 2.dp * collapse)
-                .then(artworkModifier)
-                .clip(RoundedCornerShape(10.dp - 1.dp * collapse))
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primaryContainer,
-                            MaterialTheme.colorScheme.tertiaryContainer,
+        label = "MiniPlayerCrossfade",
+    ) { targetSong ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(36.dp - 2.dp * collapse)
+                    .then(artworkModifier)
+                    .clip(RoundedCornerShape(10.dp - 1.dp * collapse))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.primaryContainer,
+                                MaterialTheme.colorScheme.tertiaryContainer,
+                            ),
                         ),
                     ),
-                ),
-        ) {
-            val artwork = rememberSongArtwork(song, sizePx = 132)
-            if (artwork != null) {
-                Image(
-                    bitmap = artwork,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Default.MusicNote,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(22.dp - 5.dp * collapse),
-                )
+            ) {
+                val artwork = rememberSongArtwork(targetSong, sizePx = 132)
+                if (artwork != null) {
+                    Image(
+                        bitmap = artwork,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.MusicNote,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(22.dp - 5.dp * collapse),
+                    )
+                }
             }
-        }
 
-        Spacer(modifier = Modifier.width(10.dp - 3.dp * collapse))
+            Spacer(modifier = Modifier.width(10.dp - 3.dp * collapse))
 
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = song.title,
-                fontSize = (15f - 2f * collapse).sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = song.artist.ifBlank { song.album },
-                fontSize = (12f - 1.5f * collapse).sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            // Cuando un proveedor externo tiene esta cancion, aparece el
-            // atajo al stream: no hay que buscar nada, esta ya resuelta.
-            if (streamMatch != null && onPlayStream != null) {
-                Spacer(modifier = Modifier.height(2.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Escuchar en streaming",
-                    fontSize = (11f - 1f * collapse).sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary,
+                    text = targetSong.title,
+                    fontSize = (15f - 2f * collapse).sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onPlayStream() }
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = targetSong.artist.ifBlank { targetSong.album },
+                    fontSize = (12f - 1.5f * collapse).sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

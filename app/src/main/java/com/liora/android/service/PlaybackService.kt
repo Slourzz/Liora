@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,12 +12,14 @@ import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
-import androidx.media3.session.MediaSession.ConnectionResult
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSession.ConnectionResult
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
@@ -25,8 +28,13 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.liora.android.LioraApplication
 import com.liora.android.R
 import com.liora.android.automix.AutoMixManager
+import com.liora.android.data.downloads.keys
+import com.liora.android.data.downloads.playbackUri
 import com.liora.android.extensions.audio.ProviderDataSourceFactory
+import com.liora.android.extensions.audio.ProviderSourceRegistry
 import com.liora.android.extensions.session.SessionStore
+import java.io.IOException
+import kotlinx.coroutines.runBlocking
 
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -117,18 +125,58 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        // Los origins HTTP pasan por la politica de red de Liora: cada salto
-        // de una redireccion se comprueba y las cabeceras de una fuente no
-        // viajan a otro dominio. Lo local (ficheros del telefono) sigue
+        val app = application as LioraApplication
+        val prefs = app.prefs
+
+        // Los origins HTTP pasan por la política de red de Liora: cada salto
+        // de una redirección se comprueba y las cabeceras de una fuente no
+        // viajan a otro dominio. Lo local (ficheros del teléfono) sigue
         // usando el comportamiento normal de Media3.
-        val dataSourceFactory = ProviderDataSourceFactory(
+        val baseDataSourceFactory = ProviderDataSourceFactory(
             context = this,
             sessions = SessionStore(this),
         )
+
+        // Resuelve las pistas remotas (liora://resolve/<providerId>/<trackId>)
+        // en el hilo Loader de ExoPlayer justo antes de reproducir o pre-bufferear
+        // cada pista, evitando que las URLs caduquen o que la cola se detenga al
+        // cerrar la Activity.
+        val resolvingDataSourceFactory = ResolvingDataSource.Factory(baseDataSourceFactory) { dataSpec: DataSpec ->
+            val uri = dataSpec.uri
+            if (uri.scheme != RESOLVE_SCHEME || uri.host != RESOLVE_HOST) {
+                return@Factory dataSpec
+            }
+            val segments = uri.pathSegments
+            val providerId = segments.getOrNull(0) ?: return@Factory dataSpec
+            val trackId = segments.getOrNull(1) ?: return@Factory dataSpec
+
+            // Si la canción se descargó mientras esperaba en la cola, usa el fichero local.
+            val localUri = prefs.downloadedTracks().firstOrNull { file ->
+                file.keys().any { it == "$providerId:$trackId" || it == trackId }
+            }?.playbackUri()
+            if (localUri != null) {
+                return@Factory dataSpec.withUri(localUri)
+            }
+
+            val resolved = runBlocking {
+                val source = app.extensions.providers.audioSource(trackId, providerId = providerId)
+                    ?: throw IOException("Sin fuente de audio para $providerId:$trackId")
+                if (source.isExpired()) {
+                    throw IOException("Fuente caducada para $providerId:$trackId")
+                }
+                app.extensions.audio.resolve(source)
+                    ?: throw IOException("No se pudo resolver el stream de $providerId:$trackId")
+            }
+
+            if (resolved.headers.isNotEmpty()) {
+                ProviderSourceRegistry.register(resolved.url, resolved.headers)
+            }
+            dataSpec.withUri(Uri.parse(resolved.url))
+        }
+
         // El procesador se crea junto al reproductor. La preferencia se lee
         // antes de iniciar la salida de audio y después se observa para poder
         // activar/desactivar el efecto sin recrear ExoPlayer.
-        val prefs = (application as LioraApplication).prefs
         val spatialProcessor = SpatialAudioProcessor().apply {
             enabled = prefs.spatialAudio
         }
@@ -142,7 +190,7 @@ class PlaybackService : MediaSessionService() {
         )
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(this)
-                    .setDataSourceFactory(dataSourceFactory),
+                    .setDataSourceFactory(resolvingDataSourceFactory),
             )
             .build()
         playbackPlayer = player
@@ -160,6 +208,7 @@ class PlaybackService : MediaSessionService() {
         // AutoMix vive junto al único ExoPlayer: observa la pareja actual y,
         // cuando toca, cede el reloj a su motor PCM y devuelve la cola a B.
         autoMixManager = AutoMixManager(this, player, prefs).also { it.start() }
+        (application as LioraApplication).autoMixManager = autoMixManager
         stopWatchingAutoMix = prefs.watchAutoMix { autoMixManager?.setEnabled(it) }
 
         // El estado de Me gusta lo publica LioraApp desde la pista activa. La
@@ -199,6 +248,13 @@ class PlaybackService : MediaSessionService() {
                 mediaSession?.setMediaButtonPreferences(mediaButtons(shuffleModeEnabled))
             }
         })
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = playbackPlayer
+        if (player == null || !player.playWhenReady) {
+            stopSelf()
+        }
     }
 
     private fun startSleepTimer(durationMs: Long) {
@@ -303,6 +359,17 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        const val RESOLVE_SCHEME = "liora"
+        const val RESOLVE_HOST = "resolve"
+
+        fun buildResolveUri(providerId: String, trackId: String): Uri =
+            Uri.Builder()
+                .scheme(RESOLVE_SCHEME)
+                .authority(RESOLVE_HOST)
+                .appendPath(providerId)
+                .appendPath(trackId)
+                .build()
+
         const val ACTION_NOTIFICATION_LIKE = "com.liora.android.action.NOTIFICATION_LIKE"
         const val ACTION_UPDATE_NOTIFICATION_LIKE_STATE =
             "com.liora.android.action.UPDATE_NOTIFICATION_LIKE_STATE"

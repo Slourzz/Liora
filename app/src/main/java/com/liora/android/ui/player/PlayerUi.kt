@@ -6,6 +6,7 @@ import android.app.Activity
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
@@ -194,6 +195,7 @@ import com.liora.android.ui.components.shimmerWhileWorking
 import com.liora.android.ui.lyrics.lyrics.lyra.LyraLyricsDisplay
 import com.liora.android.ui.lyrics.lyrics.lyra.LyraSingleLinePreview
 import com.liora.android.ui.lyrics.lyrics.lyra.renderer.romanizationText
+import com.liora.android.ui.viewmodel.AutoMixVisualState
 import com.liora.android.ui.viewmodel.LyricsTranslationState
 import com.liora.android.data.prefs.LyricAnimationLevel
 import com.liora.android.ui.components.LioraGlassMenu
@@ -291,6 +293,7 @@ private const val FullBleedFadeStart = 0.50f
 /**
  * Máscara de fundido de la portada a sangre. La usan la portada de verdad y la
  * copia que vuela, para que al aterrizar sean idénticas y no haya corte.
+ *
  * [strength] 0 = sin fundido (todo opaco), 1 = fundido completo.
  */
 private fun fullBleedFadeBrush(strength: Float = 1f): Brush {
@@ -414,6 +417,8 @@ fun LioraFullPlayer(
     playWhenReady: Boolean = isPlaying,
     progress: PlaybackProgress,
     queue: List<Song>,
+    isMixing: Boolean = false,
+    mixVisualState: AutoMixVisualState = AutoMixVisualState(),
     /** Inserciones manuales que tienen prioridad sobre el álbum o playlist. */
     upNextQueue: List<QueueUiItem> = emptyList(),
     /** Índice de la pista actual dentro del contexto (no de la cola manual). */
@@ -508,6 +513,22 @@ fun LioraFullPlayer(
     val currentOnCoverFlightStateChange by rememberUpdatedState(onCoverFlightStateChange)
     val currentOnFullBleedArtworkChange by rememberUpdatedState(onFullBleedArtworkChange)
     val currentOnPlayerScreenChange by rememberUpdatedState(onPlayerScreenChange)
+
+    val effectiveMixing = isMixing || mixVisualState.active
+    val incomingMixSong = mixVisualState.incomingSong?.takeIf {
+        mixVisualState.active && it.id != song.id
+    }
+    val mixProgress = if (incomingMixSong != null) {
+        mixVisualState.progress.coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val visualAtmosphereSong = if (incomingMixSong != null && mixProgress >= 0.45f) {
+        incomingMixSong
+    } else {
+        song
+    }
+
     // El fondo del reproductor se captura aparte para que los controles de
     // cristal refracten la atmósfera de la portada, no la pantalla de atrás.
     val playerBackdrop = rememberPrismalGlassLayer()
@@ -529,9 +550,9 @@ fun LioraFullPlayer(
     val cover = rememberSongArtwork(song, 512)
     // Un único color de acento por canción: los botones simples y los iconos
     // de volumen comparten el tono dominante extraído de la portada.
-    var coverAccentColor by remember(song.id) { mutableStateOf<Color?>(null) }
-    LaunchedEffect(song.id) {
-        coverAccentColor = ArtworkRepository.seedColor(context, song)
+    var coverAccentColor by remember(visualAtmosphereSong.id) { mutableStateOf<Color?>(null) }
+    LaunchedEffect(visualAtmosphereSong.id) {
+        coverAccentColor = ArtworkRepository.seedColor(context, visualAtmosphereSong)
     }
 
     // La portada grande del reproductor central: se mantiene medida para que
@@ -844,12 +865,12 @@ fun LioraFullPlayer(
     // nace casi con él puesto; al cambiar de canción, el campo nuevo entra
     // fundiéndose con el que estaba. Con el fondo sólido no hay nada que
     // preparar: ni campo, ni caché, ni desenfoque.
-    var field by remember { mutableStateOf(AtmosphereFields.cached(song)) }
-    LaunchedEffect(song.id, backgroundStyle) {
+    var field by remember { mutableStateOf(AtmosphereFields.cached(visualAtmosphereSong)) }
+    LaunchedEffect(visualAtmosphereSong.id, backgroundStyle) {
         if (backgroundStyle != PlayerBackground.Kawarp) return@LaunchedEffect
         // Si el campo nuevo no sale, se queda el anterior: un fondo en blanco
         // delata más el fallo que un cambio a destiempo.
-        val loaded = AtmosphereFields.load(context, song) ?: return@LaunchedEffect
+        val loaded = AtmosphereFields.load(context, visualAtmosphereSong) ?: return@LaunchedEffect
         if (loaded !== field) field = loaded
     }
 
@@ -1013,7 +1034,7 @@ fun LioraFullPlayer(
                 .offset { IntOffset(0, sheetOffsetPx().roundToInt()) }
                 .graphicsLayer {
                     val lead = 0.30f
-                    alpha = ((unfold.value - 0.05f) / 0.30f).coerceIn(0f, 1f)
+                    alpha = ((unfold.value - 0.05f) / lead).coerceIn(0f, 1f)
                 }
                 .drawWithContent {
                     // Recorta también la superficie de fondo y el backdrop, no
@@ -1045,8 +1066,7 @@ fun LioraFullPlayer(
                         Modifier
                     },
                 )
-                .background(PlayerNight)
-
+                .background(PlayerNight),
         ) {
             // El contenido vive quieto en su sitio: el panel lo va descubriendo
             // de abajo arriba, así que no hay que desplazarlo.
@@ -1077,7 +1097,7 @@ fun LioraFullPlayer(
                         ),
                 ) {
                     Atmosphere(
-                        song = song,
+                        song = visualAtmosphereSong,
                         field = field,
                         style = backgroundStyle,
                         isPlaying = isPlaying,
@@ -1094,6 +1114,8 @@ fun LioraFullPlayer(
                         ) {
                             FullBleedArtwork(
                                 song = song,
+                                incomingSong = incomingMixSong,
+                                mixProgress = mixProgress,
                                 progress = fullBleedProgress,
                                 onToggle = toggleFullBleedArtwork,
                                 artworkModifier = fullBleedMeasure,
@@ -1102,7 +1124,6 @@ fun LioraFullPlayer(
                         }
                     }
                 }
-
 
                 Column(
                     modifier = Modifier
@@ -1145,6 +1166,8 @@ fun LioraFullPlayer(
                         when (selectedPanel) {
                             PlayerPanel.Artwork -> ArtworkPanel(
                                 song = song,
+                                incomingSong = incomingMixSong,
+                                mixProgress = mixProgress,
                                 contentProgress = { unfold.value },
                                 fullBleedProgress = fullBleedProgress,
                                 fullBleedArtwork = fullBleedArtwork,
@@ -1172,6 +1195,7 @@ fun LioraFullPlayer(
                                 youtubeTrackLiked = youtubeTrackLiked,
                                 youtubeLikeBusy = youtubeLikeBusy,
                                 onOpenOptions = { playerOptionsOpen = true },
+                                isMixing = effectiveMixing,
                             )
 
                             PlayerPanel.Lyrics -> LyricsPanel(
@@ -1263,6 +1287,7 @@ fun LioraFullPlayer(
                                 durationMs = progress.durationMs,
                                 onSeek = onSeek,
                                 busy = lyricsLoading,
+                                mixing = effectiveMixing,
                             )
                             Spacer(Modifier.height(16.dp))
                             TransportControls(
@@ -1361,7 +1386,6 @@ fun LioraFullPlayer(
                 playerOptionsOpen = false
                 closeWithUnfold(afterClose = onOpenArtist)
             },
-
             onAddToQueue = {
                 playerOptionsOpen = false
                 onAddToQueue()
@@ -1655,6 +1679,8 @@ private fun mutedSurface(seed: Color): Color {
 @Composable
 private fun FullBleedArtwork(
     song: Song,
+    incomingSong: Song? = null,
+    mixProgress: Float = 0f,
     progress: Float,
     onToggle: () -> Unit,
     artworkModifier: Modifier = Modifier,
@@ -1662,6 +1688,7 @@ private fun FullBleedArtwork(
     modifier: Modifier = Modifier,
 ) {
     val artwork = rememberSongArtwork(song, 512)
+    val incomingArtwork = incomingSong?.let { rememberSongArtwork(it, 512) }
     val haptics = LocalHapticFeedback.current
     val currentOnToggleFullBleed by rememberUpdatedState(onToggle)
 
@@ -1674,7 +1701,7 @@ private fun FullBleedArtwork(
         // recortan los laterales de la carátula.
         val coverHeight = maxWidth
 
-        if (artwork != null) {
+        if (artwork != null || incomingArtwork != null) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1682,33 +1709,61 @@ private fun FullBleedArtwork(
                     .then(artworkModifier)
                     .graphicsLayer {
                         alpha = progress * if (artworkVisible()) 1f else 0f
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onLongPress = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                currentOnToggleFullBleed()
+                            },
+                        )
                     },
             ) {
-                Image(
-                    bitmap = artwork,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onLongPress = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    currentOnToggleFullBleed()
-                                },
-                            )
-                        }
-                        .graphicsLayer {
-                            compositingStrategy = CompositingStrategy.Offscreen
-                        }
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = fullBleedFadeBrush(),
-                                blendMode = BlendMode.DstIn,
-                            )
-                        },
-                )
+                if (artwork != null) {
+                    Image(
+                        bitmap = artwork,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = if (incomingArtwork != null) {
+                                    (1f - mixProgress * 0.45f).coerceIn(0f, 1f)
+                                } else {
+                                    1f
+                                }
+                                compositingStrategy = CompositingStrategy.Offscreen
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = fullBleedFadeBrush(),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            },
+                    )
+                }
+
+                if (incomingArtwork != null && mixProgress > 0f) {
+                    Image(
+                        bitmap = incomingArtwork,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = mixProgress.coerceIn(0f, 1f)
+                                compositingStrategy = CompositingStrategy.Offscreen
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = fullBleedFadeBrush(),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            },
+                    )
+                }
             }
         }
 
@@ -1749,6 +1804,8 @@ private fun FullBleedArtwork(
 @Composable
 private fun ArtworkPanel(
     song: Song,
+    incomingSong: Song? = null,
+    mixProgress: Float = 0f,
     contentProgress: () -> Float,
     fullBleedProgress: Float,
     fullBleedArtwork: Boolean,
@@ -1772,9 +1829,11 @@ private fun ArtworkPanel(
     youtubeTrackLiked: Boolean = false,
     youtubeLikeBusy: Boolean = false,
     onOpenOptions: () -> Unit = {},
+    isMixing: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val artwork = rememberSongArtwork(song, 512)
+    val incomingArtwork = incomingSong?.let { rememberSongArtwork(it, 512) }
     val haptics = LocalHapticFeedback.current
     val currentOnToggleFullBleed by rememberUpdatedState(onToggleFullBleedArtwork)
 
@@ -1824,14 +1883,23 @@ private fun ArtworkPanel(
                         )
                     },
             ) {
+                val activeMixCrossfade = incomingSong != null && mixProgress > 0f
                 if (artwork != null) {
+                    val outgoingScale = if (activeMixCrossfade) 1f - 0.04f * mixProgress else 1f
+                    val outgoingAlpha = if (activeMixCrossfade) 1f - mixProgress else 1f
                     Image(
                         bitmap = artwork,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = outgoingAlpha
+                                scaleX = outgoingScale
+                                scaleY = outgoingScale
+                            },
                     )
-                } else {
+                } else if (!activeMixCrossfade) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.MusicNote,
@@ -1839,6 +1907,43 @@ private fun ArtworkPanel(
                             tint = Color.White.copy(alpha = 0.50f),
                             modifier = Modifier.size(64.dp),
                         )
+                    }
+                }
+
+                if (activeMixCrossfade) {
+                    val incomingScale = 0.96f + 0.04f * mixProgress
+                    if (incomingArtwork != null) {
+                        Image(
+                            bitmap = incomingArtwork,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    alpha = mixProgress
+                                    scaleX = incomingScale
+                                    scaleY = incomingScale
+                                },
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    alpha = mixProgress
+                                    scaleX = incomingScale
+                                    scaleY = incomingScale
+                                }
+                                .background(Color.White.copy(alpha = 0.08f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.50f),
+                                modifier = Modifier.size(64.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1850,7 +1955,7 @@ private fun ArtworkPanel(
                 .fillMaxWidth()
                 .padding(bottom = PlayerDetailsLift),
         ) {
-            if (lyrics.isNotEmpty()) {
+            if (lyrics.isNotEmpty() && !isMixing) {
                 LyraSingleLinePreview(
                     lyrics = lyrics,
                     positionMs = positionMs,
@@ -1873,9 +1978,33 @@ private fun ArtworkPanel(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                val activeMixText = incomingSong != null && mixProgress > 0f
+                val displayedSong = if (activeMixText && mixProgress >= 0.5f) incomingSong!! else song
+                val mixTextAlpha = if (!activeMixText) {
+                    1f
+                } else if (mixProgress < 0.5f) {
+                    1f - (mixProgress / 0.5f)
+                } else {
+                    (mixProgress - 0.5f) / 0.5f
+                }
+                val mixTextSlideDp = if (!activeMixText) {
+                    0f
+                } else if (mixProgress < 0.5f) {
+                    -6f * (mixProgress / 0.5f)
+                } else {
+                    6f * (1f - (mixProgress - 0.5f) / 0.5f)
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .graphicsLayer {
+                            alpha = mixTextAlpha
+                            translationY = mixTextSlideDp.dp.toPx()
+                        },
+                ) {
                     Text(
-                        text = song.title,
+                        text = displayedSong.title,
                         color = Color.White,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
@@ -1888,19 +2017,40 @@ private fun ArtworkPanel(
                         },
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = song.subtitle,
-                        color = Color.White.copy(alpha = 0.60f),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.graphicsLayer {
                             val arrival = ((contentProgress() - 0.20f) / 0.36f).coerceIn(0f, 1f)
                             alpha = arrival
                             translationY = (1f - arrival) * 32.dp.toPx()
                         },
-                    )
+                    ) {
+                        if (isMixing) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(end = 7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.16f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "AUTOMIX",
+                                    color = Color.White.copy(alpha = 0.92f),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.8.sp,
+                                )
+                            }
+                        }
+                        Text(
+                            text = displayedSong.subtitle,
+                            color = Color.White.copy(alpha = 0.60f),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 if (canLikeYoutubeTrack) {
                     IconButton(
@@ -2793,7 +2943,6 @@ private fun LyricsPanel(
             // El estado de la traducción, con el mismo aire discreto que los
             // créditos: avisa de lo que está pasando.
             LyricsTranslationStatus(translationState)
-
         }
     }
 }
@@ -2889,9 +3038,9 @@ private fun LyricsTranslationStatus(
 
 /**
  * Cola del reproductor inspirada en la experiencia de BitChord:
- * - bloque Now Playing compacto;
- * - cola manual prioritaria, con Clear y reordenamiento por arrastre;
- * - contexto de álbum/playlist en una sección independiente.
+ * bloque Now Playing compacto;
+ * cola manual prioritaria, con Clear y reordenamiento por arrastre;
+ * contexto de álbum/playlist en una sección independiente.
  *
  * El reordenamiento sólo opera sobre la sección manual. El contexto no cambia
  * de categoría ni se altera accidentalmente al arrastrar una canción.
@@ -2935,7 +3084,6 @@ private fun QueuePanel(
     val haptics = LocalHapticFeedback.current
     val latestUpNext by rememberUpdatedState(upNextQueue)
     val latestMove by rememberUpdatedState(onMoveUpNext)
-
 
     // El dedo se sigue en coordenadas del viewport de la LazyColumn. El offset
     // visual de la fila se recalcula respecto a su nueva posición de layout, así
@@ -3121,6 +3269,7 @@ private fun QueuePanel(
                         draggingItemHeightPx / 2f
                 val topEdge = layout.viewportStartOffset + edgeZonePx
                 val bottomEdge = layout.viewportEndOffset - edgeZonePx
+
                 val topProximity = ((topEdge - draggedCenter) / edgeZonePx).coerceIn(0f, 1f)
                 val bottomProximity = ((draggedCenter - bottomEdge) / edgeZonePx).coerceIn(0f, 1f)
 
@@ -3752,12 +3901,13 @@ private fun ModePill(
     val activeProgress by animateFloatAsState(
         targetValue = if (active) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 500f),
-        label = "$description activo"
+        label = "$description activo",
     )
 
     // Inactivo: 10% (transparencia muy sutil que se mezcla con el fondo)
     // Activo: 85% (blanco brillante y esmerilado)
     val containerAlpha = 0.10f + (0.75f * activeProgress)
+
     val containerColor = Color.White.copy(alpha = containerAlpha)
 
     Box(
@@ -3779,7 +3929,7 @@ private fun ModePill(
                 } else {
                     // Cero bordes explícitos, puro relleno suave
                     Modifier.background(containerColor)
-                }
+                },
             )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -3825,6 +3975,8 @@ private fun PlayerProgressBar(
     onSeek: (Long) -> Unit,
     /** Verdadero mientras se busca la letra: la barra avisa de que hay algo en marcha. */
     busy: Boolean = false,
+    /** Verdadero mientras AutoMix está cruzando hacia la siguiente canción. */
+    mixing: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val safeDuration = durationMs.coerceAtLeast(1L)
@@ -3915,12 +4067,11 @@ private fun PlayerProgressBar(
                         .fillMaxWidth(displayFraction)
                         .height(progressTrackHeight)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.76f)),
+                        .background(Color.White.copy(alpha = if (mixing) 0.90f else 0.76f)),
                 ) {
-                    // Mientras se busca la letra, un brillo recorre la barra
-                    // de progreso: se ve que hay algo en marcha sin tener que
-                    // mirar el boton de letras.
-                    if (busy) {
+                    // Mientras se busca la letra o se realiza una mezcla AutoMix,
+                    // un brillo recorre la barra de progreso.
+                    if (busy || mixing) {
                         val sweep = rememberSweep()
                         Box(
                             modifier = Modifier
@@ -4277,6 +4428,7 @@ private fun CircleToggle(
 
     // El fondo arranca en 0% (invisible inactivo) y sube hasta 85% (blanco activo)
     val containerAlpha = 0.85f * activeProgress
+
     val containerColor = Color.White.copy(alpha = containerAlpha)
 
     val interactionModifier = Modifier
@@ -4295,12 +4447,12 @@ private fun CircleToggle(
                         backdrop = backdrop,
                         shape = shape,
                         surfaceColor = containerColor,
-                        rimAlpha = dim * activeProgress
+                        rimAlpha = dim * activeProgress,
                     )
                     .prismalButtonPress(physics)
             } else {
                 Modifier.background(containerColor)
-            }
+            },
         )
 
     Box(
@@ -4323,7 +4475,7 @@ private fun CircleToggle(
                         .graphicsLayer {
                             alpha = activeProgress
                             blendMode = BlendMode.DstOut
-                        }
+                        },
                 )
             }
 

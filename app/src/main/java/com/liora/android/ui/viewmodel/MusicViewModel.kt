@@ -6,20 +6,25 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
+import com.liora.android.automix.AutoMixManager.SmartMixBlend
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
-import com.liora.android.data.cache.PlaybackCache
-import com.liora.android.data.cache.ProviderHomeDiskCache
-import com.liora.android.data.cache.ProviderCollectionDiskCache
+import com.liora.android.LioraApplication
 import com.liora.android.data.art.ArtworkRepository
+import com.liora.android.data.cache.PlaybackCache
+import com.liora.android.data.cache.ProviderCollectionDiskCache
+import com.liora.android.data.cache.ProviderHomeDiskCache
 import com.liora.android.data.downloads.DownloadBus
 import com.liora.android.data.downloads.DownloadJob
 import com.liora.android.data.downloads.DownloadKind
@@ -34,10 +39,10 @@ import com.liora.android.data.lyrics.LioraLyricsRepository
 import com.liora.android.data.lyrics.LyricsTranslationProgress
 import com.liora.android.data.lyrics.LyricsTranslationRepository
 import com.liora.android.data.model.AudioFolder
-import com.liora.android.data.model.PlaybackHistoryEntry
 import com.liora.android.data.model.LyricLine
 import com.liora.android.data.model.LyricsAttribution
 import com.liora.android.data.model.LyricsResult
+import com.liora.android.data.model.PlaybackHistoryEntry
 import com.liora.android.data.model.Song
 import com.liora.android.data.model.toAudioFolders
 import com.liora.android.data.model.withTranslation
@@ -45,23 +50,24 @@ import com.liora.android.data.playlists.LioraPlaylist
 import com.liora.android.data.playlists.PlaylistCoverStore
 import com.liora.android.data.playlists.PlaylistTrack
 import com.liora.android.data.prefs.LioraPrefs
+import com.liora.android.data.repository.MediaRepository
 import com.liora.android.extensions.ExtensionsService
-import com.liora.android.extensions.session.CapturedSession
-import com.liora.android.extensions.session.WebLoginRequest
-import com.liora.android.extensions.session.WebSessionMode
 import com.liora.android.extensions.audio.ProviderSourceRegistry
 import com.liora.android.extensions.model.ProviderCollection
 import com.liora.android.extensions.model.ProviderCollectionKind
-import com.liora.android.extensions.model.ProviderHomeFeed
 import com.liora.android.extensions.model.ProviderHomeItem
 import com.liora.android.extensions.model.ProviderHomeShelf
-import com.liora.android.extensions.model.ProviderSearchPage
 import com.liora.android.extensions.model.ProviderSearchResult
 import com.liora.android.extensions.model.ProviderTrack
+import com.liora.android.extensions.session.CapturedSession
+import com.liora.android.extensions.session.WebLoginRequest
+import com.liora.android.extensions.session.WebSessionMode
 import com.liora.android.extensions.youtube.YoutubeResolver
-import com.liora.android.data.repository.MediaRepository
 import com.liora.android.service.DownloadService
 import com.liora.android.service.PlaybackService
+import java.io.File
+import java.text.Normalizer
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -74,19 +80,25 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.coroutineContext
-import java.io.File
-import java.text.Normalizer
-import java.util.Locale
 
 sealed class UiState {
     object Loading : UiState()
     data class Success(val songs: List<Song>) : UiState()
     data class Error(val message: String) : UiState()
 }
+
+data class AutoMixVisualState(
+    val active: Boolean = false,
+    val progress: Float = 0f,
+    val elapsedMs: Long = 0L,
+    val incomingSong: Song? = null,
+    /** Progreso y beat de la mezcla en vuelo, o null entre blends. */
+    val smartMixBlend: SmartMixBlend? = null,
+    /** Cuando está activo, el analizador decide el timing y longitud de la transición. */
+    val smartFadeEnabled: Boolean = false,
+)
 
 /** Estado de avance de la reproducción, para la línea de progreso del mini reproductor. */
 data class PlaybackProgress(
@@ -178,8 +190,13 @@ private const val SEARCH_DEBOUNCE_MS = 320L
 
 /** Lo que se espera entre teclas antes de pedir sugerencias. */
 private const val SUGGEST_DEBOUNCE_MS = 180L
+
 /** ID reservado para el espejo local de «Me gusta» (la lista remota sigue siendo VLLM). */
 private const val LIORA_LIKED_PLAYLIST_ID = "liora-liked-songs"
+
+/** Claves de metadatos compartidas con PlaybackService a través de MediaSession. */
+private const val EXTRA_PROVIDER_ID = "liora_provider_id"
+private const val EXTRA_USER_QUEUE_ID = "liora_user_queue_id"
 
 class MusicViewModel(
     private val repository: MediaRepository,
@@ -220,6 +237,24 @@ class MusicViewModel(
     private val _autoMix = MutableStateFlow(prefs.autoMix)
     val autoMix: StateFlow<Boolean> = _autoMix.asStateFlow()
 
+    /** Deja que el analizador de AutoMix decida el timing y la longitud de la
+     * transición a partir del tempo, energía y estructura de cada pista,
+     * en vez de usar un crossfade fijo. */
+    private val _smartFadeEnabled = MutableStateFlow(prefs.smartFadeEnabled)
+    val smartFadeEnabled: StateFlow<Boolean> = _smartFadeEnabled.asStateFlow()
+
+    /** Recorta automáticamente las pausas de más de un segundo dentro de una
+     * canción antes de mezclarla. */
+    private val _skipSilence = MutableStateFlow(prefs.skipSilence)
+    val skipSilence: StateFlow<Boolean> = _skipSilence.asStateFlow()
+
+    /** Verdadero mientras hay una transición AutoMix realmente mezclando. */
+    private val _isMixing = MutableStateFlow(false)
+    val isMixing: StateFlow<Boolean> = _isMixing.asStateFlow()
+
+    private val _mixVisualState = MutableStateFlow(AutoMixVisualState())
+    val mixVisualState: StateFlow<AutoMixVisualState> = _mixVisualState.asStateFlow()
+
     /** Verdadero mientras "Leer carpetas" está releyendo el teléfono. */
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -247,6 +282,71 @@ class MusicViewModel(
 
     init {
         registerNetworkMonitor()
+        observeAutoMixVisuals()
+
+        // Expone el indicador público de "mezclando" de AutoMixManager,
+        // publicado por PlaybackService en LioraApplication.autoMixManager.
+        viewModelScope.launch {
+            val app = appContext as LioraApplication
+            while (isActive) {
+                val mgr = app.autoMixManager
+                if (mgr != null) {
+                    mgr.isMixing.collect { _isMixing.value = it }
+                    mgr.smartMixBlend.collect { blend ->
+                        val current = _mixVisualState.value
+                        _mixVisualState.value = current.copy(smartMixBlend = blend)
+                    }
+                    return@launch
+                }
+                delay(200)
+            }
+        }
+
+        // Expone smartFadeEnabled en el estado visual para que la UI pueda mostrarlo.
+        viewModelScope.launch {
+            _smartFadeEnabled.collect { enabled ->
+                val current = _mixVisualState.value
+                _mixVisualState.value = current.copy(smartFadeEnabled = enabled)
+            }
+        }
+    }
+
+    private fun observeAutoMixVisuals() {
+        viewModelScope.launch {
+            isMixing.collectLatest { mixing ->
+                if (mixing) {
+                    val targetSong = _neighbors.value.next
+                    val mixDurationMs = 12_000L
+                    val startTime = SystemClock.elapsedRealtime()
+
+                    _isPlaying.value = true
+                    while (isActive) {
+                        val elapsed = SystemClock.elapsedRealtime() - startTime
+                        val fraction = (elapsed.toFloat() / mixDurationMs).coerceIn(0f, 1f)
+                        _mixVisualState.value = AutoMixVisualState(
+                            active = true,
+                            progress = fraction,
+                            elapsedMs = elapsed,
+                            incomingSong = targetSong,
+                        )
+                        refreshProgress()
+                        delay(32L)
+                    }
+                } else {
+                    val currentMix = _mixVisualState.value
+                    // Si ExoPlayer todavía no cambia a la canción B, mantenemos el 100% en B
+                    // hasta que onMediaItemTransition dispare publishSong(B)
+                    if (currentMix.active && currentMix.incomingSong != null &&
+                        _currentSong.value?.id != currentMix.incomingSong.id
+                    ) {
+                        _mixVisualState.value = currentMix.copy(progress = 1f)
+                        delay(500L)
+                    }
+                    _mixVisualState.value = AutoMixVisualState()
+                    refreshProgress()
+                }
+            }
+        }
     }
 
     private fun registerNetworkMonitor() {
@@ -367,6 +467,8 @@ class MusicViewModel(
     private var homeContinuation: String? = null
     private var homeLoaded = false
     private var homeJob: Job? = null
+    private var lastHomeSessionKey: String? = null
+    private var homeSessionInitialized = false
     private val providerHomeDiskCache = ProviderHomeDiskCache(appContext)
     private val providerCollectionDiskCache = ProviderCollectionDiskCache(appContext)
 
@@ -421,19 +523,11 @@ class MusicViewModel(
     val lyricsTranslationVisible: StateFlow<Boolean> = _lyricsTranslationVisible.asStateFlow()
 
     init {
-        // Cada pista nueva dispara su propia búsqueda; el identificador es la
-        // clave, de modo que volver a colgarle las letras no la busca otra vez.
-        // collectLatest cancela la búsqueda anterior si el usuario salta de
-        // canción antes de que termine.
         viewModelScope.launch {
             _currentSong
                 .distinctUntilChangedBy { it?.id }
                 .collectLatest { song ->
-                    // La búsqueda anterior se ha cancelado: el cartel de
-                    // "buscando" se limpia antes de empezar con la nueva.
                     _lyricsLoading.value = false
-                    // Y con ella la traducción que estuviera en marcha: su
-                    // resultado ya no valdría para otra canción.
                     translationJob?.cancel()
                     translationJob = null
                     _lyricsTranslation.value = LyricsTranslationState.Idle
@@ -448,9 +542,6 @@ class MusicViewModel(
                     _lyrics.value = emptyList()
                     _lyricsAttribution.value = null
 
-                    // Las letras viajan con la pista: si ya están guardadas con
-                    // ella aparecen al instante, sin buscar nada y sin el
-                    // "Buscando letras…" de por medio.
                     val stored = runCatching { lyricsRepository.storedLyrics(song) }
                         .getOrNull()
                     if (stored != null) {
@@ -461,13 +552,9 @@ class MusicViewModel(
                     _lyricsLoading.value = true
                     val result = runCatching { lyricsRepository.findLyrics(song) }
                         .getOrDefault(LyricsResult())
-                    // La cancelación solo se nota en los puntos de espera: si
-                    // mientras tanto sonó otra canción, este resultado es de
-                    // la anterior y no se publica.
                     if (_currentSong.value?.id != song.id) return@collectLatest
                     publishLyrics(song, result)
                     _lyricsLoading.value = false
-                    // La letra recién guardada cuenta para Ajustes.
                     refreshStoredLyricsCount()
                 }
         }
@@ -479,14 +566,7 @@ class MusicViewModel(
      */
     private val lyricsBySong = mutableMapOf<Long, LyricsResult>()
 
-    /**
-     * Publica las letras de la pista y se las cuelga encima: a partir de aquí
-     * la canción ya lleva las suyas y no hay que volver a buscarlas.
-     */
     private fun publishLyrics(song: Song, result: LyricsResult) {
-        // Las letras se guardan siempre —sirven para cuando vuelva a sonar—,
-        // pero solo se publican si la canción sigue siendo la que suena: un
-        // resultado tardío de la anterior no puede sustituir a la actual.
         lyricsBySong[song.id] = result
         if (_currentSong.value?.id != song.id) return
         lyricsOriginal = result.lines
@@ -496,13 +576,6 @@ class MusicViewModel(
         _currentSong.value = song.copy(lyrics = result)
     }
 
-    /**
-     * Las líneas con la traducción puesta, si la hay. El original se sustituye
-     * por la traducción, con su mismo ritmo.
-     *
-     * Si ninguna línea trae traducción, la lista queda vacía: así se sabe que
-     * todavía no hay traducción que enseñar (y hay que pedirla).
-     */
     private fun List<LyricLine>.withTranslationText(): List<LyricLine> {
         if (none { !it.translation.isNullOrBlank() }) return emptyList()
         return map { line ->
@@ -511,19 +584,12 @@ class MusicViewModel(
         }
     }
 
-    /**
-     * Publica la canción que suena, con sus letras encima si ya las tiene: el
-     * reproductor va devolviendo la pista sin ellas y hay que volver a
-     * colgárselas.
-     */
     /** Registra cambios reales de pista, incluidos los saltos automáticos de cola. */
     private fun recordPlaybackHistory(mediaItem: MediaItem?) {
         if (mediaItem == null) return
         val song = songOf(mediaItem) ?: return
         val provider = _providerTrack.value
         val playedAt = System.currentTimeMillis()
-        // La clave identifica una reproducción concreta, no solo la canción:
-        // volver a escuchar un tema debe crear otra entrada en el historial.
         val playStamp = "$playedAt-${System.nanoTime()}"
         val entry = if (provider != null) {
             PlaybackHistoryEntry(
@@ -568,12 +634,16 @@ class MusicViewModel(
     }
 
     private fun publishSong(song: Song?) {
+        if (song != null && _mixVisualState.value.active &&
+            song.id == _mixVisualState.value.incomingSong?.id
+        ) {
+            _mixVisualState.value = AutoMixVisualState()
+        }
+
         _currentSong.value = song?.let { current ->
             lyricsBySong[current.id]?.let { current.copy(lyrics = it) } ?: current
         }
         if (song != null && playingUserQueueEntry && song.id != activeUserQueueEntry?.song?.id) {
-            // Una selección explícita desde otra pantalla sustituye el contexto
-            // que se había interrumpido, pero conserva las inserciones pendientes.
             playingUserQueueEntry = false
             activeUserQueueEntry = null
             queueResumePoint = null
@@ -582,32 +652,20 @@ class MusicViewModel(
             val contextIndex = when {
                 manualQueue.isNotEmpty() -> manualQueueIndex
                 providerQueue.isNotEmpty() -> providerQueueIndex
-                (mediaController?.currentMediaItemIndex ?: -1) in queue.indices ->
-                    mediaController?.currentMediaItemIndex ?: -1
-                else -> queue.indexOfLast { it.id == song.id }
+                else -> currentContextIndexInController()
+                    .takeIf { it in queue.indices }
+                    ?: queue.indexOfLast { it.id == song.id }
             }
             if (contextIndex >= 0) _queueCurrentIndex.value = contextIndex
-            // Al cambiar de contexto con canciones pendientes, el punto de
-            // retorno debe seguir a la nueva selección, no al álbum anterior.
             if (userQueue.isNotEmpty()) queueResumePoint = captureQueueResumePoint()
         }
         if (song != null) refreshNotificationArtwork(song)
     }
 
-    /**
-     * Traduce la letra de la canción que suena, con el servicio de Unison.
-     *
-     * Si la fuente ya trajo traducción, esa se muestra tal cual y aquí no hay
-     * nada que hacer. Si no, se le pide la traducción al servicio: la letra
-     * original no se toca —la traducción se pega a su línea y los tiempos
-     * quedan como estaban— y si el servicio falla, la letra se queda como
-     * estaba y se enseña el error.
-     */
     fun requestLyricsTranslation() {
         val song = _currentSong.value ?: return
         val lines = lyricsOriginal
         if (lines.isEmpty()) return
-        // Si la fuente ya la tradujo, esa es la traducción.
         if (lines.any { !it.translation.isNullOrBlank() }) return
 
         Log.i("LioraTraduce", "Petición de traducción para ${song.title}")
@@ -622,12 +680,9 @@ class MusicViewModel(
                     }
                 }
             }
-            // Si mientras tanto sonó otra canción, este resultado no vale.
             if (_currentSong.value?.id != song.id) return@launch
             outcome
                 .onSuccess { translated ->
-                    // La traducción se cuelga de la línea original, que no se
-                    // toca: en la letra guardada conviven las dos.
                     val withTranslation = lines.zip(translated) { line, text ->
                         if (text.isBlank()) line else line.copy(translation = text)
                     }
@@ -640,8 +695,6 @@ class MusicViewModel(
                     _lyrics.value = lyricsTranslated
                     _lyricsTranslation.value = LyricsTranslationState.Idle
 
-                    // Y se guarda con la pista: la traducción viaja dentro de la
-                    // letra y la próxima vez está aunque no haya conexión.
                     runCatching {
                         lyricsRepository.saveLyrics(
                             song = song,
@@ -653,17 +706,12 @@ class MusicViewModel(
                     }
                 }
                 .onFailure { error ->
-                    // La letra original se queda: un fallo nunca la borra.
                     _lyricsTranslation.value = LyricsTranslationState.Idle
                     _translationError.value = translationErrorMessage(error)
                 }
         }
     }
 
-    /**
-     * El motivo de un fallo, en cristiano: lo que dice el servicio viene con
-     * códigos y en inglés, así que se traduce a lo que pasó.
-     */
     private fun translationErrorMessage(error: Throwable): String {
         val reason = error.message.orEmpty()
         return when {
@@ -672,12 +720,6 @@ class MusicViewModel(
         }
     }
 
-    /**
-     * Enseña la letra traducida u original.
-     *
-     * Cuando se pide la traducción y todavía no la hay, se traduce en el
-     * teléfono: el original se retira en cuanto llega la traducción.
-     */
     fun setLyricsTranslationVisible(visible: Boolean) {
         if (!visible) {
             _lyricsTranslationVisible.value = false
@@ -689,14 +731,12 @@ class MusicViewModel(
             _lyrics.value = lyricsTranslated
             return
         }
-        // La fuente ya trajo traducción: se usa esa.
         if (lyricsOriginal.any { !it.translation.isNullOrBlank() }) {
             lyricsTranslated = lyricsOriginal.withTranslationText()
             _lyricsTranslationVisible.value = true
             _lyrics.value = lyricsTranslated
             return
         }
-        // Si no, se traduce aquí mismo.
         requestLyricsTranslation()
     }
 
@@ -715,55 +755,22 @@ class MusicViewModel(
     private var trackedYoutubeLastReportedPositionMs: Long = 0L
     private var youtubePlaybackStartSent = false
 
-    /**
-     * Lo que el usuario quiere oír, más allá de lo que suena ahora mismo.
-     *
-     * Mientras el reproductor carga, [isPlaying] es false aunque la canción
-     * vaya a sonar: el botón tiene que mirar aquí, o una pausa se convertiría
-     * en un "play" y la música seguiría sonando.
-     */
     private val _playWhenReady = MutableStateFlow(false)
     val playWhenReady: StateFlow<Boolean> = _playWhenReady.asStateFlow()
 
-    /** Cola de reproducción actual, en el mismo orden que el reproductor. */
+    /** Cola de reproducción de contexto actual. */
     private var queue: List<Song> = emptyList()
 
-    /**
-     * La lista de pistas de un proveedor que se está recorriendo.
-     *
-     * Media3 solo tiene cargada la pista actual: las URL de YouTube caducan y
-     * resolverlas todas de golpe retrasaría el play. Cuando termina una, el
-     * ViewModel resuelve la siguiente con la lista que guarda aquí.
-     */
+    /** Lista de pistas de proveedor en reproducción. */
     private var providerQueue: List<ProviderTrack> = emptyList()
     private var providerQueueIndex = -1
 
-    /**
-     * Identificador de la última petición de pista de proveedor.
-     *
-     * Resolver una URL tarda; si el usuario salta de canción mientras tanto,
-     * la respuesta vieja no puede pisar la nueva.
-     */
     private var providerRequestId = 0
 
-    /** Evita avanzar dos veces si el reproductor repite el aviso de fin. */
-    private var providerEndedIndex = -1
-
-    /**
-     * Una pista de una cola armada a mano.
-     *
-     * Las playlists de Liora pueden mezclar archivos del teléfono con pistas
-     * de YouTube Music. Media3 solo carga una pista de proveedor cada vez, así
-     * que la lista vive aquí y este ViewModel va entregando cada pista al
-     * reproductor cuando le toca.
-     */
+    /** Una pista de una cola armada a mano. */
     private sealed class ManualEntry {
         abstract val song: Song
-
-        /** La pista de proveedor, si la entrada viene del catálogo. */
         abstract val track: ProviderTrack?
-
-        /** El archivo local que se puede usar ya, si existe. */
         abstract val localUri: String?
 
         data class Local(override val song: Song) : ManualEntry() {
@@ -813,24 +820,16 @@ class MusicViewModel(
     /** Orden original del contexto para poder activar y desactivar Shuffle sin perder la posición. */
     private var manualQueueOriginalOrder: List<ManualEntry>? = null
     private var providerQueueOriginalOrder: List<ProviderTrack>? = null
+    private var localQueueOriginalOrder: List<Song>? = null
 
-    /**
-     * La playlist mixta en curso, con su orden completo y la pista actual.
-     *
-     * Mientras no esté vacía, "siguiente", "anterior" y el avance automático
-     * la recorren en lugar de preguntarle la cola a Media3.
-     */
+    /** La playlist mixta en curso, con su orden completo y la pista actual. */
     private var manualQueue: List<ManualEntry> = emptyList()
     private var manualQueueIndex = -1
-
-    /** Evita avanzar dos veces en la playlist mixta al terminar una pista. */
-    private var manualEndedIndex = -1
 
     /** Olvida la playlist mixta: las reproducciones normales no la arrastran. */
     private fun clearManualQueue() {
         manualQueue = emptyList()
         manualQueueIndex = -1
-        manualEndedIndex = -1
         manualQueueOriginalOrder = null
     }
 
@@ -842,7 +841,7 @@ class MusicViewModel(
     private val _neighbors = MutableStateFlow(QueueNeighbors())
     val neighbors: StateFlow<QueueNeighbors> = _neighbors.asStateFlow()
 
-    /** Cola completa tal como está cargada en el reproductor (panel "Cola"). */
+    /** Cola completa de contexto (panel "Cola"). */
     private val _queueSongs = MutableStateFlow<List<Song>>(emptyList())
     val queueSongs: StateFlow<List<Song>> = _queueSongs.asStateFlow()
 
@@ -854,7 +853,7 @@ class MusicViewModel(
     private val _queueCurrentIndex = MutableStateFlow(-1)
     val queueCurrentIndex: StateFlow<Int> = _queueCurrentIndex.asStateFlow()
 
-    /** Modo aleatorio del reproductor, espejo del controlador. */
+    /** Modo aleatorio del reproductor. */
     private val _shuffleEnabled = MutableStateFlow(false)
     val shuffleEnabled: StateFlow<Boolean> = _shuffleEnabled.asStateFlow()
 
@@ -881,37 +880,33 @@ class MusicViewModel(
     /** Verdadero cuando las extensiones ya están cargadas y pueden resolver. */
     private var providersReady = false
 
-    /**
-     * MainActivity avisa cuando las extensiones han terminado de cargar.
-     *
-     * La restauración de una pista de YouTube necesita el proveedor, así que
-     * no se puede intentar antes aunque el reproductor ya esté conectado.
-     */
     fun onExtensionsLoaded() {
         providersReady = true
         restorePlaybackIfPossible()
         loadProviderHome()
     }
 
-    /**
-     * Carga el catálogo de Inicio de YouTube Music.
-     *
-     * Se puede llamar varias veces (al volver a la pantalla o al tirar para
-     * refrescar); [force] evita repetir la petición si ya está cargado.
-     */
+    /** Carga el catálogo de Inicio de YouTube Music. */
     fun loadProviderHome(force: Boolean = false) {
-        if (homeJob?.isActive == true) return
+        if (force) {
+            homeJob?.cancel()
+            _homeLoadingMore.value = false
+        } else if (homeJob?.isActive == true) {
+            return
+        }
         if (!force && homeLoaded && _homeShelves.value.isNotEmpty()) return
         homeJob = viewModelScope.launch {
+            val requestSessionKey = extensions.accounts.session.value?.cacheKey
             var cached: ProviderHomeDiskCache.Snapshot? = null
             if (!force && _homeShelves.value.isEmpty()) {
                 cached = runCatching {
                     withContext(Dispatchers.IO) { providerHomeDiskCache.read() }
                 }.getOrNull()
+                if (!isActive || extensions.accounts.session.value?.cacheKey != requestSessionKey) {
+                    return@launch
+                }
                 if (cached != null && cached.shelves.isNotEmpty()) {
                     _homeShelves.value = cached.shelves
-                    // Los tokens de paginación pueden caducar; solo se reutilizan
-                    // cuando el snapshot todavía está dentro de su TTL.
                     homeContinuation = cached.continuation.takeIf { cached.isFresh }
                     homeLoaded = true
                 }
@@ -921,11 +916,12 @@ class MusicViewModel(
                 }
             }
 
-            // Si hay datos viejos se siguen mostrando mientras se actualizan.
             _homeLoading.value = _homeShelves.value.isEmpty()
             try {
                 val feed = runCatching { extensions.providers.homeFeed() }.getOrNull()
-                if (!isActive) return@launch
+                if (!isActive || extensions.accounts.session.value?.cacheKey != requestSessionKey) {
+                    return@launch
+                }
                 if (feed != null && feed.shelves.isNotEmpty()) {
                     _homeShelves.value = feed.shelves
                     homeContinuation = feed.continuation
@@ -947,11 +943,14 @@ class MusicViewModel(
         val token = homeContinuation ?: return
         if (homeJob?.isActive == true) return
         homeJob = viewModelScope.launch {
+            val requestSessionKey = extensions.accounts.session.value?.cacheKey
             _homeLoadingMore.value = true
             try {
                 val feed = runCatching { extensions.providers.homeFeedMore(token) }.getOrNull()
                     ?: return@launch
-                if (!isActive) return@launch
+                if (!isActive || extensions.accounts.session.value?.cacheKey != requestSessionKey) {
+                    return@launch
+                }
                 if (feed.shelves.isNotEmpty()) {
                     val existing = _homeShelves.value.toMutableList()
                     for (shelf in feed.shelves) {
@@ -966,27 +965,17 @@ class MusicViewModel(
                         providerHomeDiskCache.write(existing, feed.continuation)
                     }
                 } else {
-                    // Evita pedir repetidamente un token que ya no entrega páginas,
-                    // y persiste ese estado para no revivir el token al reiniciar.
                     homeContinuation = null
                     withContext(Dispatchers.IO) {
                         providerHomeDiskCache.write(_homeShelves.value, null)
                     }
                 }
             } finally {
-                if (isActive) _homeLoadingMore.value = false
+                _homeLoadingMore.value = false
             }
         }
     }
 
-    /**
-     * Reproduce una tarjeta del Inicio.
-     *
-     * Si es una pista, se reproduce como una cola de una sola entrada (igual
-     * que BitChord: tocar una tarjeta no encola la estantería entera). Si es
-     * un artista o una categoría, se abre su ficha de navegación; si es un
-     * álbum o una lista, su ficha de colección.
-     */
     fun openHomeItem(item: ProviderHomeItem) {
         item.track?.let {
             playProviderTrack(it)
@@ -1000,12 +989,6 @@ class MusicViewModel(
         }
     }
 
-    /**
-     * Abre la ficha de navegación de un artista o una categoría.
-     *
-     * Las estanterías tardan un instante; mientras llegan se enseña el título
-     * con la carga, y si falla se queda el aviso en la propia ficha.
-     */
     fun openHomeBrowse(collection: ProviderCollection) {
         closeProviderCollection()
         homeBrowseJob?.cancel()
@@ -1043,49 +1026,30 @@ class MusicViewModel(
     }
 
     fun initializeMediaController(context: Context) {
-        // Solo se conecta una vez: si la pantalla se recrea, la conexión que ya
-        // está en marcha sirve igual.
         if (controllerFuture != null) return
 
         val sessionToken = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, sessionToken).buildAsync()
         controllerFuture = future
         future.addListener({
-            // El campo se asigna ANTES de usar el controlador: dentro del
-            // apply() todavía sería null y la restauración saldría sin hacer nada.
             val controller = future.get()
             mediaController = controller
             controller.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) {
-                    _isPlaying.value = playing
+                    _isPlaying.value = playing || _mixVisualState.value.active
                     if (playing) startYoutubePlaybackTracking() else finishYoutubePlaybackTracking()
-                    // Pausa o reanudación: el momento exacto que interesa guardar.
                     savePlaybackState()
-
-                    /*
-                     * La posición y la pausa van en el mismo par de estado.
-                     * Sin esto, al pausar en medio de una palabra la letra
-                     * puede reaccionar a una posición de hace hasta 500 ms
-                     * (el último poll del ticker): reloj hacia atrás, la
-                     * palabra pierde su color, y con el siguiente poll
-                     * (1.5 s en pausa) lo recupera. Se ve como el
-                     * parpadeo "desaparece y aparece".
-                     */
                     refreshProgress()
                 }
 
-                /**
-                 * Cambia la intención de sonar: el botón tiene que mirar aquí
-                 * y no en el estado, porque entre carga y carga hay un rato
-                 * en el que la música todavía no suena pero va a sonar.
-                 */
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                    _playWhenReady.value = playWhenReady
-                    // Al parar de verdad o llegar al final no queda nada sonando.
-                    if (!playWhenReady) _isPlaying.value = false
+                    _playWhenReady.value = playWhenReady || _mixVisualState.value.active
+                    if (!playWhenReady && !_mixVisualState.value.active) {
+                        _isPlaying.value = false
+                    }
                 }
 
-                /** Se dispara al cambiar de pista (automático o manual). */
+                /** Se dispara al cambiar de pista (automático en segundo plano o manual). */
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     finishYoutubePlaybackTracking()
                     trackedYoutubeVideoId = null
@@ -1094,14 +1058,9 @@ class MusicViewModel(
                     trackedYoutubeLastReportedPositionMs = 0L
                     youtubePlaybackStartSent = false
                     _currentYoutubeLiked.value = false
+
+                    syncQueuePositionFromController(controller, mediaItem)
                     reconcileProviderFor(mediaItem)
-                    // Mantiene el índice de la cola local al día cuando Media3
-                    // avanza solo dentro de la playlist.
-                    if (!playingUserQueueEntry && manualQueue.isEmpty() && providerQueue.isEmpty()) {
-                        val localId = mediaItem?.mediaId?.toLongOrNull()
-                        val localIndex = queue.indexOfFirst { it.id == localId }
-                        if (localIndex >= 0) _queueCurrentIndex.value = localIndex
-                    }
                     recordPlaybackHistory(mediaItem)
                     refreshYoutubeLikeState(_providerTrack.value)
                     if (_isPlaying.value) startYoutubePlaybackTracking()
@@ -1112,95 +1071,55 @@ class MusicViewModel(
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    // ExoPlayer avanza automáticamente entre todas las canciones de la
+                    // cola en segundo plano; STATE_ENDED solo ocurre al terminar la
+                    // última pista de toda la lista (cuando Repeat All está apagado).
                     if (playbackState == Player.STATE_ENDED) {
                         finishYoutubePlaybackTracking()
                         _isPlaying.value = false
                         _playWhenReady.value = false
-                        mediaController?.pause()
                         refreshProgress()
                         savePlaybackState()
-                        // Las inserciones manuales tienen prioridad sobre el álbum/lista.
-                        if (playingUserQueueEntry) {
-                            if (!startNextUserQueueEntry()) resumeContextAfterUserQueue()
-                            return
-                        }
-                        if (startNextUserQueueEntry()) return
-                        // La playlist mixta se recorre a mano: al terminar una
-                        // pista se entra en la siguiente, sea local o remota.
-                        val manualIndex = manualQueueIndex
-                        if (manualQueue.isNotEmpty() &&
-                            manualIndex in manualQueue.indices &&
-                            manualEndedIndex != manualIndex
-                        ) {
-                            manualEndedIndex = manualIndex
-                            when {
-                                manualIndex < manualQueue.lastIndex -> playManualQueueAt(manualIndex + 1)
-                                _repeatMode.value == Player.REPEAT_MODE_ALL -> playManualQueueAt(0)
-                            }
-                            return
-                        }
-                        // Media3 solo tiene una pista de proveedor cargada:
-                        // el avance y Repeat All los gestiona el ViewModel.
-                        val endedIndex = providerQueueIndex
-                        if (providerQueue.isNotEmpty() &&
-                            endedIndex in providerQueue.indices &&
-                            providerEndedIndex != endedIndex
-                        ) {
-                            providerEndedIndex = endedIndex
-                            when {
-                                endedIndex < providerQueue.lastIndex -> playProviderQueueAt(endedIndex + 1)
-                                _repeatMode.value == Player.REPEAT_MODE_ALL -> playProviderQueueAt(0)
-                            }
-                        }
+                    }
+                }
 
-                        // Último recurso para la cola local: a veces Media3 se
-                        // queda con una sola pista cargada (por ejemplo al
-                        // cambiar a la versión en streaming o al restaurar la
-                        // sesión). Al terminar esa pista no debe quedarse en
-                        // pausa: se sigue por la cola guardada.
-                        val endedMediaId = mediaController
-                            ?.currentMediaItem
-                            ?.mediaId
-                            ?.toLongOrNull()
-                        val localIndex = queue.indexOfFirst { it.id == endedMediaId }
-                        if (localIndex >= 0 && localIndex < queue.lastIndex) {
-                            val nextIndex = localIndex + 1
-                            _queueCurrentIndex.value = nextIndex
-                            mediaController?.let { active ->
-                                active.setMediaItems(
-                                    queue.map { it.toMediaItem() },
-                                    nextIndex,
-                                    0L,
-                                )
-                                active.prepare()
-                                active.play()
-                            }
-                        }
+                override fun onPlayerError(error: PlaybackException) {
+                    Log.w("LioraExt", "Error de reproducción en cola: ${error.message}")
+                    if (controller.hasNextMediaItem()) {
+                        controller.seekToNextMediaItem()
+                        controller.prepare()
+                        controller.play()
                     }
                 }
 
                 override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
-                    _shuffleEnabled.value = shuffleModeEnabled
+                    if (manualQueue.isNotEmpty() || providerQueue.isNotEmpty() || userQueue.isNotEmpty()) {
+                        // Mantenemos shuffleModeEnabled = false en ExoPlayer para respetar el
+                        // orden exacto de la cola; si el usuario pulsó Shuffle desde la
+                        // notificación, aplicamos la mezcla sobre la cola del ViewModel.
+                        if (shuffleModeEnabled) {
+                            controller.shuffleModeEnabled = false
+                            applyShuffleState(!_shuffleEnabled.value)
+                        }
+                    } else {
+                        _shuffleEnabled.value = shuffleModeEnabled
+                        refreshNeighbors()
+                    }
                 }
 
                 override fun onRepeatModeChanged(repeatMode: Int) {
-                    // Mientras hay inserciones manuales, Media3 usa Repeat Off
-                    // para que no las salte. Conservamos aparte la preferencia
-                    // real del usuario y la restauramos al volver al contexto.
-                    if (!playingUserQueueEntry &&
-                        userQueue.isEmpty() &&
-                        manualQueue.isEmpty() &&
-                        providerQueue.isEmpty()
-                    ) {
+                    if (!playingUserQueueEntry && userQueue.isEmpty()) {
                         _repeatMode.value = repeatMode
                     }
                 }
             })
-            _shuffleEnabled.value = controller.shuffleModeEnabled
             _repeatMode.value = controller.repeatMode
             _playWhenReady.value = controller.playWhenReady
             _isPlaying.value = controller.isPlaying
             adoptRunningSession()
+            if (manualQueue.isEmpty() && providerQueue.isEmpty() && userQueue.isEmpty()) {
+                _shuffleEnabled.value = controller.shuffleModeEnabled
+            }
             reconcileProviderFor(controller.currentMediaItem)
             publishSong(songOf(controller.currentMediaItem))
             refreshProgress()
@@ -1211,71 +1130,243 @@ class MusicViewModel(
     }
 
     /**
+     * Sincroniza el estado de `userQueue` y del contexto (`manualQueue`, `providerQueue`
+     * o `queue`) cuando ExoPlayer cambia de pista (automáticamente o por salto).
+     */
+    private fun syncQueuePositionFromController(controller: MediaController, mediaItem: MediaItem?) {
+        if (mediaItem == null) return
+
+        // 1. Limpia del timeline de ExoPlayer las entradas de la cola manual que ya
+        //    quedaron atrás al avanzar.
+        val previousActive = activeUserQueueEntry
+        val newUserId = mediaItem.mediaMetadata.extras?.getString(EXTRA_USER_QUEUE_ID)
+
+        if (previousActive != null && previousActive.id != newUserId) {
+            removeTimelineItemsByUserIds(controller, setOf(previousActive.id))
+            activeUserQueueEntry = null
+            playingUserQueueEntry = false
+        }
+
+        if (newUserId != null) {
+            val matchIdx = userQueue.indexOfFirst { it.id == newUserId }
+            if (matchIdx >= 0) {
+                val skippedIds = userQueue.take(matchIdx).map { it.id }.toSet()
+                if (skippedIds.isNotEmpty()) {
+                    removeTimelineItemsByUserIds(controller, skippedIds)
+                }
+                val selected = userQueue[matchIdx]
+                userQueue = userQueue.drop(matchIdx + 1)
+                activeUserQueueEntry = selected
+                playingUserQueueEntry = true
+                if (queueResumePoint == null) queueResumePoint = captureQueueResumePoint()
+                publishUserQueue()
+            } else if (activeUserQueueEntry?.id == newUserId) {
+                playingUserQueueEntry = true
+            }
+            applyControllerRepeatMode()
+            return
+        }
+
+        // 2. La nueva pista pertenece al contexto principal (álbum, playlist o biblioteca).
+        if (userQueue.isNotEmpty()) {
+            val currentIdx = controller.currentMediaItemIndex
+            val skippedUserIds = (0 until currentIdx).mapNotNull { idx ->
+                controller.getMediaItemAt(idx).mediaMetadata.extras?.getString(EXTRA_USER_QUEUE_ID)
+            }.toSet()
+            if (skippedUserIds.isNotEmpty()) {
+                removeTimelineItemsByUserIds(controller, skippedUserIds)
+                userQueue = userQueue.filterNot { it.id in skippedUserIds }
+                publishUserQueue()
+            }
+        }
+        playingUserQueueEntry = false
+        activeUserQueueEntry = null
+        if (userQueue.isEmpty()) {
+            queueResumePoint = null
+            applyControllerRepeatMode()
+        }
+
+        val contextIdx = currentContextIndexInController()
+        when {
+            manualQueue.isNotEmpty() -> {
+                val resolvedIdx = contextIdx.takeIf { it in manualQueue.indices }
+                    ?: manualQueue.indexOfFirst { entry ->
+                        val itemProvider = mediaItem.mediaMetadata.extras?.getString(EXTRA_PROVIDER_ID)
+                        if (entry.track != null && itemProvider != null) {
+                            entry.track?.id == mediaItem.mediaId && entry.track?.providerId == itemProvider
+                        } else {
+                            entry.song.id.toString() == mediaItem.mediaId
+                        }
+                    }
+                if (resolvedIdx in manualQueue.indices) {
+                    manualQueueIndex = resolvedIdx
+                    _queueCurrentIndex.value = resolvedIdx
+                }
+            }
+            providerQueue.isNotEmpty() -> {
+                val resolvedIdx = contextIdx.takeIf { it in providerQueue.indices }
+                    ?: providerQueue.indexOfFirst { it.id == mediaItem.mediaId }
+                if (resolvedIdx in providerQueue.indices) {
+                    providerQueueIndex = resolvedIdx
+                    _queueCurrentIndex.value = resolvedIdx
+                }
+            }
+            else -> {
+                val localId = mediaItem.mediaId.toLongOrNull()
+                val resolvedIdx = contextIdx.takeIf { it in queue.indices }
+                    ?: queue.indexOfFirst { it.id == localId }
+                if (resolvedIdx >= 0) {
+                    _queueCurrentIndex.value = resolvedIdx
+                }
+            }
+        }
+    }
+
+    /** Elimina del timeline de ExoPlayer los items marcados con alguno de [userIds]. */
+    private fun removeTimelineItemsByUserIds(controller: MediaController, userIds: Set<String>) {
+        if (userIds.isEmpty()) return
+        for (i in (controller.mediaItemCount - 1) downTo 0) {
+            val uid = controller.getMediaItemAt(i).mediaMetadata.extras?.getString(EXTRA_USER_QUEUE_ID)
+            if (uid != null && uid in userIds) {
+                controller.removeMediaItem(i)
+            }
+        }
+    }
+
+    /** Índice de la pista actual dentro de las canciones de contexto (ignorando `userQueue`). */
+    private fun currentContextIndexInController(): Int {
+        val controller = mediaController ?: return -1
+        val currentIdx = controller.currentMediaItemIndex
+        if (currentIdx !in 0 until controller.mediaItemCount) return -1
+        var contextCount = 0
+        for (i in 0 until currentIdx) {
+            val isUser = controller.getMediaItemAt(i).mediaMetadata.extras
+                ?.getString(EXTRA_USER_QUEUE_ID) != null
+            if (!isUser) contextCount++
+        }
+        return contextCount
+    }
+
+    /**
      * Si el servicio ya venía sonando (la actividad se recreó pero el proceso
-     * sobrevivió), reconstruye la cola para que la interfaz sepa qué suena.
+     * sobrevivió), reconstruye la cola completa desde el timeline vivo de ExoPlayer.
      */
     private fun adoptRunningSession() {
         val controller = mediaController ?: return
         if (queue.isNotEmpty() || controller.mediaItemCount == 0) return
 
-        val current = controller.currentMediaItem
+        val count = controller.mediaItemCount
+        val currentIdx = controller.currentMediaItemIndex.coerceIn(0, count - 1)
 
-        // Cola local normal: cada mediaId es el id de MediaStore. Se mira
-        // primero para no confundir una canción del teléfono con una pista
-        // de proveedor que casualmente tenga el mismo identificador.
-        queue = (0 until controller.mediaItemCount)
-            .mapNotNull { index -> songById(controller.getMediaItemAt(index).mediaId) }
-        _queueSongs.value = queue
-        if (queue.isNotEmpty()) return
+        val contextItems = mutableListOf<Pair<Int, MediaItem>>()
+        val pendingUserEntries = mutableListOf<UserQueueEntry>()
+        var activeUser: UserQueueEntry? = null
 
-        // La sesión viva puede ser una pista de YouTube: su mediaId no es un
-        // número y la ficha no está en la biblioteca local. Se recupera del
-        // último estado guardado y, si estaba sonando un álbum, también su
-        // cola para que siga avanzando al terminar la pista actual.
-        val saved = prefs.lastProviderTrack
-        if (saved != null && providerMatchesItem(saved, current)) {
-            val savedQueue = prefs.lastProviderQueue
-            val queueIndex = savedQueue.indexOfFirst { it.key() == saved.key() }
-            if (savedQueue.isNotEmpty() && queueIndex >= 0) {
-                providerQueue = savedQueue
-                providerQueueIndex = queueIndex
-                providerQueueOriginalOrder = null
-                queue = savedQueue.map { it.asSong() }
+        for (i in 0 until count) {
+            val item = controller.getMediaItemAt(i)
+            val userQueueId = item.mediaMetadata.extras?.getString(EXTRA_USER_QUEUE_ID)
+            if (userQueueId != null) {
+                val entry = manualEntryFromMediaItem(item) ?: continue
+                val uqEntry = UserQueueEntry(id = userQueueId, entry = entry)
+                if (i == currentIdx) {
+                    activeUser = uqEntry
+                } else if (i > currentIdx) {
+                    pendingUserEntries += uqEntry
+                }
             } else {
-                providerQueue = emptyList()
-                providerQueueIndex = -1
-                providerQueueOriginalOrder = null
-                queue = listOf(saved.asSong())
+                contextItems += i to item
             }
+        }
+
+        userQueue = pendingUserEntries
+        activeUserQueueEntry = activeUser
+        playingUserQueueEntry = activeUser != null
+        publishUserQueue()
+
+        if (contextItems.isEmpty()) {
+            val currentItem = controller.currentMediaItem
+            val fallback = songOf(currentItem) ?: return
+            queue = listOf(fallback)
             _queueSongs.value = queue
-            _providerTrack.value = saved
-            ArtworkRepository.rememberArtwork(saved.asSong(), saved.artworkUrl)
-            publishSong(saved.asSong())
+            _queueCurrentIndex.value = 0
+            publishSong(fallback)
             return
         }
 
-        // Último recurso: la sesión puede venir de una versión anterior, de
-        // una pista descargada o de un proveedor ya desinstalado. Los
-        // metadatos del MediaItem bastan para que la barra siga mostrando lo
-        // que suena en vez de desaparecer.
-        val fallback = songFromMediaItem(current) ?: return
-        queue = listOf(fallback)
-        _queueSongs.value = queue
-        publishSong(fallback)
+        val currentContextPos = contextItems.indexOfLast { it.first <= currentIdx }
+            .coerceIn(0, contextItems.lastIndex)
+
+        val entries = contextItems.mapNotNull { (_, item) -> manualEntryFromMediaItem(item) }
+        if (entries.isEmpty()) return
+
+        val allRemote = entries.all { it is ManualEntry.Remote }
+        val allLocal = entries.all { it is ManualEntry.Local }
+
+        when {
+            allRemote -> {
+                val tracks = entries.mapNotNull { it.track }
+                providerQueue = tracks
+                providerQueueIndex = currentContextPos
+                providerQueueOriginalOrder = null
+                clearManualQueue()
+                queue = tracks.map { it.asSong() }
+                _queueSongs.value = queue
+                _queueCurrentIndex.value = currentContextPos
+                val activeTrack = if (activeUser != null) activeUser.entry.track else tracks.getOrNull(currentContextPos)
+                _providerTrack.value = activeTrack
+                activeTrack?.let { ArtworkRepository.rememberArtwork(it.asSong(), it.artworkUrl) }
+            }
+            allLocal -> {
+                providerQueue = emptyList()
+                providerQueueIndex = -1
+                providerQueueOriginalOrder = null
+                clearManualQueue()
+                queue = entries.map { it.song }
+                _queueSongs.value = queue
+                _queueCurrentIndex.value = currentContextPos
+                _providerTrack.value = activeUser?.entry?.track
+            }
+            else -> {
+                providerQueue = emptyList()
+                providerQueueIndex = -1
+                providerQueueOriginalOrder = null
+                manualQueue = entries
+                manualQueueIndex = currentContextPos
+                manualQueueOriginalOrder = null
+                queue = entries.map { it.song }
+                _queueSongs.value = queue
+                _queueCurrentIndex.value = currentContextPos
+                val activeTrack = if (activeUser != null) activeUser.entry.track else entries.getOrNull(currentContextPos)?.track
+                _providerTrack.value = activeTrack
+                activeTrack?.let { ArtworkRepository.rememberArtwork(it.asSong(), it.artworkUrl) }
+            }
+        }
+
+        if (playingUserQueueEntry || userQueue.isNotEmpty()) {
+            queueResumePoint = captureQueueResumePoint()
+        }
+        restorePending = false
+        publishSong(songOf(controller.currentMediaItem))
+    }
+
+    /** Reconstruye una entrada reproducible a partir de un MediaItem vivo en MediaSession. */
+    private fun manualEntryFromMediaItem(mediaItem: MediaItem): ManualEntry? {
+        val provider = providerTrackFor(mediaItem)
+        if (provider != null) {
+            return ManualEntry.Remote(provider, localUriFor(provider))
+        }
+        val local = songById(mediaItem.mediaId) ?: songFromMediaItem(mediaItem) ?: return null
+        return ManualEntry.Local(local)
     }
 
     /**
      * Vuelve donde se quedó la última sesión: la misma canción, la misma
-     * posición y el mismo estado (si sonaba, sigue; si estaba en pausa,
-     * espera al usuario). Solo actúa una vez, con controlador y biblioteca
-     * listos, y nunca si ya hay algo cargado en el reproductor.
+     * posición y el mismo estado.
      */
     private fun restorePlaybackIfPossible() {
         if (!restorePending) return
         val controller = mediaController ?: return
 
-        // Con música ya cargada (sesión viva) no se toca nada: adoptRunningSession
-        // ya se encargó de reconstruir lo que la interfaz necesita.
         if (controller.mediaItemCount > 0) {
             restorePending = false
             return
@@ -1289,12 +1380,7 @@ class MusicViewModel(
 
         val savedProvider = prefs.lastProviderTrack
         if (savedProvider != null) {
-            // La barra puede enseñar ya la ficha guardada mientras las
-            // extensiones terminan de cargar. Así no desaparece al reabrir la
-            // app aunque la red o el proveedor tarden.
             previewSavedProvider(savedProvider)
-            // La pista de YouTube necesita sus proveedores cargados para
-            // resolver una URL nueva, aunque sea un archivo ya descargado.
             if (!providersReady) return
             restorePending = false
             restoreProviderPlayback(savedProvider)
@@ -1309,8 +1395,6 @@ class MusicViewModel(
         val savedId = prefs.lastSongId
         val song = songs.firstOrNull { it.id == savedId } ?: return
 
-        // Se restaura la cola que estaba sonando, no la biblioteca entera: si
-        // el usuario dejó una playlist, al volver debe seguir esa playlist.
         val savedQueue = prefs.lastLocalQueue
             .mapNotNull { id -> songs.firstOrNull { it.id == id } }
         val restoreQueue: List<Song>
@@ -1344,85 +1428,55 @@ class MusicViewModel(
         refreshNeighbors()
     }
 
-    /**
-     * Vuelve a una pista de YouTube tal como estaba.
-     *
-     * La URL del CDN caduca, pero la ficha de la canción no: se resuelve una
-     * fuente nueva y se entra directamente en la posición guardada. Si el
-     * archivo ya está descargado se usa ese, sin pedir nada a la red.
-     */
+    /** Vuelve a una pista (o lista) de YouTube cargando el timeline completo en ExoPlayer. */
     private fun restoreProviderPlayback(track: ProviderTrack) {
         providerRequestId++
-        viewModelScope.launch {
-            restoring = true
-            try {
-                val saved = prefs.downloadedTracks().firstOrNull { file ->
-                    file.keys().any { it in track.keys() }
-                }
-                val localUri = saved?.playbackUri()
-                val song = track.asSong().copy(contentUri = localUri ?: Uri.EMPTY)
-
-                // Recupera la lista de proveedor si la pista forma parte de
-                // ella: al terminar esta canción, el álbum debe continuar.
-                val savedQueue = prefs.lastProviderQueue
-                val queueIndex = savedQueue.indexOfFirst { it.key() == track.key() }
-                if (savedQueue.isNotEmpty() && queueIndex >= 0) {
-                    providerQueue = savedQueue
-                    providerQueueIndex = queueIndex
-                    providerQueueOriginalOrder = null
-                    queue = savedQueue.map { it.asSong() }
-                } else {
-                    providerQueue = emptyList()
-                    providerQueueIndex = -1
-                    providerQueueOriginalOrder = null
-                    queue = listOf(song)
-                }
-                _queueSongs.value = queue
-                _providerTrack.value = track
-                ArtworkRepository.rememberArtwork(song, track.artworkUrl)
-                // Se publica antes de resolver la URL: si el proveedor no
-                // responde, la barra conserva la última ficha conocida.
-                publishSong(song)
-                refreshNeighbors()
-
-                val item = if (localUri != null) {
-                    song.toMediaItem()
-                } else {
-                    val source = runCatching { extensions.providers.audioSource(track.id, providerId = track.providerId) }.getOrNull()
-                    if (source == null || source.isExpired()) {
-                        Log.i("LioraExt", "No se pudo restaurar la fuente de ${track.id}")
-                        return@launch
-                    }
-                    val resolved = runCatching { extensions.audio.resolve(source) }.getOrNull()
-                        ?: return@launch
-                    extensions.audio.toMediaItem(
-                        resolved,
-                        track.id,
-                        track.title,
-                        track.artist,
-                        track.album,
-                        track.durationMs,
-                        track.artworkUrl?.let(Uri::parse),
-                    )
-                }
-
-                mediaController?.let { controller ->
-                    controller.setMediaItem(item, prefs.lastPositionMs.coerceAtLeast(0L))
-                    controller.prepare()
-                    if (prefs.lastPlaying) controller.play()
-                }
-            } finally {
-                restoring = false
+        restoring = true
+        try {
+            val saved = prefs.downloadedTracks().firstOrNull { file ->
+                file.keys().any { it in track.keys() }
             }
+            val localUri = saved?.playbackUri()
+            val song = track.asSong().copy(contentUri = localUri ?: Uri.EMPTY)
+
+            val savedQueue = prefs.lastProviderQueue
+            val queueIndex = savedQueue.indexOfFirst { it.key() == track.key() }
+            val items: List<MediaItem>
+            val startIndex: Int
+            if (savedQueue.isNotEmpty() && queueIndex >= 0) {
+                providerQueue = savedQueue
+                providerQueueIndex = queueIndex
+                providerQueueOriginalOrder = null
+                queue = savedQueue.map { it.asSong() }
+                items = savedQueue.map { it.toResolvableMediaItem() }
+                startIndex = queueIndex
+            } else {
+                providerQueue = emptyList()
+                providerQueueIndex = -1
+                providerQueueOriginalOrder = null
+                queue = listOf(song)
+                items = listOf(track.toResolvableMediaItem())
+                startIndex = 0
+            }
+            _queueSongs.value = queue
+            _queueCurrentIndex.value = startIndex
+            _providerTrack.value = track
+            ArtworkRepository.rememberArtwork(song, track.artworkUrl)
+            publishSong(song)
+            refreshNeighbors()
+
+            mediaController?.let { controller ->
+                controller.shuffleModeEnabled = false
+                controller.repeatMode = controllerRepeatMode()
+                controller.setMediaItems(items, startIndex, prefs.lastPositionMs.coerceAtLeast(0L))
+                controller.prepare()
+                if (prefs.lastPlaying) controller.play()
+            }
+        } finally {
+            restoring = false
         }
     }
 
-    /**
-     * Deja la ficha guardada en la barra sin tocar el reproductor.
-     *
-     * Solo actúa cuando no hay ya una canción publicada: la restauración real
-     * la sustituirá por la misma pista cuando el proveedor esté listo.
-     */
     private fun previewSavedProvider(track: ProviderTrack) {
         if (_currentSong.value != null) return
         val song = track.asSong()
@@ -1437,12 +1491,8 @@ class MusicViewModel(
     }
 
     /**
-     * Vuelve a la playlist mixta tal como estaba.
-     *
-     * Solo se vuelve a cargar la pista que sonaba: las demás están en la cola
-     * manual y se resolverán cuando les toque. Si esa pista es un archivo (o
-     * una descarga), se puede restaurar de inmediato; si es un stream de
-     * proveedor, hay que esperar a que las extensiones estén listas.
+     * Vuelve a la playlist mixta tal como estaba cargando todas sus entradas
+     * en ExoPlayer para que continúe en segundo plano sin intervención del ViewModel.
      */
     private fun restoreMixedPlayback(savedTracks: List<PlaylistTrack>) {
         val controller = mediaController ?: return
@@ -1459,73 +1509,39 @@ class MusicViewModel(
         val index = if (savedIndex in entries.indices) savedIndex else 0
         val entry = entries[index]
 
-        restoring = true
-        manualQueue = entries
-        manualQueueIndex = index
-        manualQueueOriginalOrder = null
-        manualEndedIndex = -1
-        _queueCurrentIndex.value = index
-        providerQueue = emptyList()
-        providerQueueIndex = -1
-        providerRequestId++
-        queue = entries.map { it.song }
-        _queueSongs.value = queue
-        _providerTrack.value = entry.track
-        entry.track?.let { provider ->
-            ArtworkRepository.rememberArtwork(entry.song, provider.artworkUrl)
-        }
-        publishSong(entry.song)
-        refreshNeighbors()
-
-        val localUri = entry.localUri
-        if (localUri != null) {
-            restorePending = false
-            val parsed = runCatching { Uri.parse(localUri) }.getOrNull()
-            if (parsed != null && parsed != Uri.EMPTY) {
-                controller.setMediaItem(entry.song.toMediaItem(), prefs.lastPositionMs)
-                controller.prepare()
-                if (prefs.lastPlaying) controller.play()
-            }
-            restoring = false
+        val hasRemote = entries.any { it.track != null && it.localUri == null }
+        if (hasRemote && !providersReady) {
+            entry.track?.let(::previewSavedProvider)
             return
         }
-
-        // Un stream necesita el proveedor; mientras tanto la barra ya muestra
-        // la pista guardada y la restauración se reintenta al cargar.
-        val track = entry.track ?: run {
-            restorePending = false
-            restoring = false
-            return
-        }
-        if (!providersReady) return
 
         restorePending = false
-        viewModelScope.launch {
-            try {
-                val source = runCatching { extensions.providers.audioSource(track.id, providerId = track.providerId) }.getOrNull()
-                if (source == null || source.isExpired()) {
-                    Log.i("LioraExt", "No se pudo restaurar la fuente de ${track.id}")
-                    return@launch
-                }
-                val resolved = runCatching { extensions.audio.resolve(source) }.getOrNull()
-                    ?: return@launch
-                val item = extensions.audio.toMediaItem(
-                    resolved,
-                    track.id,
-                    track.title,
-                    track.artist,
-                    track.album,
-                    track.durationMs,
-                    track.artworkUrl?.let(Uri::parse),
-                )
-                mediaController?.let { active ->
-                    active.setMediaItem(item, prefs.lastPositionMs)
-                    active.prepare()
-                    if (prefs.lastPlaying) active.play()
-                }
-            } finally {
-                restoring = false
+        restoring = true
+        try {
+            manualQueue = entries
+            manualQueueIndex = index
+            manualQueueOriginalOrder = null
+            _queueCurrentIndex.value = index
+            providerQueue = emptyList()
+            providerQueueIndex = -1
+            providerRequestId++
+            queue = entries.map { it.song }
+            _queueSongs.value = queue
+            _providerTrack.value = entry.track
+            entry.track?.let { provider ->
+                ArtworkRepository.rememberArtwork(entry.song, provider.artworkUrl)
             }
+            publishSong(entry.song)
+            refreshNeighbors()
+
+            val items = entries.map { it.toMediaItem() }
+            controller.shuffleModeEnabled = false
+            controller.repeatMode = controllerRepeatMode()
+            controller.setMediaItems(items, index, prefs.lastPositionMs.coerceAtLeast(0L))
+            controller.prepare()
+            if (prefs.lastPlaying) controller.play()
+        } finally {
+            restoring = false
         }
     }
 
@@ -1561,7 +1577,6 @@ class MusicViewModel(
             return
         }
         val id = controller.currentMediaItem?.mediaId?.toLongOrNull() ?: return
-        // Se guarda el orden real de la cola, no solo la canción actual.
         val queueIds = queue.map { it.id }
         val queueIndex = queue.indexOfFirst { it.id == id }
             .takeIf { it >= 0 }
@@ -1584,18 +1599,23 @@ class MusicViewModel(
 
     /** Recalcula las canciones vecinas según la posición actual en el reproductor. */
     private fun refreshNeighbors() {
-        // La cola manual siempre ocupa el siguiente turno, antes del contexto.
         if (userQueue.isNotEmpty()) {
             val previous = when {
                 manualQueue.isNotEmpty() -> manualQueue.getOrNull(manualQueueIndex - 1)?.song
                 providerQueue.isNotEmpty() -> providerQueue.getOrNull(providerQueueIndex - 1)?.asSong()
-                else -> null
+                else -> {
+                    val controller = mediaController
+                    val idx = controller?.currentMediaItemIndex ?: -1
+                    if (controller != null && idx - 1 >= 0) {
+                        songOf(controller.getMediaItemAt(idx - 1))
+                    } else {
+                        null
+                    }
+                }
             }
             _neighbors.value = QueueNeighbors(previous = previous, next = userQueue.first().song)
             return
         }
-        // Mientras suena una inserción, el contexto queda congelado en el punto
-        // donde se interrumpió; no debe mostrar la propia pista como siguiente.
         if (playingUserQueueEntry) {
             val next = when (val resume = queueResumePoint) {
                 is QueueResumePoint.Mixed -> manualQueue.getOrNull(resume.index + 1)?.song
@@ -1607,8 +1627,6 @@ class MusicViewModel(
             _neighbors.value = QueueNeighbors(next = next)
             return
         }
-        // La playlist mixta también se recorre a mano: el panel debe enseñar
-        // la lista entera aunque Media3 solo tenga cargada la pista actual.
         if (manualQueue.isNotEmpty() && manualQueueIndex in manualQueue.indices) {
             _neighbors.value = QueueNeighbors(
                 previous = manualQueue.getOrNull(manualQueueIndex - 1)?.song,
@@ -1616,8 +1634,6 @@ class MusicViewModel(
             )
             return
         }
-        // Las listas de proveedor se recorren a mano: Media3 solo tiene
-        // cargada la pista actual, pero el panel debe enseñar la lista entera.
         if (providerQueue.isNotEmpty() && providerQueueIndex in providerQueue.indices) {
             _neighbors.value = QueueNeighbors(
                 previous = providerQueue.getOrNull(providerQueueIndex - 1)?.asSong(),
@@ -1658,8 +1674,6 @@ class MusicViewModel(
                     _uiState.value = UiState.Loading
                 }
 
-                // MediaStore se verifica en segundo plano. La UI ya puede usar
-                // el snapshot anterior mientras aparecen altas/bajas recientes.
                 val refreshed = repository.refreshLocalSongs()
                 if (!cachePublished || refreshed != allSongs) {
                     allSongs = refreshed
@@ -1679,11 +1693,6 @@ class MusicViewModel(
         }
     }
 
-    /**
-     * Vuelve a leer el teléfono ("Leer carpetas"): aparecen los audios nuevos,
-     * se recalcula la lista de carpetas y se respetan las exclusiones guardadas.
-     * [onDone] recibe (carpetas, canciones visibles); -1 si la lectura falló.
-     */
     fun rescanSongs(onDone: (Int, Int) -> Unit) {
         if (_isScanning.value) return
         viewModelScope.launch {
@@ -1700,7 +1709,6 @@ class MusicViewModel(
         }
     }
 
-    /** Muestra u oculta una carpeta; la decisión queda guardada. */
     fun setFolderExcluded(folder: String, excluded: Boolean) {
         val updated = _excludedFolders.value.toMutableSet().apply {
             if (excluded) add(folder) else remove(folder)
@@ -1710,26 +1718,37 @@ class MusicViewModel(
         publishSongs()
     }
 
-    /** Activa o desactiva el filtro de sonidos del sistema; queda guardado. */
     fun setFilterSystemSounds(filter: Boolean) {
         prefs.filterSystemSounds = filter
         _filterSystemSounds.value = filter
         publishSongs()
     }
 
-    /** Guarda el ajuste de audio espacial y actualiza el estado de Ajustes. */
     fun setSpatialAudio(enabled: Boolean) {
         prefs.spatialAudio = enabled
         _spatialAudio.value = enabled
     }
 
-    /** Guarda AutoMix; el servicio escucha la preferencia y reacciona al momento. */
     fun setAutoMix(enabled: Boolean) {
         prefs.autoMix = enabled
         _autoMix.value = enabled
     }
 
-    /** Cambia el máximo de la caché de reproducción y la recorta al momento. */
+    /** Deja que el analizador de AutoMix decida el timing y la longitud de la
+     * transición a partir del tempo, energía y estructura de cada pista,
+     * en vez de usar un crossfade fijo. */
+    fun setSmartFadeEnabled(enabled: Boolean) {
+        prefs.smartFadeEnabled = enabled
+        _smartFadeEnabled.value = enabled
+    }
+
+    /** Recorta automáticamente las pausas de más de un segundo dentro de una
+     * canción antes de mezclarla. */
+    fun setSkipSilence(enabled: Boolean) {
+        prefs.skipSilence = enabled
+        _skipSilence.value = enabled
+    }
+
     fun setCacheMaxMb(maxMb: Int) {
         prefs.cacheMaxMb = maxMb
         _cacheMaxMb.value = maxMb
@@ -1739,7 +1758,6 @@ class MusicViewModel(
         }
     }
 
-    /** Aplica las carpetas excluidas y el filtro de sonidos, y publica todo. */
     private fun publishSongs() {
         val excluded = _excludedFolders.value
         val filterSystem = _filterSystemSounds.value
@@ -1749,19 +1767,25 @@ class MusicViewModel(
                 song.folder !in excluded && (!filterSystem || !song.systemSound)
             },
         )
-        // Lo que ya está en la biblioteca también cuenta como descargado: si el
-        // usuario tenía la canción de antes, no se le vuelve a bajar.
         refreshDownloadedKeys()
-        // La biblioteca ya está lista: si faltaba esto para volver a la última
-        // sesión (controlador conectado antes que las canciones), se hace ya.
         restorePlaybackIfPossible()
     }
 
     /**
-     * Reproduce [song] armando la cola con toda la lista visible, empezando por
-     * la canción elegida. Así funcionan "siguiente", "anterior" y el avance
-     * automático al terminar cada pista.
+     * Construye la lista de MediaItems combinando el contexto y las inserciones
+     * pendientes de `userQueue` justo después de [startIndex].
      */
+    private fun buildTimelineWithUserQueue(
+        contextItems: List<MediaItem>,
+        startIndex: Int,
+    ): List<MediaItem> {
+        if (userQueue.isEmpty() || contextItems.isEmpty()) return contextItems
+        val clamped = startIndex.coerceIn(contextItems.indices)
+        val beforeAndCurrent = contextItems.take(clamped + 1)
+        val after = contextItems.drop(clamped + 1)
+        return beforeAndCurrent + userQueue.map { it.toMediaItem() } + after
+    }
+
     fun playSong(song: Song) {
         leaveUserQueueForContextSelection()
         val songs = (_uiState.value as? UiState.Success)?.songs.orEmpty().ifEmpty { listOf(song) }
@@ -1774,31 +1798,25 @@ class MusicViewModel(
         providerQueue = emptyList()
         providerQueueIndex = -1
         providerQueueOriginalOrder = null
+        localQueueOriginalOrder = null
         providerRequestId++
         clearManualQueue()
         applyControllerRepeatMode()
         publishSong(song)
-        // Vuelve la musica local: se olvida la pista del proveedor y sus
-        // cabeceras, que no tienen por que viajar a otra reproduccion.
         _providerTrack.value = null
         ProviderSourceRegistry.clear()
 
+        val items = buildTimelineWithUserQueue(songs.map { it.toMediaItem() }, startIndex)
         mediaController?.let { controller ->
-            controller.setMediaItems(songs.map { it.toMediaItem() }, startIndex, 0L)
+            controller.shuffleModeEnabled = if (userQueue.isEmpty()) _shuffleEnabled.value else false
+            controller.setMediaItems(items, startIndex, 0L)
             controller.prepare()
             controller.play()
         }
         refreshNeighbors()
-        // Y en segundo plano se busca la misma cancion en los proveedores
-        // externos: si la hay, el reproductor ofrece el stream sin que haya
-        // que buscar nada a mano.
         resolveStreamFor(song)
     }
 
-    /**
-     * Reproduce una lista concreta de canciones locales (un álbum, por
-     * ejemplo), sin mezclarla con toda la biblioteca visible.
-     */
     fun playSongs(songs: List<Song>, startSong: Song) {
         if (songs.isEmpty()) return
         leaveUserQueueForContextSelection()
@@ -1810,14 +1828,18 @@ class MusicViewModel(
         providerQueue = emptyList()
         providerQueueIndex = -1
         providerQueueOriginalOrder = null
+        localQueueOriginalOrder = null
         providerRequestId++
         clearManualQueue()
         applyControllerRepeatMode()
         publishSong(songs[startIndex])
         _providerTrack.value = null
         ProviderSourceRegistry.clear()
+
+        val items = buildTimelineWithUserQueue(songs.map { it.toMediaItem() }, startIndex)
         mediaController?.let { controller ->
-            controller.setMediaItems(songs.map { it.toMediaItem() }, startIndex, 0L)
+            controller.shuffleModeEnabled = if (userQueue.isEmpty()) _shuffleEnabled.value else false
+            controller.setMediaItems(items, startIndex, 0L)
             controller.prepare()
             controller.play()
         }
@@ -1825,13 +1847,6 @@ class MusicViewModel(
         resolveStreamFor(startSong)
     }
 
-    /**
-     * Busca la canción local en los proveedores externos.
-     *
-     * Va en segundo plano: la musica local suena igual, y cuando el
-     * proveedor encuentra la pista, la app tiene lista la fuente de streaming
-     * para ofrecerla con un toque.
-     */
     private fun resolveStreamFor(song: Song) {
         if (extensions.registry.all().none { it.enabled }) return
         viewModelScope.launch {
@@ -1842,44 +1857,23 @@ class MusicViewModel(
         }
     }
 
-    /** La pista que un proveedor externo tiene de una cancion local. */
     data class StreamMatch(val songId: Long, val track: ProviderTrack)
 
     private val _streamMatch = MutableStateFlow<StreamMatch?>(null)
     val streamMatch: StateFlow<StreamMatch?> = _streamMatch.asStateFlow()
 
-    /**
-     * Reproduce la versión en streaming de la canción que suena.
-     *
-     * Busca la pista en los proveedores (si aún no está) y, cuando la
-     * encuentra, reproduce su fuente. Si el proveedor no la tiene, no se
-     * cambia nada: sigue sonando el archivo local.
-     */
     fun playStreamOf(song: Song) {
         providerRequestId++
         viewModelScope.launch {
             val match = _streamMatch.value?.takeIf { it.songId == song.id }?.track
                 ?: runCatching { extensions.providers.resolveSong(song) }.getOrNull()
             if (match == null) return@launch
-            val source = runCatching { extensions.providers.audioSource(match.id, providerId = match.providerId) }.getOrNull()
-                ?: return@launch
-            if (source.isExpired()) return@launch
-            val resolved = runCatching { extensions.audio.resolve(source) }.getOrNull()
-                ?: return@launch
-            val item = extensions.audio.toMediaItem(
-                resolved,
-                match.id,
-                match.title,
-                match.artist,
-                match.album,
-                match.durationMs,
-                match.artworkUrl?.let(Uri::parse),
-            )
             val providerSong = match.asSong()
             leaveUserQueueForContextSelection()
             providerQueue = emptyList()
             providerQueueIndex = -1
             providerQueueOriginalOrder = null
+            localQueueOriginalOrder = null
             clearManualQueue()
             queue = listOf(providerSong)
             rememberContextForPendingUserQueue(QueueResumePoint.SingleProvider(match))
@@ -1889,28 +1883,23 @@ class MusicViewModel(
             _providerTrack.value = match
             ArtworkRepository.rememberArtwork(providerSong, match.artworkUrl)
             publishSong(providerSong)
+            val items = buildTimelineWithUserQueue(listOf(match.toResolvableMediaItem()), 0)
             mediaController?.let { controller ->
-                controller.setMediaItem(item)
+                controller.shuffleModeEnabled = false
+                controller.setMediaItems(items, 0, 0L)
                 controller.prepare()
                 controller.play()
             }
+            refreshNeighbors()
         }
     }
 
-    /**
-     * Reproduce una pista que viene de un proveedor externo.
-     *
-     * Se le pide al proveedor una fuente con la que se pueda reproducir y se
-     * entrega a Media3, que ya es el motor de la app. Si el proveedor no
-     * tiene esa pista, o su fuente caduca, no se reproduce nada: la app no
-     * se inventa una canción que no está.
-     */
     fun playProviderTrack(track: ProviderTrack) {
         leaveUserQueueForContextSelection()
         providerQueue = emptyList()
         providerQueueIndex = -1
-        providerEndedIndex = -1
         providerQueueOriginalOrder = null
+        localQueueOriginalOrder = null
         clearManualQueue()
         rememberContextForPendingUserQueue(QueueResumePoint.SingleProvider(track))
         applyControllerRepeatMode()
@@ -1918,12 +1907,9 @@ class MusicViewModel(
     }
 
     /**
-     * Reproduce una lista de proveedor desde [startIndex].
-     *
-     * Solo se resuelve la URL de la pista elegida. Las demás quedan en
-     * [providerQueue] y se resuelven cuando toque, porque resolver todas por
-     * adelantado retrasaría el primer sonido y muchas URL caducarían antes de
-     * usarse.
+     * Entrega toda la lista de proveedor a ExoPlayer mediante URIs diferidas
+     * (`liora://resolve/...`). Así la cola continúa en segundo plano aunque
+     * la Activity y el ViewModel se cierren.
      */
     fun playProviderQueue(tracks: List<ProviderTrack>, startIndex: Int = 0) {
         if (tracks.isEmpty()) return
@@ -1931,8 +1917,8 @@ class MusicViewModel(
         val index = startIndex.coerceIn(tracks.indices)
         providerQueue = tracks
         providerQueueIndex = index
-        providerEndedIndex = -1
         providerQueueOriginalOrder = null
+        localQueueOriginalOrder = null
         clearManualQueue()
         if (_shuffleEnabled.value && index < providerQueue.lastIndex) {
             providerQueueOriginalOrder = providerQueue.toList()
@@ -1943,127 +1929,84 @@ class MusicViewModel(
         _queueCurrentIndex.value = index
         rememberContextForPendingUserQueue(QueueResumePoint.Provider(index))
         applyControllerRepeatMode()
+
+        val activeTrack = providerQueue[index]
+        val activeSong = activeTrack.asSong()
+        _providerTrack.value = activeTrack
+        ArtworkRepository.rememberArtwork(activeSong, activeTrack.artworkUrl)
+        publishSong(activeSong)
+
+        val items = buildTimelineWithUserQueue(
+            providerQueue.map { it.toResolvableMediaItem() },
+            index,
+        )
+        mediaController?.let { controller ->
+            controller.shuffleModeEnabled = false
+            controller.repeatMode = controllerRepeatMode()
+            controller.setMediaItems(items, index, 0L)
+            controller.prepare()
+            controller.play()
+        }
         refreshNeighbors()
-        playProviderTrackInternal(tracks[index])
     }
 
-    /** Salta a otra pista de la lista de proveedor ya cargada. */
+    /** Salta a otra pista de la lista de proveedor ya cargada en ExoPlayer. */
     private fun playProviderQueueAt(index: Int) {
         val track = providerQueue.getOrNull(index) ?: return
         providerQueueIndex = index
-        providerEndedIndex = -1
         _queueCurrentIndex.value = index
         applyControllerRepeatMode()
-        playProviderTrackInternal(track)
+        val song = track.asSong()
+        _providerTrack.value = track
+        ArtworkRepository.rememberArtwork(song, track.artworkUrl)
+        publishSong(song)
+
+        val items = buildTimelineWithUserQueue(
+            providerQueue.map { it.toResolvableMediaItem() },
+            index,
+        )
+        mediaController?.let { controller ->
+            controller.shuffleModeEnabled = false
+            controller.repeatMode = controllerRepeatMode()
+            controller.setMediaItems(items, index, 0L)
+            controller.prepare()
+            controller.play()
+        }
         refreshNeighbors()
     }
 
     private fun playProviderTrackInternal(track: ProviderTrack) {
-        val request = ++providerRequestId
-        viewModelScope.launch {
-            // Si ya está descargada, se reproduce el archivo local: no hace
-            // falta resolver nada contra el proveedor.
-            val saved = prefs.downloadedTracks().firstOrNull { file ->
-                file.keys().any { it in track.keys() }
-            }
-            if (request != providerRequestId) return@launch
-            val localUri = saved?.playbackUri()
-            if (localUri != null) {
-                val song = track.asSong().copy(contentUri = localUri)
-                ensureQueueForProvider(song)
-                _providerTrack.value = track
-                ProviderSourceRegistry.clear()
-                ArtworkRepository.rememberArtwork(song, track.artworkUrl)
-                publishSong(song)
-                mediaController?.let { controller ->
-                    controller.setMediaItem(song.toMediaItem())
-                    controller.prepare()
-                    controller.play()
-                }
-                refreshNeighbors()
-                return@launch
-            }
-            // Una lista de proveedor no puede cambiar a la versión local: la
-            // cola se rompería y el botón siguiente no seguiría la lista.
-            if (providerQueue.isEmpty()) {
-                val localSong = allSongs.firstOrNull { song ->
-                    song.title.equals(track.title, ignoreCase = true) &&
+        ++providerRequestId
+        val localUri = localUriFor(track)
+        if (localUri == null && providerQueue.isEmpty() && userQueue.isEmpty()) {
+            val localSong = allSongs.firstOrNull { song ->
+                song.title.equals(track.title, ignoreCase = true) &&
                         song.artist.equals(track.artist, ignoreCase = true)
-                }
-                if (localSong != null) {
-                    playSong(localSong)
-                    return@launch
-                }
             }
-
-            // La búsqueda ya trae título, artista, álbum y portada. No se
-            // pide otra ficha antes de resolver: cada llamada extra retrasaba
-            // el inicio de la canción.
-            val meta = track
-            val source = runCatching { extensions.providers.audioSource(meta.id, providerId = meta.providerId) }.getOrNull()
-            if (request != providerRequestId) return@launch
-            if (source == null) {
-                Log.i("LioraExt", "El proveedor no tiene fuente para ${meta.id}")
-                skipProviderAfterFailure(meta)
-                return@launch
+            if (localSong != null) {
+                playSong(localSong)
+                return
             }
-            if (source.isExpired()) {
-                Log.i("LioraExt", "La fuente de ${meta.id} ha caducado")
-                skipProviderAfterFailure(meta)
-                return@launch
-            }
-            val resolved = runCatching { extensions.audio.resolve(source) }.getOrNull()
-            if (request != providerRequestId) return@launch
-            if (resolved == null) {
-                Log.i("LioraExt", "No se pudo preparar la fuente de ${meta.id}")
-                skipProviderAfterFailure(meta)
-                return@launch
-            }
-            val item = extensions.audio.toMediaItem(
-                resolved,
-                meta.id,
-                meta.title,
-                meta.artist,
-                meta.album,
-                meta.durationMs,
-                meta.artworkUrl?.let(Uri::parse),
-            )
-            val song = meta.asSong()
-            ensureQueueForProvider(song)
-            // La pista que suena es la del proveedor: su titulo, su artista y
-            // su duracion, con una identidad propia para no mezclarse con la
-            // cancion local.
-            _providerTrack.value = meta
-            // La portada la da el proveedor: el reproductor y las listas
-            // muestran la misma.
-            ArtworkRepository.rememberArtwork(song, meta.artworkUrl)
-            publishSong(song)
-            mediaController?.let { controller ->
-                controller.setMediaItem(item)
-                controller.prepare()
-                controller.play()
-            }
-            refreshNeighbors()
         }
+
+        val song = track.asSong().copy(contentUri = localUri?.let(Uri::parse) ?: Uri.EMPTY)
+        ensureQueueForProvider(song)
+        _providerTrack.value = track
+        if (localUri != null) ProviderSourceRegistry.clear()
+        ArtworkRepository.rememberArtwork(song, track.artworkUrl)
+        publishSong(song)
+
+        val items = buildTimelineWithUserQueue(listOf(track.toResolvableMediaItem()), 0)
+        mediaController?.let { controller ->
+            controller.shuffleModeEnabled = false
+            controller.repeatMode = controllerRepeatMode()
+            controller.setMediaItems(items, 0, 0L)
+            controller.prepare()
+            controller.play()
+        }
+        refreshNeighbors()
     }
 
-    /**
-     * Si una pista de un álbum no se puede resolver, el álbum no se detiene:
-     * se prueba la siguiente. Al final de la lista se deja de intentar.
-     */
-    private fun skipProviderAfterFailure(failed: ProviderTrack) {
-        if (providerQueue.isEmpty()) return
-        val failedIndex = providerQueue.indexOfFirst { it.key() == failed.key() }
-        if (failedIndex < 0 || failedIndex != providerQueueIndex) return
-        if (failedIndex < providerQueue.lastIndex) {
-            playProviderQueueAt(failedIndex + 1)
-        } else {
-            _isPlaying.value = false
-            refreshProgress()
-        }
-    }
-
-    /** Ajusta la cola visible sin romper la lista de proveedor en curso. */
     private fun ensureQueueForProvider(song: Song) {
         if (providerQueue.isNotEmpty()) {
             queue = providerQueue.map { it.asSong() }
@@ -2079,19 +2022,12 @@ class MusicViewModel(
     private val _providerOptions = MutableStateFlow<ProviderTrack?>(null)
     val providerOptions: StateFlow<ProviderTrack?> = _providerOptions.asStateFlow()
 
-    /**
-     * El servicio en el que se está iniciando sesión, si hay alguno.
-     *
-     * La pantalla de inicio lo usa para abrir la página de inicio de sesión.
-     */
     private val _signingIn = MutableStateFlow<String?>(null)
     val signingIn: StateFlow<String?> = _signingIn.asStateFlow()
 
-    /** Si hay sesión iniciada con YouTube. */
     private val _signedIn = MutableStateFlow(extensions.sessions.has("youtube"))
     val signedIn: StateFlow<Boolean> = _signedIn.asStateFlow()
 
-    /** La foto de la cuenta con la que se ha iniciado sesión, si la hay. */
     private val _accountAvatarUri = MutableStateFlow(
         extensions.sessions.avatarUrl("youtube"),
     )
@@ -2102,33 +2038,56 @@ class MusicViewModel(
         _youtubeMusicLibrary.asStateFlow()
     private var youtubeMusicLibraryJob: Job? = null
 
-    /** Solicitud de login/cambio de canal que dibuja la capa global de la app. */
     private val _youtubeLoginRequest = MutableStateFlow<WebLoginRequest?>(null)
     val youtubeLoginRequest: StateFlow<WebLoginRequest?> = _youtubeLoginRequest.asStateFlow()
 
-    /** La captura está validándose contra account_menu. */
     private val _youtubeLoginValidating = MutableStateFlow(false)
     val youtubeLoginValidating: StateFlow<Boolean> = _youtubeLoginValidating.asStateFlow()
 
-    /** Error de la captura actual, visible junto al WebView. */
     private val _youtubeLoginError = MutableStateFlow<String?>(null)
     val youtubeLoginError: StateFlow<String?> = _youtubeLoginError.asStateFlow()
 
-    /** Estado de las acciones de administración en Ajustes. */
     private val _youtubeAccountActionBusy = MutableStateFlow(false)
     val youtubeAccountActionBusy: StateFlow<Boolean> = _youtubeAccountActionBusy.asStateFlow()
 
-    /** Mensaje de resultado de cambiar, actualizar o quitar una cuenta. */
     private val _youtubeAccountMessage = MutableStateFlow<String?>(null)
     val youtubeAccountMessage: StateFlow<String?> = _youtubeAccountMessage.asStateFlow()
 
     init {
-        // La fuente de verdad es AccountManager. Esto mantiene el avatar y el
-        // indicador de sesión sincronizados cuando cambia cuenta o canal.
         viewModelScope.launch {
             extensions.accounts.session.collect { session ->
+                val newKey = session?.cacheKey
+                val accountChanged = homeSessionInitialized && newKey != lastHomeSessionKey
+                lastHomeSessionKey = newKey
+                homeSessionInitialized = true
+
                 _signedIn.value = session?.isSignedIn == true
                 _accountAvatarUri.value = session?.avatar
+
+                if (accountChanged) {
+                    homeJob?.cancel()
+                    homeLoaded = false
+                    homeContinuation = null
+                    _homeLoadingMore.value = false
+                    _homeShelves.value = emptyList()
+                    closeHomeBrowse()
+                    val opened = _providerCollection.value?.collection
+                    if (opened != null &&
+                        opened.providerId == "ytmusic" &&
+                        opened.kind == ProviderCollectionKind.PLAYLIST &&
+                        opened.id.removePrefix("VL") == "LM"
+                    ) {
+                        closeProviderCollection()
+                    }
+                    withContext(Dispatchers.IO) {
+                        runCatching { providerHomeDiskCache.write(emptyList(), null) }
+                        runCatching { providerCollectionDiskCache.invalidate(youtubeLikedCollection()) }
+                    }
+                    if (providersReady) {
+                        loadProviderHome(force = true)
+                    }
+                }
+
                 if (session?.isSignedIn == true) {
                     refreshYoutubeMusicLibrary()
                     if (_isPlaying.value) startYoutubePlaybackTracking()
@@ -2141,7 +2100,6 @@ class MusicViewModel(
         }
     }
 
-    /** Actualiza playlists, álbumes guardados y mixes de la cuenta activa. */
     fun refreshYoutubeMusicLibrary() {
         val session = extensions.accounts.session.value
         if (session?.isSignedIn != true) {
@@ -2179,7 +2137,6 @@ class MusicViewModel(
         }
     }
 
-    /** Añade una cuenta de Google sin reutilizar la sesión del WebView anterior. */
     fun startYoutubeSignIn() {
         _youtubeLoginError.value = null
         viewModelScope.launch {
@@ -2189,7 +2146,6 @@ class MusicViewModel(
         }
     }
 
-    /** Abre el selector web después de instalar y confirmar la cookie de la cuenta elegida. */
     fun startYoutubeChannelSwitcher(accountId: String) {
         _youtubeLoginError.value = null
         viewModelScope.launch {
@@ -2209,7 +2165,6 @@ class MusicViewModel(
         }
     }
 
-    /** Cancela la pantalla y devuelve el jar web a la cuenta que ya estaba activa. */
     fun cancelYoutubeLogin() {
         extensions.accounts.restoreBrowserSession()
         _youtubeLoginRequest.value = null
@@ -2217,7 +2172,6 @@ class MusicViewModel(
         _youtubeLoginValidating.value = false
     }
 
-    /** Valida una captura real de ytcfg antes de persistirla. */
     fun onYoutubeSessionCaptured(captured: CapturedSession) {
         val request = _youtubeLoginRequest.value ?: return
         if (_youtubeLoginValidating.value) return
@@ -2234,9 +2188,9 @@ class MusicViewModel(
                     onSuccess = {
                         _youtubeLoginRequest.value = null
                         _youtubeLoginError.value = null
-                        // Las extensiones reciben una nueva inicialización después
-                        // de cambiar la identidad de YouTube Music.
                         runCatching { extensions.reloadSessionUsers("youtube") }
+                        if (providersReady) loadProviderHome(force = true)
+                        refreshYoutubeMusicLibrary()
                     },
                     onFailure = { error ->
                         _youtubeLoginError.value = error.message
@@ -2249,7 +2203,6 @@ class MusicViewModel(
         }
     }
 
-    /** Activa un canal guardado después de comprobarlo con account_menu. */
     fun selectYoutubeProfile(accountId: String, profileId: String) {
         if (_youtubeAccountActionBusy.value) return
         viewModelScope.launch {
@@ -2259,6 +2212,8 @@ class MusicViewModel(
                 result.fold(
                     onSuccess = {
                         runCatching { extensions.reloadSessionUsers("youtube") }
+                        if (providersReady) loadProviderHome(force = true)
+                        refreshYoutubeMusicLibrary()
                         _youtubeAccountMessage.value = "Canal cambiado."
                     },
                     onFailure = { error ->
@@ -2272,7 +2227,6 @@ class MusicViewModel(
         }
     }
 
-    /** Actualiza la lista de canales que Google devuelve para una cuenta. */
     fun refreshYoutubeProfiles(accountId: String) {
         if (_youtubeAccountActionBusy.value) return
         viewModelScope.launch {
@@ -2292,7 +2246,6 @@ class MusicViewModel(
         }
     }
 
-    /** Elimina solo la cuenta elegida; las demás sesiones permanecen guardadas. */
     fun removeYoutubeAccount(accountId: String) {
         val removed = extensions.accounts.removeAccount(accountId)
         _youtubeAccountMessage.value = if (removed) {
@@ -2301,7 +2254,10 @@ class MusicViewModel(
             "La cuenta ya no estaba guardada."
         }
         if (removed) {
-            viewModelScope.launch { runCatching { extensions.reloadSessionUsers("youtube") } }
+            viewModelScope.launch {
+                runCatching { extensions.reloadSessionUsers("youtube") }
+                if (providersReady) loadProviderHome(force = true)
+            }
         }
     }
 
@@ -2309,50 +2265,32 @@ class MusicViewModel(
         _youtubeAccountMessage.value = null
     }
 
-    /** Empieza el inicio de sesión con un servicio. */
     fun startSignIn(service: String) {
         _signingIn.value = service
     }
 
-    /** Cierra el inicio de sesión. */
     fun cancelSignIn() {
         _signingIn.value = null
     }
 
-    /**
-     * Guarda la sesión que el usuario ha hecho en la página del servicio.
-     *
-     * Las cookies se guardan cifradas y la extensión las usa sin verlas.
-     */
     fun onSessionCaptured(service: String, cookies: String, sapisid: String?, avatarUrl: String?) {
         extensions.sessions.save(service, cookies, sapisid, avatarUrl)
         _signingIn.value = null
         _signedIn.value = extensions.sessions.has(service)
         _accountAvatarUri.value = extensions.sessions.avatarUrl(service)
-        // Las extensiones deciden en su `initialize` si hay sesion: hay que
-        // recargarlas para que lo sepan.
         viewModelScope.launch { extensions.reloadSessionUsers(service) }
     }
 
-    /** Cierra el menú de opciones de una pista de proveedor. */
     fun dismissProviderOptions() {
         _providerOptions.value = null
     }
 
-    /** Abre el menú de opciones de una pista de proveedor. */
     fun showProviderOptions(track: ProviderTrack) {
         _providerOptions.value = track
     }
 
     // -------------------------------------------------------------- playlists
 
-    /**
-     * La canción que está sonando, con la forma que se guarda en una playlist.
-     *
-     * Si suena una pista de YouTube se guarda su ficha y, cuando ya está
-     * descargada, también la ruta del archivo para que la lista siga sonando
-     * sin conexión.
-     */
     fun currentPlaylistTrack(): PlaylistTrack? {
         val song = _currentSong.value ?: return null
         val provider = _providerTrack.value
@@ -2363,7 +2301,6 @@ class MusicViewModel(
         }
     }
 
-    /** Crea la playlist remota primero; solo después registra el espejo local. */
     fun createPlaylist(
         title: String,
         coverPath: String? = null,
@@ -2407,7 +2344,6 @@ class MusicViewModel(
         }
     }
 
-    /** Vincula la playlist y reintenta únicamente las pistas remotas pendientes. */
     private suspend fun ensureRemotePlaylist(playlist: LioraPlaylist): LioraPlaylist {
         val session = extensions.accounts.session.value?.takeIf { it.isSignedIn }
             ?: return playlist
@@ -2431,8 +2367,6 @@ class MusicViewModel(
                 remoteAccountId = session.accountId,
                 updatedAt = System.currentTimeMillis(),
             )
-            // Guardar el vínculo antes de subir pistas evita crear listas huérfanas
-            // si la conexión se interrumpe a mitad de la sincronización.
             prefs.savePlaylist(linked)
             reloadPlaylists()
         }
@@ -2447,14 +2381,11 @@ class MusicViewModel(
                 },
                 updatedAt = System.currentTimeMillis(),
             )
-            // Confirmar cada canción individualmente: si falla una posterior,
-            // el siguiente intento solo reenvía las que faltan.
             prefs.savePlaylist(linked)
         }
         return linked
     }
 
-    /** Cambia el nombre y descripción también en YouTube Music. */
     fun updatePlaylist(
         playlistId: String,
         title: String,
@@ -2511,7 +2442,6 @@ class MusicViewModel(
         }
     }
 
-    /** Elimina primero en YouTube Music para no dejar dos bibliotecas divergentes. */
     fun deletePlaylist(playlistId: String) {
         viewModelScope.launch {
             val current = prefs.playlists().firstOrNull { it.id == playlistId } ?: return@launch
@@ -2538,7 +2468,6 @@ class MusicViewModel(
         }
     }
 
-    /** Añade cada pista a la copia local y, cuando es de YTM, a la lista remota. */
     fun addTrackToPlaylists(playlistIds: Set<String>, track: PlaylistTrack) {
         if (playlistIds.isEmpty()) return
         viewModelScope.launch {
@@ -2593,18 +2522,15 @@ class MusicViewModel(
         }
     }
 
-    /** Añade la pista del menú de búsqueda a las playlists elegidas. */
     fun addProviderTrackToPlaylists(playlistIds: Set<String>, track: ProviderTrack) {
         addTrackToPlaylists(playlistIds, PlaylistTrack.from(track, localUriFor(track)))
     }
 
-    /** Añade lo que está sonando a las playlists elegidas. */
     fun addCurrentSongToPlaylists(playlistIds: Set<String>) {
         val track = currentPlaylistTrack() ?: return
         addTrackToPlaylists(playlistIds, track)
     }
 
-    /** Quita una pista también de la playlist remota cuando ambas están enlazadas. */
     fun removePlaylistTrack(playlistId: String, trackKey: String) {
         viewModelScope.launch {
             val playlist = prefs.playlists().firstOrNull { it.id == playlistId } ?: return@launch
@@ -2640,7 +2566,6 @@ class MusicViewModel(
         }
     }
 
-    /** Restaura el estado visual del corazón desde el espejo local al cambiar de pista. */
     private fun refreshYoutubeLikeState(track: ProviderTrack?) {
         if (track?.providerId != "ytmusic") {
             _currentYoutubeLiked.value = false
@@ -2657,7 +2582,6 @@ class MusicViewModel(
         }
     }
 
-    /** Devuelve el espejo local reservado de «Me gusta», o la playlist local antigua por nombre. */
     private fun lioraLikedPlaylist(): LioraPlaylist? {
         val playlists = prefs.playlists()
         return playlists.firstOrNull { it.id == LIORA_LIKED_PLAYLIST_ID }
@@ -2670,7 +2594,6 @@ class MusicViewModel(
     private fun isInLioraLikedPlaylist(trackId: String): Boolean =
         lioraLikedPlaylist()?.tracks?.any { it.providerId == "ytmusic" && it.trackId == trackId } == true
 
-    /** Mantiene la copia local para que el corazón y la biblioteca reaccionen al instante. */
     private fun updateLioraLikedPlaylist(track: ProviderTrack, liked: Boolean) {
         val current = lioraLikedPlaylist()
         val entry = PlaylistTrack.from(track, localUriFor(track))
@@ -2682,8 +2605,6 @@ class MusicViewModel(
             )
             val updated = base.copy(
                 id = LIORA_LIKED_PLAYLIST_ID,
-                // Esta playlist solo decora la entrada remota VLLM. Nunca debe
-                // enlazarse a otra playlist remota ni provocar escrituras de rename.
                 remotePlaylistId = null,
                 remoteAccountId = null,
                 tracks = listOf(entry) + base.tracks.filterNot { it.key == entry.key },
@@ -2709,7 +2630,6 @@ class MusicViewModel(
         reloadPlaylists()
     }
 
-    /** Identidad estable de la playlist especial de YouTube Music. */
     private fun youtubeLikedCollection(): ProviderCollection = ProviderCollection(
         id = "VLLM",
         title = "Me gusta",
@@ -2718,14 +2638,13 @@ class MusicViewModel(
         providerId = "ytmusic",
     )
 
-    /** Incluye el espejo solo como respaldo visual si el browse remoto aún tarda en reflejar el like. */
     private fun mergeLioraLikedMirror(
         collection: ProviderCollection,
         remoteTracks: List<ProviderTrack>,
     ): List<ProviderTrack> {
         val isLikedPlaylist = collection.providerId == "ytmusic" &&
-            collection.kind == ProviderCollectionKind.PLAYLIST &&
-            collection.id.removePrefix("VL") == "LM"
+                collection.kind == ProviderCollectionKind.PLAYLIST &&
+                collection.id.removePrefix("VL") == "LM"
         if (!isLikedPlaylist) return remoteTracks
         val mirrorTracks = lioraLikedPlaylist()?.tracks.orEmpty().mapNotNull { saved ->
             saved.asProviderTrack()?.takeIf { it.providerId == "ytmusic" && it.id.isNotBlank() }
@@ -2735,7 +2654,6 @@ class MusicViewModel(
         return remoteTracks + mirrorTracks.filter { seen.add("${it.providerId}:${it.id}") }
     }
 
-    /** Alterna Me gusta en YouTube Music y mantiene el espejo local de Liora. */
     fun likeCurrentYoutubeTrack() {
         val track = _providerTrack.value?.takeIf { it.providerId == "ytmusic" } ?: return
         if (_youtubeLikeBusy.value) return
@@ -2743,8 +2661,6 @@ class MusicViewModel(
         viewModelScope.launch {
             _youtubeLikeBusy.value = true
             try {
-                // Primero confirma YouTube. Si falla la petición, no se altera
-                // la playlist local y las dos bibliotecas no quedan divergentes.
                 withContext(Dispatchers.IO) {
                     extensions.youtube.setRemoteLiked(track.id, shouldLike)
                     providerCollectionDiskCache.invalidate(youtubeLikedCollection())
@@ -2771,11 +2687,6 @@ class MusicViewModel(
         }
     }
 
-    /**
-     * Alterna Me gusta para una pista seleccionada desde un menú contextual.
-     * YouTube Music actualiza también el estado remoto; otros proveedores se
-     * guardan en la playlist local especial de Me gusta.
-     */
     fun toggleProviderTrackLiked(track: ProviderTrack, currentlyLiked: Boolean) {
         if (_youtubeLikeBusy.value) return
         val shouldLike = !currentlyLiked
@@ -2817,7 +2728,6 @@ class MusicViewModel(
         }
     }
 
-    /** Comienza el evento de reproducción y envía muestras de tiempo escuchado. */
     private fun startYoutubePlaybackTracking() {
         val track = _providerTrack.value?.takeIf { it.providerId == "ytmusic" } ?: return
         val session = extensions.accounts.session.value?.takeIf { it.isSignedIn } ?: return
@@ -2850,7 +2760,7 @@ class MusicViewModel(
                 delay(30_000L)
                 if (
                     !isActive || !_isPlaying.value || _providerTrack.value?.id != videoId ||
-                    extensions.accounts.session.value?.cacheKey != sessionKey
+                    extensions.accounts.session.value?.cacheKey == sessionKey
                 ) break
                 val controller = mediaController ?: break
                 val position = controller.currentPosition.coerceAtLeast(0L)
@@ -2872,7 +2782,6 @@ class MusicViewModel(
         }
     }
 
-    /** Envía el último tramo al pausar, saltar o terminar la reproducción. */
     private fun finishYoutubePlaybackTracking() {
         youtubePlaybackTrackingJob?.cancel()
         youtubePlaybackTrackingJob = null
@@ -2896,12 +2805,10 @@ class MusicViewModel(
         }
     }
 
-    /** Vuelve a publicar las playlists guardadas. */
     fun reloadPlaylists() {
         _playlists.value = prefs.playlists().sortedByDescending { it.updatedAt }
     }
 
-    /** Reproduce una playlist desde una pista. */
     fun playPlaylist(playlist: LioraPlaylist, startIndex: Int = 0) {
         if (playlist.tracks.isEmpty()) return
         leaveUserQueueForContextSelection()
@@ -2909,23 +2816,21 @@ class MusicViewModel(
         val providerTracks = playlist.tracks.mapNotNull { it.asProviderTrack() }
         val selectedProvider = selected.asProviderTrack()
         if (selectedProvider != null && providerTracks.size == playlist.tracks.size) {
-            // Solo pistas de proveedor: se conserva la cola de proveedor de
-            // siempre, que resuelve cada URL cuando llega su turno.
             val index = providerTracks.indexOfFirst { it.key() == selectedProvider.key() }
             playProviderQueue(providerTracks, index.coerceAtLeast(0))
             return
         }
-        // Playlist de archivos locales: se arma una cola normal de Media3.
         val localSongs = playlist.tracks.mapNotNull { playlistTrackAsSong(it) }
         val allLocal = localSongs.size == playlist.tracks.size
         if (allLocal && localSongs.isNotEmpty()) {
             val index = localSongs.indexOfFirst {
                 it.contentUri.toString() == selected.localUri ||
-                    it.title == selected.title
+                        it.title == selected.title
             }.coerceAtLeast(0)
             providerQueue = emptyList()
             providerQueueIndex = -1
             providerQueueOriginalOrder = null
+            localQueueOriginalOrder = null
             providerRequestId++
             clearManualQueue()
             applyControllerRepeatMode()
@@ -2936,8 +2841,10 @@ class MusicViewModel(
             _providerTrack.value = null
             ProviderSourceRegistry.clear()
             publishSong(localSongs[index])
+            val items = buildTimelineWithUserQueue(localSongs.map { it.toMediaItem() }, index)
             mediaController?.let { controller ->
-                controller.setMediaItems(localSongs.map { it.toMediaItem() }, index, 0L)
+                controller.shuffleModeEnabled = if (userQueue.isEmpty()) _shuffleEnabled.value else false
+                controller.setMediaItems(items, index, 0L)
                 controller.prepare()
                 controller.play()
             }
@@ -2945,9 +2852,6 @@ class MusicViewModel(
             return
         }
 
-        // Mezcla de locales y de proveedor: la única cola que conserva el
-        // orden completo es una cola manual. Media3 recibe una pista cada vez
-        // y este ViewModel decide la siguiente.
         val entries = playlist.tracks.mapNotNull(::manualEntryFor)
         if (entries.isEmpty()) {
             selectedProvider?.let(::playProviderTrack)
@@ -2959,20 +2863,11 @@ class MusicViewModel(
         startManualQueue(entries, index)
     }
 
-    /** La identidad estable de una entrada mixta, con la forma de [PlaylistTrack]. */
     private val ManualEntry.identity: String
         get() = track?.let { "${it.providerId}:${it.id}" }
             ?: "local:${song.title.trim().lowercase().replace(Regex("\\s+"), " ")}" +
-                "|${song.artist.trim().lowercase().replace(Regex("\\s+"), " ")}"
+            "|${song.artist.trim().lowercase().replace(Regex("\\s+"), " ")}"
 
-    /**
-     * Convierte una pista guardada en playlist en una entrada reproducible.
-     *
-     * Una pista de proveedor siempre entra, aunque no esté descargada: cuando
-     * le toque sonar se resolverá su stream. Una pista local necesita su
-     * archivo; si el guardado ya no existe, se busca en la biblioteca por
-     * título y artista antes de rendirse.
-     */
     private fun manualEntryFor(track: PlaylistTrack): ManualEntry? {
         val provider = track.asProviderTrack()
         val localUri = track.localUri ?: provider?.let(::localUriFor)
@@ -2998,26 +2893,29 @@ class MusicViewModel(
         }
         val local = allSongs.firstOrNull { song ->
             song.title.equals(track.title, ignoreCase = true) &&
-                song.artist.equals(track.artist, ignoreCase = true)
+                    song.artist.equals(track.artist, ignoreCase = true)
         } ?: return null
         return ManualEntry.Local(local)
     }
 
-    /** Coloca la playlist mixta y empieza por la pista elegida. */
+    /**
+     * Entrega toda la playlist mixta a ExoPlayer usando URIs diferidas para las
+     * pistas remotas y URIs directas para los archivos locales.
+     */
     private fun startManualQueue(entries: List<ManualEntry>, index: Int) {
         if (entries.isEmpty()) return
         leaveUserQueueForContextSelection()
         manualQueue = entries
         manualQueueIndex = index.coerceIn(entries.indices)
-        manualEndedIndex = -1
         manualQueueOriginalOrder = null
         providerQueue = emptyList()
         providerQueueIndex = -1
         providerQueueOriginalOrder = null
+        localQueueOriginalOrder = null
         if (_shuffleEnabled.value && manualQueueIndex < manualQueue.lastIndex) {
             manualQueueOriginalOrder = manualQueue.toList()
             manualQueue = manualQueue.take(manualQueueIndex + 1) +
-                manualQueue.drop(manualQueueIndex + 1).shuffled()
+                    manualQueue.drop(manualQueueIndex + 1).shuffled()
         }
         providerRequestId++
         queue = manualQueue.map { it.song }
@@ -3027,109 +2925,34 @@ class MusicViewModel(
         playManualQueueAt(manualQueueIndex)
     }
 
-    /** Salta a otra pista de la playlist mixta ya cargada. */
+    /** Carga la playlist mixta en ExoPlayer empezando en [index]. */
     private fun playManualQueueAt(index: Int) {
         val entry = manualQueue.getOrNull(index) ?: return
         manualQueueIndex = index
-        manualEndedIndex = -1
         applyControllerRepeatMode()
         queue = manualQueue.map { it.song }
         _queueSongs.value = queue
         _queueCurrentIndex.value = index
+
+        _providerTrack.value = entry.track
+        if (entry.localUri != null || entry.track == null) {
+            ProviderSourceRegistry.clear()
+        }
+        entry.track?.let { ArtworkRepository.rememberArtwork(entry.song, it.artworkUrl) }
+        publishSong(entry.song)
+
+        val items = buildTimelineWithUserQueue(
+            manualQueue.map { it.toMediaItem() },
+            index,
+        )
+        mediaController?.let { controller ->
+            controller.shuffleModeEnabled = false
+            controller.repeatMode = controllerRepeatMode()
+            controller.setMediaItems(items, index, 0L)
+            controller.prepare()
+            controller.play()
+        }
         refreshNeighbors()
-        playManualEntry(entry)
-    }
-
-    /** Resuelve y carga una pista concreta de la playlist mixta. */
-    private fun playManualEntry(entry: ManualEntry) {
-        val request = ++providerRequestId
-        val song = entry.song
-        val track = entry.track
-
-        // Archivo local o descarga del proveedor: no hay que pedir nada.
-        val localUri = entry.localUri
-        if (localUri != null) {
-            _providerTrack.value = track
-            ProviderSourceRegistry.clear()
-            if (track != null) ArtworkRepository.rememberArtwork(song, track.artworkUrl)
-            publishSong(song)
-            mediaController?.let { controller ->
-                controller.setMediaItem(song.toMediaItem())
-                controller.prepare()
-                controller.play()
-            }
-            refreshNeighbors()
-            return
-        }
-
-        if (track == null) {
-            // Pista local pura: Media3 la abre directamente.
-            _providerTrack.value = null
-            ProviderSourceRegistry.clear()
-            publishSong(song)
-            mediaController?.let { controller ->
-                controller.setMediaItem(song.toMediaItem())
-                controller.prepare()
-                controller.play()
-            }
-            refreshNeighbors()
-            return
-        }
-
-        // Pista de proveedor en streaming: se resuelve solo esta; las demás
-        // esperan a su turno para no pedir URLs que caducarían antes de usarse.
-        viewModelScope.launch {
-            val source = runCatching { extensions.providers.audioSource(track.id, providerId = track.providerId) }.getOrNull()
-            if (request != providerRequestId) return@launch
-            if (source == null || source.isExpired()) {
-                Log.i("LioraExt", "El proveedor no tiene fuente para ${track.id}")
-                if (playingUserQueueEntry) continueAfterUserQueueFailure()
-                else skipManualAfterFailure(track)
-                return@launch
-            }
-            val resolved = runCatching { extensions.audio.resolve(source) }.getOrNull()
-            if (request != providerRequestId) return@launch
-            if (resolved == null) {
-                Log.i("LioraExt", "No se pudo preparar la fuente de ${track.id}")
-                if (playingUserQueueEntry) continueAfterUserQueueFailure()
-                else skipManualAfterFailure(track)
-                return@launch
-            }
-            val item = extensions.audio.toMediaItem(
-                resolved,
-                track.id,
-                track.title,
-                track.artist,
-                track.album,
-                track.durationMs,
-                track.artworkUrl?.let(Uri::parse),
-            )
-            _providerTrack.value = track
-            ArtworkRepository.rememberArtwork(song, track.artworkUrl)
-            publishSong(song)
-            mediaController?.let { controller ->
-                controller.setMediaItem(item)
-                controller.prepare()
-                controller.play()
-            }
-            refreshNeighbors()
-        }
-    }
-
-    /**
-     * Si una pista de la playlist mixta no se puede resolver, la lista sigue
-     * con la siguiente. Al final se detiene; no se inventa una pista más.
-     */
-    private fun skipManualAfterFailure(failed: ProviderTrack) {
-        if (manualQueue.isEmpty()) return
-        val failedIndex = manualQueue.indexOfFirst { it.identity == "${failed.providerId}:${failed.id}" }
-        if (failedIndex < 0 || failedIndex != manualQueueIndex) return
-        if (failedIndex < manualQueue.lastIndex) {
-            playManualQueueAt(failedIndex + 1)
-        } else {
-            _isPlaying.value = false
-            refreshProgress()
-        }
     }
 
     /** Reproduce un álbum guardado usando sus metadatos sin conexión. */
@@ -3155,9 +2978,6 @@ class MusicViewModel(
         } else {
             null
         }
-        // La identidad de la pista descargada tiene que ser la misma que usa
-        // el proveedor: si no, al reabrir la app su mediaId no se reconocía y
-        // la barra se quedaba sin canción.
         val song = provider?.asSong()?.copy(contentUri = uri)
             ?: Song(
                 id = -kotlin.math.abs("${track.providerId}:${track.trackId}".hashCode().toLong()) - 1L,
@@ -3173,6 +2993,7 @@ class MusicViewModel(
         providerQueue = emptyList()
         providerQueueIndex = -1
         providerQueueOriginalOrder = null
+        localQueueOriginalOrder = null
         clearManualQueue()
         providerRequestId++
         queue = listOf(song)
@@ -3184,8 +3005,31 @@ class MusicViewModel(
         ProviderSourceRegistry.clear()
         ArtworkRepository.rememberArtwork(song, track.artworkUrl)
         publishSong(song)
+
+        val baseItem = if (provider != null) {
+            val extras = Bundle().apply { putString(EXTRA_PROVIDER_ID, provider.providerId) }
+            val meta = MediaMetadata.Builder()
+                .setTitle(song.title)
+                .setArtist(song.artist)
+                .setAlbumTitle(song.album)
+                .setArtworkUri(song.albumArtUri)
+                .setIsBrowsable(false)
+                .setIsPlayable(true)
+                .setExtras(extras)
+                .apply { if (song.duration > 0L) setDurationMs(song.duration) }
+                .build()
+            MediaItem.Builder()
+                .setMediaId(provider.id)
+                .setUri(uri)
+                .setMediaMetadata(meta)
+                .build()
+        } else {
+            song.toMediaItem()
+        }
+        val items = buildTimelineWithUserQueue(listOf(baseItem), 0)
         mediaController?.let { controller ->
-            controller.setMediaItem(song.toMediaItem())
+            controller.shuffleModeEnabled = false
+            controller.setMediaItems(items, 0, 0L)
             controller.prepare()
             controller.play()
         }
@@ -3215,69 +3059,82 @@ class MusicViewModel(
         )
     }
 
-    /** La clave de una pista de proveedor, con la misma forma que en playlists. */
     private fun ProviderTrack.key(): String = "$providerId:$id"
 
-    /** Convierte una entrada mixta al formato que se guarda en playlists. */
     private fun ManualEntry.asPlaylistTrack(): PlaylistTrack {
         track?.let { return PlaylistTrack.from(it, localUri) }
         return PlaylistTrack.from(song)
     }
 
+    private fun ManualEntry.toMediaItem(userQueueId: String? = null): MediaItem =
+        track?.toResolvableMediaItem(userQueueId) ?: song.toMediaItem(userQueueId)
+
+    private fun UserQueueEntry.toMediaItem(): MediaItem =
+        entry.toMediaItem(userQueueId = id)
+
+    /**
+     * Convierte una pista de proveedor en un MediaItem diferido que PlaybackService
+     * resolverá justo antes de reproducirlo o pre-bufferearlo.
+     */
+    private fun ProviderTrack.toResolvableMediaItem(userQueueId: String? = null): MediaItem {
+        val localUri = localUriFor(this)
+        val targetUri = localUri?.let(Uri::parse)
+            ?: PlaybackService.buildResolveUri(providerId, id)
+        val extras = Bundle().apply {
+            putString(EXTRA_PROVIDER_ID, providerId)
+            if (userQueueId != null) putString(EXTRA_USER_QUEUE_ID, userQueueId)
+        }
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(artist)
+            .setAlbumTitle(album)
+            .setArtworkUri(artworkUrl?.takeIf { it.isNotBlank() }?.let(Uri::parse))
+            .setIsBrowsable(false)
+            .setIsPlayable(true)
+            .setExtras(extras)
+            .apply { if (durationMs > 0L) setDurationMs(durationMs) }
+            .build()
+        return MediaItem.Builder()
+            .setMediaId(id)
+            .setUri(targetUri)
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
     // -------------------------------------------------------------- descargas
 
-    /** El mensaje de la última descarga, para enseñarlo al usuario. */
     private val _downloadMessage = MutableStateFlow<String?>(null)
     val downloadMessage: StateFlow<String?> = _downloadMessage.asStateFlow()
 
-    /** El historial de descargas, de la más reciente a la más antigua. */
     private val _downloads = MutableStateFlow(
         prefs.downloadedTracks().sortedByDescending { it.downloadedAt },
     )
     val downloads: StateFlow<List<DownloadedTrack>> = _downloads.asStateFlow()
 
-    /** Progreso de las descargas en curso, compartido con el servicio. */
-    val downloadProgress: StateFlow<Map<String, Float>> = DownloadBus.progress
+    val downloadProgress = DownloadBus.progress
 
-    /** Las descargas que se están haciendo ahora, con sus datos para el menú. */
-    val activeDownloads: StateFlow<Map<String, com.liora.android.data.downloads.ActiveDownload>> =
-        DownloadBus.active
+    val activeDownloads = DownloadBus.active
 
-    /** Colecciones que se están bajando enteras, para no duplicar la cola. */
     val downloadingCollections: StateFlow<Set<String>> = DownloadBus.activeCollections
 
-    /** Fichas de álbumes y sencillos guardadas para abrirlas sin conexión. */
     private val _downloadedCollections = MutableStateFlow(prefs.downloadedCollections())
     val downloadedCollections: StateFlow<List<DownloadedCollection>> =
         _downloadedCollections.asStateFlow()
 
-    /** Las playlists creadas dentro de Liora. */
     private val _playlists = MutableStateFlow(prefs.playlists().sortedByDescending { it.updatedAt })
     val playlists: StateFlow<List<LioraPlaylist>> = _playlists.asStateFlow()
 
-    /**
-     * Claves de las canciones que ya están en el teléfono.
-     *
-     * Incluye lo descargado por Liora y lo que ya aparezca en la biblioteca
-     * local, para no volver a bajar una canción que el usuario ya tiene.
-     */
     private val _downloadedKeys = MutableStateFlow(
         prefs.downloadedTracks().flatMap { it.keys() }.toSet(),
     )
     val downloadedKeys: StateFlow<Set<String>> = _downloadedKeys.asStateFlow()
 
-    /**
-     * Avisos para pedir el permiso de notificaciones cuando empieza la primera
-     * descarga. La interfaz los observa y lanza el diálogo del sistema.
-     */
     private val _notificationPermissionRequests = MutableStateFlow(0)
     val notificationPermissionRequests: StateFlow<Int> =
         _notificationPermissionRequests.asStateFlow()
     private var notificationPermissionRequested = false
 
     init {
-        // El servicio de descargas es el único que modifica el historial. La
-        // pantalla se entera por este bus y vuelve a leer las preferencias.
         viewModelScope.launch {
             DownloadBus.messages.collect { message ->
                 _downloadMessage.value = message
@@ -3293,38 +3150,21 @@ class MusicViewModel(
         }
     }
 
-    /** Cierra el mensaje de la última descarga. */
     fun dismissDownloadMessage() {
         _downloadMessage.value = null
     }
 
-    /**
-     * Cancela la descarga que está en curso con esa clave.
-     *
-     * El servicio corta el trabajo y la descarga de red; el bus quita el
-     * registro activo para que el menú no siga enseñando algo que ya no existe.
-     */
     fun cancelDownload(key: String) {
         if (DownloadBus.active.value[key] == null) return
         DownloadService.cancel(appContext, key)
     }
 
-    /**
-     * Borra una descarga del teléfono y deja de reconocerla como descargada.
-     *
-     * Si el archivo está en MediaStore se borra con el ContentResolver; si es
-     * un archivo normal, se borra directamente. Aunque el sistema no deje
-     * borrarlo, se quita del historial para que la app no lo ofrezca como
-     * descargado.
-     */
     fun deleteDownloadedTrack(track: DownloadedTrack) {
         viewModelScope.launch {
             val deleted = deleteDownloadFile(track.uri)
             prefs.removeDownloadedTrack(track)
             _downloads.value = prefs.downloadedTracks().sortedByDescending { it.downloadedAt }
             refreshDownloadedKeys()
-            // Una ficha de álbum sin ninguna pista descargada ya no tiene
-            // sentido en la biblioteca: se retira junto con la última copia.
             pruneDownloadedCollections()
             _downloadMessage.value = if (deleted) {
                 "Descarga eliminada"
@@ -3334,7 +3174,6 @@ class MusicViewModel(
         }
     }
 
-    /** Quita las fichas de colecciones que ya no tienen ninguna pista guardada. */
     private fun pruneDownloadedCollections() {
         val remaining = prefs.downloadedTracks().flatMap { it.keys() }.toSet()
         val cached = prefs.downloadedCollections()
@@ -3363,7 +3202,6 @@ class MusicViewModel(
             }
         }
 
-    /** Recalcula las claves de «ya descargada» con el historial y la biblioteca. */
     private fun refreshDownloadedKeys() {
         val songsSnapshot = allSongs
         downloadedKeysJob?.cancel()
@@ -3377,13 +3215,6 @@ class MusicViewModel(
         }
     }
 
-    /**
-     * Descarga una pista de un proveedor.
-     *
-     * El servicio se encarga del trabajo y de la notificación; aquí solo se
-     * prepara el encargo, se pide permiso para avisar y se deja el archivo
-     * dentro de Liora, con la jerarquía Artista > Álbum.
-     */
     fun downloadProviderTrack(track: ProviderTrack) {
         if (track.isMarkedDownloaded(_downloadedKeys.value)) {
             _downloadMessage.value = "«${track.title}» ya está descargada"
@@ -3407,19 +3238,14 @@ class MusicViewModel(
         _downloadMessage.value = "Descarga iniciada · ${track.title}"
     }
 
-    /**
-     * Abre el álbum o sencillo al que pertenece la pista que está sonando.
-     * El contrato de ProviderTrack no incluye el browseId del álbum, así que
-     * se resuelve por título + artista en el catálogo real del mismo proveedor.
-     */
     fun openProviderAlbumForTrack(track: ProviderTrack) {
         playerRelatedLookupJob?.cancel()
         playerRelatedLookupJob = viewModelScope.launch {
             val albumName = track.album.trim()
             val usableAlbumName = albumName.isNotBlank() &&
-                albumName.lowercase(Locale.ROOT) !in setOf(
-                    "unknown album", "desconocido", "álbum desconocido", "album desconocido",
-                )
+                    albumName.lowercase(Locale.ROOT) !in setOf(
+                "unknown album", "desconocido", "álbum desconocido", "album desconocido",
+            )
             val trackName = normalizePlayerLookup(track.title)
             val wantedAlbum = normalizePlayerLookup(albumName)
             val queries = buildList {
@@ -3445,7 +3271,7 @@ class MusicViewModel(
                         ?: candidates.firstOrNull {
                             val candidateName = normalizePlayerLookup(it.title)
                             candidateName.isNotEmpty() && wantedAlbum.isNotEmpty() &&
-                                (candidateName.contains(wantedAlbum) || wantedAlbum.contains(candidateName))
+                                    (candidateName.contains(wantedAlbum) || wantedAlbum.contains(candidateName))
                         }
                 } else {
                     candidates.firstOrNull { normalizePlayerLookup(it.title) == trackName }
@@ -3467,10 +3293,6 @@ class MusicViewModel(
         }
     }
 
-    /**
-     * Resuelve los artistas individuales de una canción (p. ej. "A, B") y
-     * obtiene la miniatura de cada ficha para el menú Artistas del reproductor.
-     */
     fun loadPlayerArtistOptions(track: ProviderTrack?) {
         playerArtistOptionsJob?.cancel()
         if (track == null) {
@@ -3493,8 +3315,8 @@ class MusicViewModel(
                 }.getOrNull()
                 val artist = catalog?.artist?.takeIf { candidate ->
                     candidate.providerId == track.providerId &&
-                        normalizePlayerLookup(candidate.name) == normalizePlayerLookup(name) &&
-                        !candidate.id.isNullOrBlank()
+                            normalizePlayerLookup(candidate.name) == normalizePlayerLookup(name) &&
+                            !candidate.id.isNullOrBlank()
                 }
                 PlayerArtistOption(name = name, artworkUrl = artist?.artworkUrl)
             }
@@ -3513,7 +3335,6 @@ class MusicViewModel(
             .distinctBy { normalizePlayerLookup(it) }
             .take(4)
 
-    /** Abre la ficha de navegación del artista seleccionado. */
     fun openProviderArtistForTrack(track: ProviderTrack, requestedArtistName: String = track.artist) {
         val artistName = requestedArtistName.trim()
         if (artistName.isBlank()) {
@@ -3535,8 +3356,8 @@ class MusicViewModel(
                 val wantedName = normalizePlayerLookup(artistName)
                 val artist = catalog.artist?.takeIf { candidate ->
                     candidate.providerId == track.providerId &&
-                        normalizePlayerLookup(candidate.name) == wantedName &&
-                        !candidate.id.isNullOrBlank()
+                            normalizePlayerLookup(candidate.name) == wantedName &&
+                            !candidate.id.isNullOrBlank()
                 } ?: continue
                 artistPage = ProviderCollection(
                     id = requireNotNull(artist.id),
@@ -3559,7 +3380,6 @@ class MusicViewModel(
         }
     }
 
-    /** Inicia la radio nativa de YouTube Music y conserva la canción de origen. */
     fun startRadioForTrack(track: ProviderTrack) {
         if (track.providerId != "ytmusic") {
             _downloadMessage.value = "La radio solo está disponible para canciones de YouTube Music"
@@ -3583,14 +3403,11 @@ class MusicViewModel(
                 return@launch
             }
 
-            // La canción que originó la radio queda en primer lugar; después
-            // continúa la lista de recomendaciones entregada por YouTube Music.
             playProviderQueue(listOf(track) + unique, startIndex = 0)
             _downloadMessage.value = "Radio iniciada · ${unique.size + 1} canciones"
         }
     }
 
-    /** Normaliza nombres para comparar el álbum/artista sin acentos ni puntuación. */
     private fun normalizePlayerLookup(value: String): String =
         Normalizer.normalize(value, Normalizer.Form.NFD)
             .replace("\\p{M}+".toRegex(), "")
@@ -3598,21 +3415,12 @@ class MusicViewModel(
             .replace("[^a-z0-9]+".toRegex(), " ")
             .trim()
 
-    /** Pide una sola vez el permiso de notificaciones al empezar una descarga. */
     private fun requestNotificationPermission() {
         if (notificationPermissionRequested) return
         notificationPermissionRequested = true
         _notificationPermissionRequests.update { it + 1 }
     }
 
-    /**
-     * Baja todas las canciones de un álbum que todavía no estén descargadas.
-     *
-     * Antes de empezar se guarda la ficha completa (incluidas las pistas que
-     * falten) para que la biblioteca pueda enseñar el álbum sin conexión. El
-     * servicio se salta las que ya tienen archivo, así que pulsar el botón de
-     * un álbum a medias solo completa lo que queda.
-     */
     fun downloadProviderCollection(page: ProviderCollectionPage) {
         val tracks = page.tracks
         if (tracks.isEmpty()) {
@@ -3659,7 +3467,6 @@ class MusicViewModel(
         )
     }
 
-    /** Clasifica una colección según su subtítulo («Álbum», «Sencillo», «Playlist»). */
     private fun downloadKind(subtitle: String): DownloadKind {
         val text = subtitle.lowercase()
         return when {
@@ -3669,15 +3476,7 @@ class MusicViewModel(
         }
     }
 
-    /**
-     * Una pista de proveedor, vista como cancion.
-     *
-     * El identificador es negativo: nunca coincide con el de una cancion del
-     * telefono, asi que las dos identidades siguen separadas.
-     */
     private fun ProviderTrack.asSong(): Song = Song(
-        // El identificador del proveedor es una cadena: se deriva un numero
-        // negativo para que nunca choque con el de una cancion del telefono.
         id = -kotlin.math.abs(this.id.hashCode().toLong()) - 1L,
         title = title,
         artist = artist,
@@ -3689,15 +3488,6 @@ class MusicViewModel(
         systemSound = false,
     )
 
-    /**
-     * Busca en los proveedores que aportan las extensiones instaladas.
-     *
-     * Es una búsqueda aparte de la de la biblioteca: aquí no hay ficheros
-     * locales, sino lo que el proveedor sepa de ese servicio. Con un filtro
-     * distinto de «Todo» se pide una sola página filtrada a YouTube Music;
-     * con «Todo» se mantiene la búsqueda de catálogo de siempre, que reparte
-     * la consulta entre canciones, álbumes, listas y artista.
-     */
     fun searchProviders(query: String) {
         val needle = query.trim()
         providerQuery = needle
@@ -3710,9 +3500,6 @@ class MusicViewModel(
         }
         val filter = _searchFilter.value
         providerSearchJob = viewModelScope.launch {
-            // La plantilla de carga aparece en cuanto se escribe; la pausa
-            // evita preguntar a los proveedores con cada tecla, pero ya no
-            // deja un hueco con el mensaje de "sin resultados".
             _providerSearching.value = true
             _providerResults.value = ProviderSearchResult()
             try {
@@ -3724,8 +3511,6 @@ class MusicViewModel(
                             limit = 20,
                             collectionLimit = 12,
                             onPartial = { partial ->
-                                // Las canciones se pintan en cuanto llegan; los
-                                // álbumes, listas y artista completan después.
                                 if (isActive && partial.tracks.isNotEmpty()) {
                                     _providerResults.value = partial
                                 }
@@ -3748,7 +3533,6 @@ class MusicViewModel(
         }
     }
 
-    /** Cambia el filtro de la búsqueda y la repite con la misma consulta. */
     fun setSearchFilter(filter: YoutubeResolver.SearchFilter) {
         if (_searchFilter.value == filter) return
         _searchFilter.value = filter
@@ -3760,7 +3544,6 @@ class MusicViewModel(
         }
     }
 
-    /** Pide la página siguiente de la búsqueda filtrada. */
     fun loadMoreProviderSearch() {
         val token = searchContinuation ?: return
         val needle = providerQuery
@@ -3782,7 +3565,6 @@ class MusicViewModel(
         }
     }
 
-    /** Fusiona dos páginas sin repetir pistas, álbumes ni listas. */
     private fun mergeProviderResults(
         first: ProviderSearchResult,
         second: ProviderSearchResult,
@@ -3798,12 +3580,6 @@ class MusicViewModel(
         )
     }
 
-    /**
-     * Pide las sugerencias de texto de YouTube Music.
-     *
-     * Se espera un poco entre tecla y tecla; si la consulta cambia, la
-     * petición anterior se cancela y no pinta sugerencias viejas.
-     */
     fun loadSearchSuggestions(query: String) {
         suggestionJob?.cancel()
         val needle = query.trim()
@@ -3823,35 +3599,22 @@ class MusicViewModel(
         }
     }
 
-    /** Oculta y olvida las sugerencias del campo. */
     fun clearSearchSuggestions() {
         suggestionJob?.cancel()
         _searchSuggestions.value = emptyList()
     }
 
-    /** La pista del proveedor que está sonando, si la hay. */
     val _providerTrack = MutableStateFlow<ProviderTrack?>(null)
     val providerTrack: StateFlow<ProviderTrack?> = _providerTrack.asStateFlow()
 
-    /** Artistas individuales detectados para la canción actual del reproductor. */
     private val _playerArtistOptions = MutableStateFlow<List<PlayerArtistOption>>(emptyList())
     val playerArtistOptions: StateFlow<List<PlayerArtistOption>> = _playerArtistOptions.asStateFlow()
 
-    /**
-     * Abre la ficha de un álbum o una lista.
-     *
-     * La cabecera se pinta de inmediato con los datos que ya trajo la
-     * búsqueda y las pistas se cargan aparte. Si el usuario abre otra
-     * colección antes de que termine, la anterior se cancela.
-     */
     fun openProviderCollection(collection: ProviderCollection) {
         closeHomeBrowse()
         providerCollectionJob?.cancel()
         _providerCollection.value = ProviderCollectionPage(collection)
         providerCollectionJob = viewModelScope.launch {
-            // YouTube suele omitir la miniatura por pista en ciertos renderers
-            // de álbum/lista. Conservamos la miniatura propia cuando existe y,
-            // solo si falta, heredamos la portada de la colección.
             fun withCollectionArtwork(tracks: List<ProviderTrack>): List<ProviderTrack> =
                 tracks.map { track ->
                     if (track.artworkUrl.isNullOrBlank() && !collection.artworkUrl.isNullOrBlank()) {
@@ -3876,15 +3639,12 @@ class MusicViewModel(
                 if (cached.isFresh) return@launch
             }
 
-            // Si hay una copia vieja se mantiene visible mientras el proveedor
-            // actualiza la colección; no se muestra una pantalla vacía.
             val result = runCatching { extensions.providers.collectionTracks(collection) }
             if (!isActive) return@launch
             result.fold(
                 onSuccess = { rawTracks ->
                     val tracks = withLikedMirror(rawTracks)
                     if (tracks.isEmpty() && cached?.tracks?.isNotEmpty() == true) {
-                        // Una respuesta vacía temporal no debe borrar una ficha válida guardada.
                         _providerCollection.value = ProviderCollectionPage(
                             collection = collection,
                             tracks = cached.tracks,
@@ -3909,7 +3669,6 @@ class MusicViewModel(
                     }
                 },
                 onFailure = { error ->
-                    // Si existe snapshot, se conserva aunque el proveedor esté offline.
                     if (cached == null || cached.tracks.isEmpty()) {
                         _providerCollection.value = ProviderCollectionPage(
                             collection = collection,
@@ -3922,17 +3681,13 @@ class MusicViewModel(
         }
     }
 
-    /** Cierra la ficha de álbum o lista y cancela su carga. */
     fun closeProviderCollection() {
         providerCollectionJob?.cancel()
         providerCollectionJob = null
         _providerCollection.value = null
     }
 
-    /** Cancela la búsqueda en curso en los proveedores. */
     private var providerSearchJob: Job? = null
-
-    /** Cancela la carga de la ficha de álbum o lista en curso. */
     private var providerCollectionJob: Job? = null
     private var playerRelatedLookupJob: Job? = null
     private var playerRadioJob: Job? = null
@@ -3954,23 +3709,6 @@ class MusicViewModel(
     }
 
     fun skipToNext() {
-        if (playingUserQueueEntry) {
-            if (!startNextUserQueueEntry()) resumeContextAfterUserQueue()
-            return
-        }
-        if (startNextUserQueueEntry()) return
-        if (manualQueue.isNotEmpty()) {
-            if (manualQueueIndex < manualQueue.lastIndex) {
-                playManualQueueAt(manualQueueIndex + 1)
-            }
-            return
-        }
-        if (providerQueue.isNotEmpty()) {
-            if (providerQueueIndex < providerQueue.lastIndex) {
-                playProviderQueueAt(providerQueueIndex + 1)
-            }
-            return
-        }
         mediaController?.seekToNextMediaItem()
     }
 
@@ -3980,23 +3718,24 @@ class MusicViewModel(
             returnToContextCurrent()
             return
         }
+        val controller = mediaController ?: return
         if (manualQueue.isNotEmpty()) {
-            if (manualQueueIndex > 0) {
-                playManualQueueAt(manualQueueIndex - 1)
+            if (manualQueueIndex > 0 && controller.currentPosition <= 3_000L) {
+                controller.seekToPreviousMediaItem()
             } else {
                 seekTo(0L)
             }
             return
         }
         if (providerQueue.isNotEmpty()) {
-            if (providerQueueIndex > 0) {
-                playProviderQueueAt(providerQueueIndex - 1)
+            if (providerQueueIndex > 0 && controller.currentPosition <= 3_000L) {
+                controller.seekToPreviousMediaItem()
             } else {
                 seekTo(0L)
             }
             return
         }
-        mediaController?.seekToPrevious()
+        controller.seekToPrevious()
     }
 
     /**
@@ -4008,17 +3747,12 @@ class MusicViewModel(
             returnToContextCurrent()
             return
         }
-        if (manualQueue.isNotEmpty() || providerQueue.isNotEmpty()) {
-            skipToPrevious()
-            return
-        }
         mediaController?.seekToPreviousMediaItem()
     }
 
     /**
-     * Salta por posición dentro del contexto, sin confundir apariciones repetidas.
-     * Si sonaba una inserción manual, se vuelve a cargar el contexto interrumpido:
-     * Media3 solo contiene la pista insertada y no se puede hacer seek a su índice.
+     * Salta por posición dentro del contexto, conservando las canciones
+     * pendientes en "A continuación" inmediatamente después de [index].
      */
     fun playContextQueueAt(index: Int) {
         val wasPlayingUserQueue = playingUserQueueEntry
@@ -4026,10 +3760,12 @@ class MusicViewModel(
         leaveUserQueueForContextSelection()
         when {
             manualQueue.isNotEmpty() -> {
+                if (index !in manualQueue.indices) return
                 rememberContextForPendingUserQueue(QueueResumePoint.Mixed(index))
                 playManualQueueAt(index)
             }
             providerQueue.isNotEmpty() -> {
+                if (index !in providerQueue.indices) return
                 rememberContextForPendingUserQueue(QueueResumePoint.Provider(index))
                 playProviderQueueAt(index)
             }
@@ -4045,12 +3781,11 @@ class MusicViewModel(
                 _queueSongs.value = contextSongs
                 _queueCurrentIndex.value = index
                 rememberContextForPendingUserQueue(QueueResumePoint.Local(contextSongs.toList(), index))
-                if (userQueue.isNotEmpty()) applyRepeatForPendingUserQueue()
-                if (wasPlayingUserQueue) {
-                    // La inserción actual dejó Media3 con una sola pista;
-                    // recargamos el álbum/lista antes de saltar a su índice.
-                    controller.shuffleModeEnabled = _shuffleEnabled.value
-                    controller.setMediaItems(contextSongs.map { it.toMediaItem() }, index, 0L)
+                applyControllerRepeatMode()
+                if (userQueue.isNotEmpty() || wasPlayingUserQueue) {
+                    val items = buildTimelineWithUserQueue(contextSongs.map { it.toMediaItem() }, index)
+                    controller.shuffleModeEnabled = false
+                    controller.setMediaItems(items, index, 0L)
                     controller.prepare()
                 } else {
                     controller.seekTo(index, 0L)
@@ -4061,69 +3796,54 @@ class MusicViewModel(
         }
     }
 
-    /**
-     * Un salto explícito desde biblioteca, búsqueda o la sección de contexto
-     * termina la inserción actual, pero conserva las demás entradas pendientes.
-     */
     private fun leaveUserQueueForContextSelection() {
         if (!playingUserQueueEntry) return
+        val activeId = activeUserQueueEntry?.id
+        if (activeId != null) {
+            mediaController?.let { removeTimelineItemsByUserIds(it, setOf(activeId)) }
+        }
         playingUserQueueEntry = false
         activeUserQueueEntry = null
         queueResumePoint = null
-        val controller = mediaController ?: return
-        controller.repeatMode = controllerRepeatMode()
+        applyControllerRepeatMode()
     }
 
-    /** Actualiza el punto de retorno si quedan inserciones manuales pendientes. */
     private fun rememberContextForPendingUserQueue(point: QueueResumePoint?) {
         queueResumePoint = if (userQueue.isNotEmpty() || playingUserQueueEntry) point else null
     }
 
-    /**
-     * Reproduce una pista tocada en el panel de cola sin destruir la lista.
-     *
-     * Si suena una playlist mixta o una cola de proveedor, se busca su índice
-     * y se salta dentro de esa misma cola; si es una cola local normal, se
-     * usa la reproducción de siempre.
-     */
     fun playQueuedSong(song: Song) {
         if (manualQueue.isNotEmpty()) {
             val index = manualQueue.indexOfFirst { it.song.id == song.id }
             if (index >= 0) {
-                playManualQueueAt(index)
+                playContextQueueAt(index)
                 return
             }
         }
         if (providerQueue.isNotEmpty()) {
             val index = providerQueue.indexOfFirst { it.asSong().id == song.id }
             if (index >= 0) {
-                playProviderQueueAt(index)
+                playContextQueueAt(index)
                 return
             }
         }
         playSong(song)
     }
 
-    /** Añade una pista local al final de la cola manual sin cambiar el álbum actual. */
     fun addSongToQueue(song: Song) = enqueueUserTrack(ManualEntry.Local(song), playNext = false)
 
-    /** Inserta una pista local inmediatamente después de la canción que suena. */
     fun playSongNext(song: Song) = enqueueUserTrack(ManualEntry.Local(song), playNext = true)
 
-    /** Añade una pista de proveedor conservando su identidad y su posible descarga local. */
     fun addProviderTrackToQueue(track: ProviderTrack) =
         enqueueUserTrack(ManualEntry.Remote(track, localUriFor(track)), playNext = false)
 
-    /** Inserta una pista de proveedor como la siguiente, sin resolver su URL antes de tiempo. */
     fun playProviderTrackNext(track: ProviderTrack) =
         enqueueUserTrack(ManualEntry.Remote(track, localUriFor(track)), playNext = true)
 
-    /** Añade cualquier pista de una playlist de Liora (local o remota) a la cola prioritaria. */
     fun addPlaylistTrackToQueue(track: PlaylistTrack) {
         manualEntryFor(track)?.let { enqueueUserTrack(it, playNext = false) }
     }
 
-    /** Coloca una pista de playlist justo después de la que está sonando. */
     fun playPlaylistTrackNext(track: PlaylistTrack) {
         manualEntryFor(track)?.let { enqueueUserTrack(it, playNext = true) }
     }
@@ -4134,14 +3854,37 @@ class MusicViewModel(
         }
         val item = UserQueueEntry(entry = entry)
         userQueue = if (playNext) listOf(item) + userQueue else userQueue + item
+
+        mediaController?.let { controller ->
+            if (controller.mediaItemCount == 0) {
+                controller.shuffleModeEnabled = false
+                controller.setMediaItem(item.toMediaItem())
+                controller.prepare()
+            } else {
+                // Si el controlador tenía shuffle nativo en una lista local,
+                // lo fijamos antes de insertar entradas prioritarias para que
+                // reproduzca exactamente la cola manual a continuación.
+                if (controller.shuffleModeEnabled) {
+                    controller.shuffleModeEnabled = false
+                }
+                val currentIdx = controller.currentMediaItemIndex.coerceAtLeast(0)
+                val insertPos = if (playNext) {
+                    (currentIdx + 1).coerceAtMost(controller.mediaItemCount)
+                } else {
+                    (currentIdx + userQueue.size).coerceAtMost(controller.mediaItemCount)
+                }
+                controller.addMediaItem(insertPos, item.toMediaItem())
+            }
+        }
+
         publishUserQueue()
         applyRepeatForPendingUserQueue()
         refreshNeighbors()
     }
 
-    /** Elimina una entrada concreta; otras apariciones de la misma canción permanecen. */
     fun removeFromUserQueue(id: String) {
         userQueue = userQueue.filterNot { it.id == id }
+        mediaController?.let { removeTimelineItemsByUserIds(it, setOf(id)) }
         publishUserQueue()
         if (userQueue.isEmpty() && !playingUserQueueEntry) {
             queueResumePoint = null
@@ -4150,7 +3893,6 @@ class MusicViewModel(
         refreshNeighbors()
     }
 
-    /** Reordena únicamente la cola manual, nunca las canciones del álbum o playlist. */
     fun moveUserQueueItem(id: String, targetIndex: Int) {
         val fromIndex = userQueue.indexOfFirst { it.id == id }
         if (fromIndex < 0 || userQueue.isEmpty()) return
@@ -4160,11 +3902,24 @@ class MusicViewModel(
         val item = updated.removeAt(fromIndex)
         updated.add(toIndex, item)
         userQueue = updated
+
+        mediaController?.let { controller ->
+            val currentIdx = controller.currentMediaItemIndex.coerceAtLeast(0)
+            val fromMediaIdx = (0 until controller.mediaItemCount).firstOrNull { idx ->
+                controller.getMediaItemAt(idx).mediaMetadata.extras?.getString(EXTRA_USER_QUEUE_ID) == id
+            }
+            if (fromMediaIdx != null) {
+                val toMediaIdx = (currentIdx + 1 + toIndex).coerceIn(0, controller.mediaItemCount - 1)
+                if (fromMediaIdx != toMediaIdx) {
+                    controller.moveMediaItem(fromMediaIdx, toMediaIdx)
+                }
+            }
+        }
+
         publishUserQueue()
         refreshNeighbors()
     }
 
-    /** Mueve una entrada respecto a su posición actual; el id evita confusiones con canciones repetidas. */
     fun moveUserQueueItemBy(id: String, delta: Int) {
         if (delta == 0) return
         val fromIndex = userQueue.indexOfFirst { it.id == id }
@@ -4172,9 +3927,10 @@ class MusicViewModel(
         moveUserQueueItem(id, (fromIndex + delta).coerceIn(userQueue.indices))
     }
 
-    /** Limpia solo las canciones agregadas manualmente; el contexto sigue intacto. */
     fun clearUserQueue() {
+        val idsToRemove = userQueue.map { it.id }.toSet()
         userQueue = emptyList()
+        mediaController?.let { removeTimelineItemsByUserIds(it, idsToRemove) }
         publishUserQueue()
         if (!playingUserQueueEntry) {
             queueResumePoint = null
@@ -4183,18 +3939,37 @@ class MusicViewModel(
         refreshNeighbors()
     }
 
-    /** Tocar una entrada la reproduce ahora y descarta solo las entradas anteriores a ella. */
     fun playUserQueueItem(id: String) {
         val index = userQueue.indexOfFirst { it.id == id }
         if (index < 0) return
         val selected = userQueue[index]
+        val skippedIds = userQueue.take(index).map { it.id }.toSet()
+        val previousActiveId = activeUserQueueEntry?.id
         userQueue = userQueue.drop(index + 1)
         playingUserQueueEntry = true
         activeUserQueueEntry = selected
         if (queueResumePoint == null) queueResumePoint = captureQueueResumePoint()
         publishUserQueue()
         applyRepeatForUserQueueEntry()
-        playManualEntry(selected.entry)
+
+        mediaController?.let { controller ->
+            val toRemove = buildSet {
+                addAll(skippedIds)
+                if (previousActiveId != null && previousActiveId != id) add(previousActiveId)
+            }
+            removeTimelineItemsByUserIds(controller, toRemove)
+            val targetIdx = (0 until controller.mediaItemCount).firstOrNull { idx ->
+                controller.getMediaItemAt(idx).mediaMetadata.extras?.getString(EXTRA_USER_QUEUE_ID) == id
+            }
+            if (targetIdx != null) {
+                controller.seekTo(targetIdx, 0L)
+                controller.play()
+            } else {
+                controller.setMediaItem(selected.toMediaItem())
+                controller.prepare()
+                controller.play()
+            }
+        }
     }
 
     private fun publishUserQueue() {
@@ -4215,26 +3990,15 @@ class MusicViewModel(
         return if (index >= 0) QueueResumePoint.Local(queue.toList(), index) else null
     }
 
-    private fun startNextUserQueueEntry(): Boolean {
-        val next = userQueue.firstOrNull() ?: return false
-        userQueue = userQueue.drop(1)
-        playingUserQueueEntry = true
-        activeUserQueueEntry = next
-        publishUserQueue()
-        applyRepeatForUserQueueEntry()
-        playManualEntry(next.entry)
-        return true
-    }
-
     /**
-     * Media3 solo conoce una pista a la vez en las colas remotas/mixtas.
-     * Repeat All se ejecuta entonces desde el ViewModel, no sobre esa pista
-     * aislada; Repeat One sí puede delegarse directamente al reproductor.
+     * Cuando hay canciones pendientes en `userQueue` y Repeat All está activo,
+     * ExoPlayer usa Repeat Off temporalmente para no saltar las inserciones;
+     * en cuanto se consumen todas las inserciones, vuelve al Repeat Mode elegido.
      */
     private fun controllerRepeatMode(): Int = when {
         _repeatMode.value == Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ONE
-        playingUserQueueEntry || userQueue.isNotEmpty() ||
-            manualQueue.isNotEmpty() || providerQueue.isNotEmpty() -> Player.REPEAT_MODE_OFF
+        (playingUserQueueEntry || userQueue.isNotEmpty()) &&
+                _repeatMode.value == Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_OFF
         else -> _repeatMode.value
     }
 
@@ -4242,78 +4006,28 @@ class MusicViewModel(
         mediaController?.repeatMode = controllerRepeatMode()
     }
 
-    /** Aplica el modo correcto a una inserción individual. */
     private fun applyRepeatForUserQueueEntry() = applyControllerRepeatMode()
 
-    /** Evita que Repeat All se salte las inserciones manuales. */
     private fun applyRepeatForPendingUserQueue() = applyControllerRepeatMode()
-
-    private fun resumeContextAfterUserQueue() {
-        playingUserQueueEntry = false
-        activeUserQueueEntry = null
-        val resume = queueResumePoint
-        queueResumePoint = null
-        val controller = mediaController ?: return
-        controller.repeatMode = controllerRepeatMode()
-        controller.shuffleModeEnabled = _shuffleEnabled.value
-        when (resume) {
-            is QueueResumePoint.Mixed -> {
-                val next = resume.index + 1
-                when {
-                    next in manualQueue.indices -> playManualQueueAt(next)
-                    _repeatMode.value == Player.REPEAT_MODE_ALL && manualQueue.isNotEmpty() -> playManualQueueAt(0)
-                    else -> stopAtQueueEnd()
-                }
-            }
-            is QueueResumePoint.Provider -> {
-                val next = resume.index + 1
-                when {
-                    next in providerQueue.indices -> playProviderQueueAt(next)
-                    _repeatMode.value == Player.REPEAT_MODE_ALL && providerQueue.isNotEmpty() -> playProviderQueueAt(0)
-                    else -> stopAtQueueEnd()
-                }
-            }
-            is QueueResumePoint.SingleProvider -> stopAtQueueEnd()
-            is QueueResumePoint.Local -> {
-                val next = resume.index + 1
-                val resumeIndex = when {
-                    next in resume.songs.indices -> next
-                    _repeatMode.value == Player.REPEAT_MODE_ALL && resume.songs.isNotEmpty() -> 0
-                    else -> -1
-                }
-                if (resumeIndex >= 0) {
-                    queue = resume.songs
-                    _queueSongs.value = queue
-                    _queueCurrentIndex.value = resumeIndex
-                    controller.setMediaItems(queue.map { it.toMediaItem() }, resumeIndex, 0L)
-                    controller.prepare()
-                    controller.play()
-                } else {
-                    stopAtQueueEnd()
-                }
-            }
-            null -> stopAtQueueEnd()
-        }
-    }
 
     private fun returnToContextCurrent() {
         val resume = queueResumePoint
         if (resume == null) {
-            // Si la cola manual empezó sin una canción de contexto, «anterior»
-            // actúa como reiniciar la pista que está sonando.
             mediaController?.seekTo(0L)
             return
         }
         val active = activeUserQueueEntry
+        val controller = mediaController ?: return
         if (active != null) {
+            // Reinsertamos la canción manual justo después del punto de retorno
+            // en el timeline para que vuelva a sonar a continuación.
             userQueue = listOf(active) + userQueue
             publishUserQueue()
         }
         playingUserQueueEntry = false
         activeUserQueueEntry = null
-        val controller = mediaController ?: return
         controller.repeatMode = controllerRepeatMode()
-        controller.shuffleModeEnabled = _shuffleEnabled.value
+
         when (resume) {
             is QueueResumePoint.Mixed -> playManualQueueAt(resume.index)
             is QueueResumePoint.Provider -> playProviderQueueAt(resume.index)
@@ -4323,7 +4037,12 @@ class MusicViewModel(
                     queue = resume.songs
                     _queueSongs.value = queue
                     _queueCurrentIndex.value = resume.index
-                    controller.setMediaItems(queue.map { it.toMediaItem() }, resume.index, 0L)
+                    val items = buildTimelineWithUserQueue(
+                        queue.map { it.toMediaItem() },
+                        resume.index,
+                    )
+                    controller.shuffleModeEnabled = false
+                    controller.setMediaItems(items, resume.index, 0L)
                     controller.prepare()
                     controller.play()
                 }
@@ -4331,18 +4050,6 @@ class MusicViewModel(
         }
     }
 
-    private fun stopAtQueueEnd() {
-        mediaController?.pause()
-        _isPlaying.value = false
-        _playWhenReady.value = false
-        refreshProgress()
-    }
-
-    private fun continueAfterUserQueueFailure() {
-        if (!startNextUserQueueEntry()) resumeContextAfterUserQueue()
-    }
-
-    /** Mueve la reproducción a [positionMs] dentro de la pista actual. */
     fun seekTo(positionMs: Long) {
         mediaController?.let { controller ->
             controller.seekTo(positionMs.coerceAtLeast(0L))
@@ -4350,18 +4057,16 @@ class MusicViewModel(
         }
     }
 
-    /**
-     * Enciende o apaga Shuffle sin tocar la cola manual prioritaria.
-     * En listas locales, Media3 hace el orden aleatorio; en listas remotas o
-     * mixtas, el ViewModel mezcla solo las pistas posteriores a la actual.
-     */
     fun toggleShuffle() {
+        applyShuffleState(!_shuffleEnabled.value)
+    }
+
+    private fun applyShuffleState(enabled: Boolean) {
         val controller = mediaController ?: return
-        val enabled = !_shuffleEnabled.value
-        controller.shuffleModeEnabled = enabled
         _shuffleEnabled.value = enabled
 
         if (manualQueue.isNotEmpty()) {
+            controller.shuffleModeEnabled = false
             if (enabled) {
                 if (manualQueueOriginalOrder == null && manualQueueIndex < manualQueue.lastIndex) {
                     manualQueueOriginalOrder = manualQueue.toList()
@@ -4387,11 +4092,16 @@ class MusicViewModel(
             if (queueResumePoint is QueueResumePoint.Mixed) {
                 queueResumePoint = QueueResumePoint.Mixed(manualQueueIndex)
             }
+            replaceUpcomingContextInController(
+                controller,
+                manualQueue.drop(manualQueueIndex + 1).map { it.toMediaItem() },
+            )
             refreshNeighbors()
             return
         }
 
         if (providerQueue.isNotEmpty()) {
+            controller.shuffleModeEnabled = false
             if (enabled) {
                 if (providerQueueOriginalOrder == null && providerQueueIndex < providerQueue.lastIndex) {
                     providerQueueOriginalOrder = providerQueue.toList()
@@ -4417,11 +4127,60 @@ class MusicViewModel(
             if (queueResumePoint is QueueResumePoint.Provider) {
                 queueResumePoint = QueueResumePoint.Provider(providerQueueIndex)
             }
+            replaceUpcomingContextInController(
+                controller,
+                providerQueue.drop(providerQueueIndex + 1).map { it.toResolvableMediaItem() },
+            )
             refreshNeighbors()
+            return
         }
+
+        if (userQueue.isEmpty() && !playingUserQueueEntry) {
+            controller.shuffleModeEnabled = enabled
+        } else {
+            controller.shuffleModeEnabled = false
+            val currentIdx = _queueCurrentIndex.value.coerceAtLeast(0)
+            if (enabled) {
+                if (localQueueOriginalOrder == null && currentIdx < queue.lastIndex) {
+                    localQueueOriginalOrder = queue.toList()
+                }
+                val split = (currentIdx + 1).coerceIn(0, queue.size)
+                queue = queue.take(split) + queue.drop(split).shuffled()
+            } else {
+                val original = localQueueOriginalOrder
+                if (original != null) {
+                    val current = queue.getOrNull(currentIdx)
+                    val restoredIndex = current?.let { song ->
+                        original.indexOfFirst { it.id == song.id }
+                    } ?: currentIdx
+                    queue = original
+                    _queueCurrentIndex.value = restoredIndex.coerceIn(original.indices)
+                }
+                localQueueOriginalOrder = null
+            }
+            _queueSongs.value = queue
+            replaceUpcomingContextInController(
+                controller,
+                queue.drop(_queueCurrentIndex.value + 1).map { it.toMediaItem() },
+            )
+        }
+        refreshNeighbors()
     }
 
-    /** Rota el modo de repetición: apagado → todo → una → apagado. */
+    /**
+     * Sustituye las pistas de contexto posteriores a `userQueue` sin cortar la
+     * canción actual ni tocar las inserciones manuales pendientes.
+     */
+    private fun replaceUpcomingContextInController(
+        controller: MediaController,
+        newUpcomingContext: List<MediaItem>,
+    ) {
+        if (controller.mediaItemCount == 0) return
+        val currentIdx = controller.currentMediaItemIndex.coerceAtLeast(0)
+        val replaceStart = (currentIdx + 1 + userQueue.size).coerceAtMost(controller.mediaItemCount)
+        controller.replaceMediaItems(replaceStart, controller.mediaItemCount, newUpcomingContext)
+    }
+
     fun cycleRepeat() {
         val controller = mediaController ?: return
         val selectedMode = when (_repeatMode.value) {
@@ -4430,52 +4189,53 @@ class MusicViewModel(
             else -> Player.REPEAT_MODE_OFF
         }
         _repeatMode.value = selectedMode
-        // La preferencia se conserva aunque Media3 tenga que usar Repeat Off
-        // para que una cola remota/mixta pueda avanzar pista por pista.
         controller.repeatMode = controllerRepeatMode()
     }
 
-    /** Lee posición y duración del controlador (operación barata). */
     private fun refreshProgress() {
         val controller = mediaController ?: return
+        val duration = controller.duration.coerceAtLeast(0L)
+        val basePosition = controller.currentPosition.coerceAtLeast(0L)
+        val mix = _mixVisualState.value
+
+        val effectivePosition = if (mix.active) {
+            (basePosition + mix.elapsedMs).coerceAtMost(
+                if (duration > 0L) duration else Long.MAX_VALUE
+            )
+        } else {
+            basePosition
+        }
+
         _progress.value = PlaybackProgress(
-            positionMs = controller.currentPosition.coerceAtLeast(0L),
-            durationMs = controller.duration.coerceAtLeast(0L),
+            positionMs = effectivePosition,
+            durationMs = duration,
         )
     }
 
-    /**
-     * Sondea el avance dos veces por segundo mientras suena la música (y más
-     * despacio en pausa). Es suficiente para una línea de progreso de 2 dp y
-     * no cuesta prácticamente nada.
-     */
     private fun startProgressTicker() {
         if (progressJob?.isActive == true) return
         progressJob = viewModelScope.launch {
             var ticks = 0
             while (isActive) {
                 refreshProgress()
-                // Red de seguridad: si la pista que suena no es la que se está
-                // enseñando, se corrige. Algún aviso del reproductor se puede
-                // escapar por alto (un salto desde la notificación, un
-                // cambio de pista en cola) y el título se quedaría en la
-                // canción anterior.
                 syncCurrentSong()
-                val playing = mediaController?.isPlaying == true
-                // Cada 5 s de música se guarda el punto exacto por el que va.
+                val mixing = _mixVisualState.value.active
+                val playing = mediaController?.isPlaying == true || mixing
                 if (playing && ++ticks >= 10) {
                     ticks = 0
                     savePlaybackState()
                 }
-                delay(if (playing) 500L else 1500L)
+                delay(
+                    when {
+                        mixing -> 32L
+                        playing -> 500L
+                        else -> 1500L
+                    },
+                )
             }
         }
     }
 
-    /**
-     * Comprueba que la canción que se enseña sea la que suena en el
-     * reproductor y, si no lo es, publica la correcta.
-     */
     private fun syncCurrentSong() {
         val controller = mediaController ?: return
         val mediaItem = controller.currentMediaItem
@@ -4486,13 +4246,6 @@ class MusicViewModel(
         refreshNeighbors()
     }
 
-    /**
-     * Mantiene sincronizada la ficha de proveedor con el MediaItem actual.
-     *
-     * Un MediaItem de una pista descargada puede llevar un id numérico
-     * sintético distinto del id del servicio. Los metadatos permiten volver a
-     * unirlos y, sobre todo, que al reabrir la app no se pierda la canción.
-     */
     private fun reconcileProviderFor(mediaItem: MediaItem?) {
         if (mediaItem == null) return
         val provider = providerTrackFor(mediaItem)
@@ -4501,8 +4254,6 @@ class MusicViewModel(
             ArtworkRepository.rememberArtwork(provider.asSong(), provider.artworkUrl)
             return
         }
-        // Si el elemento es una canción local, no debe arrastrar la ficha del
-        // proveedor anterior a la hora de guardar la sesión.
         if (songById(mediaItem.mediaId) != null) _providerTrack.value = null
     }
 
@@ -4511,18 +4262,39 @@ class MusicViewModel(
         if (mediaItem == null) return null
         val mediaId = mediaItem.mediaId
         val numericId = mediaId.toLongOrNull()
+        val extraProviderId = mediaItem.mediaMetadata.extras?.getString(EXTRA_PROVIDER_ID)
         val matchesId: (ProviderTrack) -> Boolean = { track ->
-            track.id == mediaId || track.asSong().id.toString() == mediaId
+            (extraProviderId == null || track.providerId == extraProviderId) &&
+                    (track.id == mediaId || track.asSong().id.toString() == mediaId)
         }
 
         _providerTrack.value?.takeIf(matchesId)?.let { return it }
+        activeUserQueueEntry?.entry?.track?.takeIf(matchesId)?.let { return it }
+        userQueue.firstNotNullOfOrNull { it.entry.track?.takeIf(matchesId) }?.let { return it }
         providerQueue.getOrNull(providerQueueIndex)?.takeIf(matchesId)?.let { return it }
         providerQueue.firstOrNull(matchesId)?.let { return it }
+        manualQueue.getOrNull(manualQueueIndex)?.track?.takeIf(matchesId)?.let { return it }
+        manualQueue.firstNotNullOfOrNull { it.track?.takeIf(matchesId) }?.let { return it }
+
+        // Si el MediaItem viaja desde PlaybackService con EXTRA_PROVIDER_ID tras
+        // recrear la Activity, reconstruimos su ProviderTrack con sus metadatos.
+        if (!extraProviderId.isNullOrBlank() && mediaId.isNotBlank()) {
+            val metadata = mediaItem.mediaMetadata
+            val title = metadata.title?.toString()?.trim().orEmpty()
+            if (title.isNotEmpty()) {
+                return ProviderTrack(
+                    id = mediaId,
+                    title = title,
+                    artist = metadata.artist?.toString().orEmpty(),
+                    album = metadata.albumTitle?.toString().orEmpty(),
+                    durationMs = metadata.durationMs ?: 0L,
+                    artworkUrl = metadata.artworkUri?.toString(),
+                    providerId = extraProviderId,
+                )
+            }
+        }
 
         val saved = prefs.lastProviderTrack
-        // Un id positivo es una canción del teléfono (MediaStore). La ficha
-        // guardada solo puede ser una pista de proveedor con id no numérico o
-        // con el id sintético negativo de una descarga.
         if (saved != null &&
             (numericId == null || numericId < 0L) &&
             matchesId(saved)
@@ -4538,43 +4310,21 @@ class MusicViewModel(
         val candidates = buildList {
             _providerTrack.value?.let(::add)
             addAll(providerQueue)
-            // La ficha guardada solo se reconoce por texto cuando el id no es
-            // numérico: así una canción local con el mismo título no se
-            // confunde con una pista de YouTube.
             if (numericId == null) saved?.let(::add)
         }
         return candidates.firstOrNull { track ->
             track.title.equals(title, ignoreCase = true) &&
-                (track.artist.isBlank() || artist.isBlank() ||
-                    track.artist.equals(artist, ignoreCase = true))
+                    (track.artist.isBlank() || artist.isBlank() ||
+                            track.artist.equals(artist, ignoreCase = true))
         }
     }
 
-    /** ¿Esta ficha de proveedor es la del MediaItem que tiene cargado Media3? */
-    private fun providerMatchesItem(track: ProviderTrack, mediaItem: MediaItem?): Boolean {
-        if (mediaItem == null) return false
-        val mediaId = mediaItem.mediaId
-        if (track.id == mediaId || track.asSong().id.toString() == mediaId) return true
-        if (mediaId.toLongOrNull() != null) return false
-        val metadata = mediaItem.mediaMetadata
-        val title = metadata.title?.toString()?.trim().orEmpty()
-        if (title.isEmpty()) return false
-        val artist = metadata.artist?.toString()?.trim().orEmpty()
-        return track.title.equals(title, ignoreCase = true) &&
-            (track.artist.isBlank() || artist.isBlank() ||
-                track.artist.equals(artist, ignoreCase = true))
-    }
-
-    /**
-     * Convierte un MediaItem del reproductor de vuelta a su [Song].
-     *
-     * Primero se usan las colas y la biblioteca. Si el MediaItem no se
-     * reconoce (por ejemplo, una sesión viva de una versión anterior), sus
-     * propios metadatos fabrican una ficha para que la barra nunca se quede
-     * vacía mientras haya algo cargado.
-     */
     private fun songOf(mediaItem: MediaItem?): Song? {
         if (mediaItem == null) return null
+        val extraProviderId = mediaItem.mediaMetadata.extras?.getString(EXTRA_PROVIDER_ID)
+        if (extraProviderId != null) {
+            providerTrackFor(mediaItem)?.let { return it.asSong() }
+        }
         val id = mediaItem.mediaId.toLongOrNull()
         if (id != null) {
             queue.firstOrNull { it.id == id }?.let { return it }
@@ -4584,7 +4334,6 @@ class MusicViewModel(
         return songFromMediaItem(mediaItem)
     }
 
-    /** Una ficha de respaldo construida con lo que viaja en el MediaItem. */
     private fun songFromMediaItem(mediaItem: MediaItem?): Song? {
         if (mediaItem == null) return null
         val metadata = mediaItem.mediaMetadata
@@ -4610,19 +4359,12 @@ class MusicViewModel(
         )
     }
 
-    /** ¿El MediaItem cargado corresponde a [song]? */
     private fun mediaItemMatchesSong(mediaItem: MediaItem, song: Song): Boolean {
         if (mediaItem.mediaId.toLongOrNull() == song.id) return true
         providerTrackFor(mediaItem)?.asSong()?.id?.let { return it == song.id }
         return songFromMediaItem(mediaItem)?.id == song.id
     }
 
-    /**
-     * Añade la portada comprimida al MediaItem actual sin reiniciar la
-     * reproducción. `replaceMediaItem` reutiliza la misma fuente cuando solo
-     * cambian los metadatos, así que la notificación se actualiza sin cortar
-     * la música.
-     */
     private fun refreshNotificationArtwork(song: Song) {
         val controller = mediaController ?: return
         val item = controller.currentMediaItem ?: return
@@ -4656,11 +4398,7 @@ class MusicViewModel(
         }
     }
 
-    /**
-     * Incluye los metadatos para que la notificación del servicio muestre
-     * título, artista, álbum y carátula en vez de "Unknown".
-     */
-    private fun Song.toMediaItem(): MediaItem {
+    private fun Song.toMediaItem(userQueueId: String? = null): MediaItem {
         val metadata = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
@@ -4669,6 +4407,9 @@ class MusicViewModel(
             .setIsBrowsable(false)
             .setIsPlayable(true)
         if (duration > 0L) metadata.setDurationMs(duration)
+        if (userQueueId != null) {
+            metadata.setExtras(Bundle().apply { putString(EXTRA_USER_QUEUE_ID, userQueueId) })
+        }
         return MediaItem.Builder()
             .setMediaId(id.toString())
             .setUri(contentUri)
@@ -4678,7 +4419,6 @@ class MusicViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        // Última oportunidad de dejar guardado dónde iba la música.
         savePlaybackState()
         networkCallback?.let { callback ->
             runCatching {
@@ -4691,12 +4431,6 @@ class MusicViewModel(
         releaseController()
     }
 
-    /**
-     * Suelta la conexión con el servicio de reproducción. Si todavía estaba
-     * conectando se cancela el intento; si ya estaba hecha, se cierra el
-     * controlador. El try/catch cubre un fallo conocido de media3 cuando la app
-     * se cierra justo mientras conecta (el servicio aún no estaba registrado).
-     */
     private fun releaseController() {
         val future = controllerFuture
         if (future != null && !future.isDone) {

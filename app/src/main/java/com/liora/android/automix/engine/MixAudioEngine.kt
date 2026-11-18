@@ -8,6 +8,7 @@ import com.liora.android.automix.dsp.MixDspPlan
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import android.media.AudioManager
 
 /**
  * Motor de render de dos decks con una sola salida PCM (AudioTrack).
@@ -25,6 +26,7 @@ class MixAudioEngine(
     dspPlan: MixDspPlan? = null,
     sourceA: MixDeckSource = MixDeckSource(),
     sourceB: MixDeckSource = MixDeckSource(),
+    private val audioSessionId: Int = AudioManager.AUDIO_SESSION_ID_GENERATE,
 ) : AutoCloseable {
     private val a = StreamingMixDeck(
         context.applicationContext,
@@ -91,8 +93,10 @@ class MixAudioEngine(
         begin(autoPlay = true)
     }
 
-    /** Prellena los rings sin reclamar el reloj de salida. La producción usa
-     * esto mientras Media3 sigue reproduciendo A. */
+    /**
+     * Prellena los rings sin reclamar el reloj de salida. La producción usa
+     * esto mientras Media3 sigue reproduciendo A.
+     */
     fun prepare() {
         begin(autoPlay = false)
     }
@@ -108,7 +112,7 @@ class MixAudioEngine(
 
     fun awaitPrepared(timeoutMs: Long = 30_000L): Boolean =
         preparedLatch.await(timeoutMs, TimeUnit.MILLISECONDS) &&
-            prepared && error == null && !stop.get()
+                prepared && error == null && !stop.get()
 
     fun playPrepared() {
         check(started && prepared && !stop.get())
@@ -144,14 +148,14 @@ class MixAudioEngine(
     private fun runOutput() {
         var track: MixPcmOutput? = null
         try {
-            val output = AudioTrackMixOutput(timeline.sampleRate)
+            val output = AudioTrackMixOutput(timeline.sampleRate, audioSessionId)
             track = output
             outputDescription = output.description
             val pcm = FloatArray(mixer.blockFrames * 2)
             val preparedAt = SystemClock.elapsedRealtime()
-            // Calienta ambos productores antes del prefill de salida. Un
-            // decodificador con resampling no debe competir con un llenado
-            // inicial demasiado rápido.
+
+
+            // 1. Calienta ambos productores antes del prefill de salida.
             val readyA = minOf(a.ring.capacityFrames.toLong(), timeline.aFrames)
             val readyB = minOf(b.ring.capacityFrames.toLong(), timeline.bFrames)
             while (
@@ -171,6 +175,37 @@ class MixAudioEngine(
                 }
                 Thread.sleep(5)
             }
+
+            // 2. Prellena el buffer de AudioTrack mientras sigue detenido para que
+            // al llamar playPrepared() suene al instante sin hueco con ExoPlayer.
+            val prefillFrames = (
+                    output.bufferSizeInFrames / mixer.blockFrames * mixer.blockFrames
+                    ).coerceAtLeast(mixer.blockFrames)
+            val prefillStarted = SystemClock.elapsedRealtime()
+            while (!stop.get() && submittedFrames < prefillFrames && mixer.frame < timeline.endFrame) {
+                val count = mixer.render(pcm)
+                if (count < 0) {
+                    mixer.error?.let { error(it) }
+                    break
+                }
+                if (count == 0) {
+                    check(SystemClock.elapsedRealtime() - prefillStarted < 15_000) {
+                        "Un decoder dejó de entregar audio en la precarga"
+                    }
+                    Thread.sleep(2)
+                    continue
+                }
+                var offset = 0
+                while (offset < count * 2) {
+                    val written = output.write(pcm, offset, count * 2 - offset)
+                    check(written >= 0) { "Error de salida PCM: $written" }
+                    offset += written
+                    if (written == 0) Thread.sleep(2)
+                }
+                submittedFrames += count
+            }
+
+            // 3. Ahora sí marcamos el motor como listo y esperamos el disparo exacto.
             prepared = !stop.get()
             preparedLatch.countDown()
             while (!stop.get() && !playRequested.get()) {
@@ -181,6 +216,7 @@ class MixAudioEngine(
                 status = "Prueba detenida"
                 return
             }
+
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
             var playing = false
             var hasStarted = false
@@ -199,9 +235,10 @@ class MixAudioEngine(
                 readOutputState()
             }
 
-            val prefillFrames = (
-                output.bufferSizeInFrames / mixer.blockFrames * mixer.blockFrames
-                ).coerceAtLeast(mixer.blockFrames)
+            if (submittedFrames > 0) {
+                startOutput()
+            }
+
             var stopRamp = -1
             val rampFrames = (timeline.sampleRate / 100).coerceAtLeast(1)
             var starvationStart = 0L
@@ -267,8 +304,8 @@ class MixAudioEngine(
                 if (
                     !playing &&
                     (submittedFrames >= prefillFrames ||
-                        mixer.frame >= timeline.endFrame ||
-                        stopRamp == 0)
+                            mixer.frame >= timeline.endFrame ||
+                            stopRamp == 0)
                 ) {
                     startOutput()
                 }
@@ -280,6 +317,7 @@ class MixAudioEngine(
                 }
                 if (stopRamp == 0) break
             }
+
             outputStage = "drenaje final"
             output.finish()
             var deadline = SystemClock.elapsedRealtime() + 2000

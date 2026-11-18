@@ -1,6 +1,7 @@
 package com.liora.android
 
 import android.app.Application
+import com.liora.android.automix.AutoMixManager
 import com.liora.android.data.prefs.LioraPrefs
 import com.liora.android.extensions.ExtensionsService
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,6 +26,9 @@ class LioraApplication : Application() {
 
     lateinit var extensions: ExtensionsService
         private set
+
+    /** El gestor de AutoMix, publicado por PlaybackService cuando se inicia. */
+    var autoMixManager: AutoMixManager? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val loadStarted = AtomicBoolean(false)

@@ -744,6 +744,32 @@ class LioraPrefs(context: Context) {
             .apply()
     }
 
+    /** Segundos de crossfade entre pistas cuando AutoMix está activo. 0 = desactivado. */
+    var crossfadeSeconds: Int
+        get() = prefs.getInt(KEY_CROSSFADE_SECONDS, 0)
+        set(value) = prefs.edit().putInt(KEY_CROSSFADE_SECONDS, value).apply()
+
+    /** Deja que el analizador de AutoMix decida el timing y la longitud de la
+     * transición a partir del tempo, energía y estructura de cada pista, en vez
+     * de usar un crossfade fijo. Apagado por defecto: el análisis cuesta un
+     * decode por pista en segundo plano. */
+    var smartFadeEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SMART_FADE, false)
+        set(value) = prefs.edit().putBoolean(KEY_SMART_FADE, value).apply()
+
+    /** Recorta automáticamente las pausas de más de un segundo dentro de una
+     * canción antes de mezclarla. Apagado por defecto. */
+    var skipSilence: Boolean
+        get() = prefs.getBoolean(KEY_SKIP_SILENCE, false)
+        set(value) = prefs.edit().putBoolean(KEY_SKIP_SILENCE, value).apply()
+
+    /** Presupuesto de CPU para el análisis de AutoMix (Beat This!, detecto de beats). */
+    var automixPerformanceMode: AutomixPerformanceMode
+        get() = runCatching {
+            AutomixPerformanceMode.valueOf(prefs.getString(KEY_AUTOMIX_PERFORMANCE_MODE, null) ?: AutomixPerformanceMode.Balanced.name)
+        }.getOrDefault(AutomixPerformanceMode.Balanced)
+        set(value) = prefs.edit().putString(KEY_AUTOMIX_PERFORMANCE_MODE, value.name).apply()
+
     companion object {
         /** Tamaños de caché que ofrece Ajustes, en MB. */
         val CACHE_SIZES_MB = listOf(0, 200, 500, 1024, 2048, 5120)
@@ -794,6 +820,11 @@ class LioraPrefs(context: Context) {
         private const val KEY_PLAYLISTS = "playlists"
         private const val KEY_PLAYBACK_HISTORY = "playback_history"
         private const val MAX_PLAYBACK_HISTORY_ENTRIES = 200
+
+        private const val KEY_CROSSFADE_SECONDS = "crossfade_seconds"
+        private const val KEY_SMART_FADE = "smart_fade_enabled"
+        private const val KEY_SKIP_SILENCE = "skip_silence"
+        private const val KEY_AUTOMIX_PERFORMANCE_MODE = "automix_performance_mode"
     }
 }
 
@@ -830,3 +861,19 @@ enum class LyricAnimationLevel {
     Normal,
     Exaggerated,
 }
+
+/**
+ * Presupuesto de CPU para el análisis de AutoMix, inspirado en BitChord.
+ *
+ * - [Low]: análisis ligero, sólo detección clásica de beats y tempo.
+ * - [Balanced]: añade espectro por bandas y energía envolvente (por defecto).
+ * - [High]: análisis completo con todas las características, más CPU.
+ */
+/**
+ * Presupuesto de CPU para el análisis de AutoMix, inspirado en BitChord.
+ *
+ * - Low: análisis ligero, sólo detección clásica de beats y tempo.
+ * - Balanced: añade espectro por bandas y energía envolvente (por defecto).
+ * - High: análisis completo con todas las características, más CPU.
+ */
+enum class AutomixPerformanceMode { Low, Balanced, High }

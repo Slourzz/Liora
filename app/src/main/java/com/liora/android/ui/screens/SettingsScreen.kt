@@ -8,20 +8,19 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -37,9 +36,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
@@ -48,53 +47,58 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import com.liora.android.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.liora.android.ui.components.LioraGlassSlider
-import com.styropyr0.prismal.sources.PrismalGlassLayer
-import com.styropyr0.prismal.sources.prismalGlassLayer
-import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
+import com.liora.android.R
 import com.liora.android.data.model.AudioFolder
 import com.liora.android.data.prefs.AppStyle
 import com.liora.android.data.prefs.AppThemeMode
 import com.liora.android.data.prefs.LioraPrefs
-import com.liora.android.extensions.ExtensionsService
 import com.liora.android.data.prefs.LyricAnimationLevel
 import com.liora.android.data.prefs.PlayerBackground
+import com.liora.android.extensions.ExtensionsService
 import com.liora.android.ui.components.GlassSwitch
 import com.liora.android.ui.components.GlassTopBar
-import com.liora.android.ui.components.TopFadeBlur
+import com.liora.android.ui.components.LioraGlassSlider
 import com.liora.android.ui.components.LioraSnackbarHost
+import com.liora.android.ui.components.TopFadeBlur
 import com.liora.android.ui.components.glassSource
 import com.liora.android.ui.icons.IconStyle
 import com.liora.android.ui.icons.LauncherIconManager
 import com.liora.android.ui.viewmodel.MusicViewModel
+import com.styropyr0.prismal.sources.PrismalGlassLayer
+import com.styropyr0.prismal.sources.prismalGlassLayer
+import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
 import dev.chrisbanes.haze.HazeState
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+
 
 private const val REPOSITORY_URL = "https://github.com/Slourzz/Liora"
 
-//Redondeado
+// Redondeado
 private val SectionShape = RoundedCornerShape(12.dp)
 
 @Composable
@@ -116,6 +120,15 @@ fun SettingsScreen(
     hazeState: HazeState,
     bottomPadding: Dp,
     collapseConnection: NestedScrollConnection,
+    /** AutoMix: mezcla el final de A con la entrada de B sin pausa. */
+    autoMix: Boolean,
+    onAutoMixChange: (Boolean) -> Unit,
+    /** SmartFade: el analizador decide el timing y la longitud de la transición. */
+    smartFadeEnabled: Boolean,
+    onSmartFadeEnabledChange: (Boolean) -> Unit,
+    /** Omitir silencios: recorta partes de la canción con pausas de más de un segundo. */
+    skipSilence: Boolean,
+    onSkipSilenceChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -133,7 +146,6 @@ fun SettingsScreen(
         },
     )
     var selectedStyle by remember { mutableStateOf(LauncherIconManager.currentStyle(context)) }
-    var showIconPicker by remember { mutableStateOf(false) }
     var showFolderPicker by remember { mutableStateOf(false) }
     var showCacheDialog by remember { mutableStateOf(false) }
     var showStoredLyricsDialog by remember { mutableStateOf(false) }
@@ -148,6 +160,8 @@ fun SettingsScreen(
     val storedLyricsCount by viewModel.storedLyricsCount.collectAsState()
     val filterSystemSounds by viewModel.filterSystemSounds.collectAsState()
     val spatialAudio by viewModel.spatialAudio.collectAsState()
+    val smartFade by viewModel.smartFadeEnabled.collectAsState()
+    val skipSilence by viewModel.skipSilence.collectAsState()
     val youtubeAccounts by extensions.accounts.accounts.collectAsState()
     val activeYoutubeSession by extensions.accounts.session.collectAsState()
     val youtubeAccountBusy by viewModel.youtubeAccountActionBusy.collectAsState()
@@ -167,17 +181,13 @@ fun SettingsScreen(
     }
 
     BackHandler(
-        enabled = showIconPicker || showFolderPicker || showCacheDialog || showThemeDialog ||
-            showBackgroundDialog,
+        enabled = showFolderPicker || showCacheDialog || showThemeDialog || showBackgroundDialog,
     ) {
         when {
             showThemeDialog -> showThemeDialog = false
             showBackgroundDialog -> showBackgroundDialog = false
             showCacheDialog -> showCacheDialog = false
-            else -> {
-                showIconPicker = false
-                showFolderPicker = false
-            }
+            else -> showFolderPicker = false
         }
     }
 
@@ -199,7 +209,7 @@ fun SettingsScreen(
         ) {
             // Encabezado de página, siguiendo el estilo grande del Inicio.
             // Los subapartados conservan su barra superior con botón Atrás.
-            if (!showIconPicker && !showFolderPicker) {
+            if (!showFolderPicker) {
                 Text(
                     text = "Ajustes",
                     color = MaterialTheme.colorScheme.onBackground,
@@ -211,38 +221,17 @@ fun SettingsScreen(
                         .padding(bottom = 18.dp),
                 )
             }
-
-            if (showIconPicker) {
-                IconPicker(
-                    context = context,
-                    selected = selectedStyle,
-                    onSelect = { style ->
-                        val result = runCatching {
-                            LauncherIconManager.setStyle(context, style)
-                        }
-                        if (result.isSuccess) {
-                            selectedStyle = style
-                            scope.launch {
-                                snackbarHostState.showSnackbar("Icono: ${style.label}")
-                            }
-                        } else {
-                            scope.launch {
-                                snackbarHostState.showSnackbar("No se pudo cambiar el icono")
-                            }
-                        }
-                    },
-                )
-            } else if (showFolderPicker) {
-                FolderPicker(
-                    folders = folders,
-                    excludedFolders = excludedFolders,
-                    onToggle = { folder, excluded ->
-                        viewModel.setFolderExcluded(folder, excluded)
-                    },
-                    liquidGlass = liquidGlass,
-                    backdrop = controlBackdrop,
-                )
-            } else {
+                if (showFolderPicker) {
+                    FolderPicker(
+                        folders = folders,
+                        excludedFolders = excludedFolders,
+                        onToggle = { folder, excluded ->
+                            viewModel.setFolderExcluded(folder, excluded)
+                        },
+                        liquidGlass = liquidGlass,
+                        backdrop = controlBackdrop,
+                    )
+                } else {
                 // La gestión de la cuenta queda al principio para que cambiar
                 // de Google/canal y cerrar sesión sean acciones fáciles de encontrar.
                 YoutubeAccountsSettings(
@@ -258,7 +247,22 @@ fun SettingsScreen(
 
                 PersonalizationSection(
                     iconStyle = selectedStyle,
-                    onOpenIconPicker = { showIconPicker = true },
+                    onSelectStyle = { style ->
+                        if (style == selectedStyle) return@PersonalizationSection
+                        val result = runCatching {
+                            LauncherIconManager.setStyle(context, style)
+                        }
+                        if (result.isSuccess) {
+                            selectedStyle = style
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Logo: ${style.label}")
+                            }
+                        } else {
+                            scope.launch {
+                                snackbarHostState.showSnackbar("No se pudo cambiar el logo")
+                            }
+                        }
+                    },
                 )
 
                 DesignSection(
@@ -283,6 +287,12 @@ fun SettingsScreen(
                     backdrop = controlBackdrop,
                     spatialAudio = spatialAudio,
                     onSpatialAudioChange = viewModel::setSpatialAudio,
+                    autoMix = autoMix,
+                    onAutoMixChange = viewModel::setAutoMix,
+                    smartFadeEnabled = smartFade,
+                    onSmartFadeEnabledChange = viewModel::setSmartFadeEnabled,
+                    skipSilence = skipSilence,
+                    onSkipSilenceChange = viewModel::setSkipSilence,
                 )
 
                 ExtensionsEntry(
@@ -290,7 +300,6 @@ fun SettingsScreen(
                     repositoryCount = extensions.repositories().size,
                     onOpen = onOpenExtensions,
                 )
-
 
                 LyricsSection(
                     animationLevel = lyricsAnimationLevel,
@@ -319,7 +328,7 @@ fun SettingsScreen(
                                         "No se pudieron leer las carpetas"
                                     } else {
                                         "$folderCount carpetas · $songCount canciones"
-                                    }
+                                    },
                                 )
                             }
                         }
@@ -344,20 +353,15 @@ fun SettingsScreen(
             modifier = Modifier.align(Alignment.TopCenter),
         )
 
-        if (showIconPicker || showFolderPicker) {
+        if (showFolderPicker) {
             GlassTopBar(
-                title = if (showIconPicker) "Logo de la app" else "Carpetas de audio",
+                title = "Carpetas de audio",
                 liquidGlass = liquidGlass,
                 backdrop = backdrop,
                 hazeState = hazeState,
                 showTopFadeBlur = false,
                 navigationIcon = {
-                    IconButton(
-                        onClick = {
-                            showIconPicker = false
-                            showFolderPicker = false
-                        },
-                    ) {
+                    IconButton(onClick = { showFolderPicker = false }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Volver",
@@ -397,7 +401,7 @@ fun SettingsScreen(
                 text = {
                     Text(
                         "Se borrarán las letras de $storedLyricsCount canciones. " +
-                            "La próxima vez que suenen, se buscarán otra vez.",
+                                "La próxima vez que suenen, se buscarán otra vez.",
                     )
                 },
                 confirmButton = {
@@ -452,6 +456,74 @@ fun SettingsScreen(
 }
 
 /**
+ * Fila base de Ajustes: centra verticalmente el icono izquierdo, el bloque de texto
+ * y el control derecho sin importar cuántas líneas ocupe la descripción.
+ */
+@Composable
+private fun SettingsRow(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: (@Composable () -> Unit)? = null,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true,
+    onClick: (() -> Unit)? = null,
+) {
+    val clickableModifier = if (onClick != null) {
+        Modifier
+            .clip(SectionShape)
+            .clickable(enabled = enabled, onClick = onClick)
+    } else {
+        Modifier.clip(SectionShape)
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(clickableModifier)
+            .defaultMinSize(minHeight = 64.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        if (leading != null) {
+            Box(
+                modifier = Modifier.width(44.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                leading()
+            }
+        }
+
+        Column(
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (subtitle != null) {
+                CompositionLocalProvider(
+                    LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant,
+                ) {
+                    ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                        subtitle()
+                    }
+                }
+            }
+        }
+
+        if (trailing != null) {
+            Box(contentAlignment = Alignment.Center) {
+                trailing()
+            }
+        }
+    }
+}
+
+/**
  * Reproducción: sección de ajustes de reproducción.
  */
 @Composable
@@ -460,43 +532,119 @@ private fun PlaybackSettingsSection(
     backdrop: PrismalGlassLayer,
     spatialAudio: Boolean,
     onSpatialAudioChange: (Boolean) -> Unit,
+    autoMix: Boolean,
+    onAutoMixChange: (Boolean) -> Unit,
+    smartFadeEnabled: Boolean,
+    onSmartFadeEnabledChange: (Boolean) -> Unit,
+    skipSilence: Boolean,
+    onSkipSilenceChange: (Boolean) -> Unit,
 ) {
     SettingsSection(title = "Reproducción") {
-        ListItem(
-            headlineContent = { Text("Audio Espacial") },
-            supportingContent = {
+        SettingsRow(
+            title = "Audio Espacial",
+            subtitle = {
                 Text("Ensancha el estéreo y añade profundidad; se nota más con auriculares")
             },
-            leadingContent = {
-                SettingsSolarIcon(R.drawable.solar_speaker_outline)
-            },
-            trailingContent = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .wrapContentHeight(Alignment.CenterVertically),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    if (liquidGlass) {
-                        GlassSwitch(
-                            checked = spatialAudio,
-                            onCheckedChange = onSpatialAudioChange,
-                            backdrop = backdrop,
-                            modifier = Modifier,
-                        )
-                    } else {
-                        Switch(
-                            checked = spatialAudio,
-                            onCheckedChange = onSpatialAudioChange,
-                            modifier = Modifier,
-                        )
-                    }
+            leading = { SettingsSolarIcon(R.drawable.solar_speaker_outline) },
+            trailing = {
+                if (liquidGlass) {
+                    GlassSwitch(
+                        checked = spatialAudio,
+                        onCheckedChange = onSpatialAudioChange,
+                        backdrop = backdrop,
+                    )
+                } else {
+                    Switch(
+                        checked = spatialAudio,
+                        onCheckedChange = onSpatialAudioChange,
+                    )
                 }
             },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier
-                .clip(SectionShape)
-                .clickable { onSpatialAudioChange(!spatialAudio) },
+            onClick = { onSpatialAudioChange(!spatialAudio) },
+        )
+
+        HorizontalDivider(
+            modifier = Modifier.padding(start = 16.dp),
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+
+        SettingsRow(
+            title = "AutoMix",
+            subtitle = {
+                Text("Mezcla el final de una canción con el inicio de la siguiente sin pausa")
+            },
+            leading = { SettingsSolarIcon(R.drawable.solar_play_next_bold) },
+            trailing = {
+                if (liquidGlass) {
+                    GlassSwitch(
+                        checked = autoMix,
+                        onCheckedChange = onAutoMixChange,
+                        backdrop = backdrop,
+                    )
+                } else {
+                    Switch(
+                        checked = autoMix,
+                        onCheckedChange = onAutoMixChange,
+                    )
+                }
+            },
+            onClick = { onAutoMixChange(!autoMix) },
+        )
+
+        HorizontalDivider(
+            modifier = Modifier.padding(start = 16.dp),
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+
+        SettingsRow(
+            title = "SmartFade",
+            subtitle = {
+                Text("El analizador decide el timing y la longitud de la transición a partir del tempo, energía y estructura de cada pista")
+            },
+            leading = { SettingsSolarIcon(R.drawable.solar_refresh_bold) },
+            trailing = {
+                if (liquidGlass) {
+                    GlassSwitch(
+                        checked = smartFadeEnabled,
+                        onCheckedChange = onSmartFadeEnabledChange,
+                        backdrop = backdrop,
+                    )
+                } else {
+                    Switch(
+                        checked = smartFadeEnabled,
+                        onCheckedChange = onSmartFadeEnabledChange,
+                    )
+                }
+            },
+            onClick = { onSmartFadeEnabledChange(!smartFadeEnabled) },
+        )
+
+        HorizontalDivider(
+            modifier = Modifier.padding(start = 16.dp),
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+
+        SettingsRow(
+            title = "Omitir silencios",
+            subtitle = {
+                Text("Recorta partes de la canción con pausas de más de un segundo")
+            },
+            leading = { SettingsSolarIcon(R.drawable.solar_volume_cross_bold) },
+            trailing = {
+                if (liquidGlass) {
+                    GlassSwitch(
+                        checked = skipSilence,
+                        onCheckedChange = onSkipSilenceChange,
+                        backdrop = backdrop,
+                    )
+                } else {
+                    Switch(
+                        checked = skipSilence,
+                        onCheckedChange = onSkipSilenceChange,
+                    )
+                }
+            },
+            onClick = { onSkipSilenceChange(!skipSilence) },
         )
     }
 }
@@ -504,43 +652,77 @@ private fun PlaybackSettingsSection(
 @Composable
 private fun PersonalizationSection(
     iconStyle: IconStyle,
-    onOpenIconPicker: () -> Unit,
+    onSelectStyle: (IconStyle) -> Unit,
 ) {
-    SettingsSection(title = "Logo de la App") {
-        ListItem(
-            headlineContent = { Text("Logo de la app") },
-            supportingContent = {
-                Text(
-                    text = "Estilo actual: ${iconStyle.label}",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+    SettingsSection(title = "Logo") {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            items(
+                items = IconStyle.entries,
+                key = { it.name },
+            ) { style ->
+                LogoOptionItem(
+                    style = style,
+                    selected = style == iconStyle,
+                    onClick = { onSelectStyle(style) },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LogoOptionItem(
+    style: IconStyle,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val borderModifier = if (selected) {
+        Modifier.border(
+            width = 2.dp,
+            color = MaterialTheme.colorScheme.primary,
+            shape = RoundedCornerShape(18.dp),
+        )
+    } else {
+        Modifier
+    }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .width(80.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp, horizontal = 2.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = borderModifier.padding(3.dp),
+        ) {
+            Image(
+                painter = painterResource(style.preview),
+                contentDescription = style.label,
+                modifier = Modifier
+                    .size(58.dp)
+                    .clip(RoundedCornerShape(15.dp)),
+            )
+        }
+
+        Text(
+            text = style.label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
             },
-            leadingContent = {
-                Box(
-                    modifier = Modifier.width(48.dp).fillMaxHeight(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = painterResource(iconStyle.preview),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(12.dp)),
-                    )
-                }
-            },
-            trailingContent = {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier
-                .clip(SectionShape)
-                .clickable(onClick = onOpenIconPicker),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -556,9 +738,9 @@ private fun ExtensionsEntry(
     onOpen: () -> Unit,
 ) {
     SettingsSection(title = "Extensiones") {
-        ListItem(
-            headlineContent = { Text("Extensiones") },
-            supportingContent = {
+        SettingsRow(
+            title = "Extensiones",
+            subtitle = {
                 Text(
                     text = if (repositoryCount == 0 && installedCount == 0) {
                         "Añade un repositorio para instalar proveedores"
@@ -569,20 +751,15 @@ private fun ExtensionsEntry(
                     overflow = TextOverflow.Ellipsis,
                 )
             },
-            leadingContent = {
-                SettingsSolarIcon(R.drawable.solar_plug_circle_bold)
-            },
-            trailingContent = {
+            leading = { SettingsSolarIcon(R.drawable.solar_plug_circle_bold) },
+            trailing = {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier
-                .clip(SectionShape)
-                .clickable(onClick = onOpen),
+            onClick = onOpen,
         )
     }
 }
@@ -600,10 +777,10 @@ private fun DesignSection(
 ) {
     SettingsSection(title = "Diseño") {
         AppStyle.entries.forEach { style ->
-            ListItem(
-                headlineContent = { Text(styleTitle(style)) },
-                supportingContent = { Text(styleDescription(style)) },
-                leadingContent = {
+            SettingsRow(
+                title = styleTitle(style),
+                subtitle = { Text(styleDescription(style)) },
+                leading = {
                     SettingsSolarIcon(
                         when (style) {
                             AppStyle.Material -> R.drawable.solar_palette_2_bold
@@ -612,16 +789,13 @@ private fun DesignSection(
                         },
                     )
                 },
-                trailingContent = {
+                trailing = {
                     RadioButton(
                         selected = style == appStyle,
                         onClick = { onAppStyleChange(style) },
                     )
                 },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                modifier = Modifier
-                    .clip(SectionShape)
-                    .clickable { onAppStyleChange(style) },
+                onClick = { onAppStyleChange(style) },
             )
 
             HorizontalDivider(
@@ -630,10 +804,10 @@ private fun DesignSection(
             )
         }
 
-        ListItem(
-            headlineContent = { Text("Tema de la app") },
-            supportingContent = { Text(themeModeLabel(themeMode)) },
-            leadingContent = {
+        SettingsRow(
+            title = "Tema de la app",
+            subtitle = { Text(themeModeLabel(themeMode)) },
+            leading = {
                 SettingsSolarIcon(
                     when (themeMode) {
                         AppThemeMode.System -> R.drawable.solar_monitor_bold
@@ -642,17 +816,14 @@ private fun DesignSection(
                     },
                 )
             },
-            trailingContent = {
+            trailing = {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier
-                .clip(SectionShape)
-                .clickable(onClick = onOpenThemePicker),
+            onClick = onOpenThemePicker,
         )
     }
 }
@@ -703,23 +874,18 @@ private fun PlayerDesignSection(
     onOpenBackgroundPicker: () -> Unit,
 ) {
     SettingsSection(title = "Diseño del reproductor") {
-        ListItem(
-            headlineContent = { Text("Estilo del fondo") },
-            supportingContent = { Text(backgroundStyleLabel(backgroundStyle)) },
-            leadingContent = {
-                SettingsSolarIcon(R.drawable.solar_gallery_wide_bold)
-            },
-            trailingContent = {
+        SettingsRow(
+            title = "Estilo del fondo",
+            subtitle = { Text(backgroundStyleLabel(backgroundStyle)) },
+            leading = { SettingsSolarIcon(R.drawable.solar_gallery_wide_bold) },
+            trailing = {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier
-                .clip(SectionShape)
-                .clickable(onClick = onOpenBackgroundPicker),
+            onClick = onOpenBackgroundPicker,
         )
     }
 }
@@ -727,9 +893,7 @@ private fun PlayerDesignSection(
 /** Nivel de animación de las letras. */
 private fun lyricsAnimationLabel(level: LyricAnimationLevel): String = when (level) {
     LyricAnimationLevel.Simple -> "Simple"
-
     LyricAnimationLevel.Normal -> "Normal"
-
     LyricAnimationLevel.Exaggerated -> "Exagerada"
 }
 
@@ -747,12 +911,10 @@ private fun LyricsSection(
      * de Material sin ruido.
      */
     SettingsSection(title = "Letras") {
-        ListItem(
-            headlineContent = { Text("Animación de letras") },
-            leadingContent = {
-                SettingsSolarIcon(R.drawable.solar_text_square_bold)
-            },
-            supportingContent = {
+        SettingsRow(
+            title = "Animación de letras",
+            leading = { SettingsSolarIcon(R.drawable.solar_text_square_bold) },
+            subtitle = {
                 Column {
                     Text(lyricsAnimationLabel(animationLevel))
 
@@ -801,8 +963,6 @@ private fun LyricsSection(
                     }
                 }
             },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier.clip(SectionShape),
         )
     }
 }
@@ -824,14 +984,12 @@ private fun StorageSection(
     onOpenCachePicker: () -> Unit,
     onOpenStoredLyrics: () -> Unit,
 ) {
-    //Almacenamiento
+    // Almacenamiento
     SettingsSection(title = "Almacenamiento") {
-        ListItem(
-            headlineContent = { Text("Excluir carpetas de audio") },
-            leadingContent = {
-                SettingsSolarIcon(R.drawable.solar_folder_open_bold)
-            },
-            supportingContent = {
+        SettingsRow(
+            title = "Excluir carpetas de audio",
+            leading = { SettingsSolarIcon(R.drawable.solar_folder_open_bold) },
+            subtitle = {
                 Text(
                     if (totalFolders == 0) {
                         "Todavía no hay carpetas leídas"
@@ -840,17 +998,14 @@ private fun StorageSection(
                     },
                 )
             },
-            trailingContent = {
+            trailing = {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier
-                .clip(SectionShape)
-                .clickable(onClick = onOpenFolderPicker),
+            onClick = onOpenFolderPicker,
         )
 
         HorizontalDivider(
@@ -858,36 +1013,25 @@ private fun StorageSection(
             color = MaterialTheme.colorScheme.outlineVariant,
         )
 
-        ListItem(
-            headlineContent = { Text("Ocultar sonidos del sistema") },
-            leadingContent = {
-                SettingsSolarIcon(R.drawable.solar_volume_cross_bold)
-            },
-            supportingContent = {
-                Text(
-                    "Oculta sonidos de el sistema",
-                )
-            },
-            trailingContent = {
+        SettingsRow(
+            title = "Ocultar sonidos del sistema",
+            leading = { SettingsSolarIcon(R.drawable.solar_volume_cross_bold) },
+            subtitle = { Text("Oculta sonidos de el sistema") },
+            trailing = {
                 if (liquidGlass) {
                     GlassSwitch(
                         checked = filterSystemSounds,
                         onCheckedChange = onFilterSystemSoundsChange,
                         backdrop = backdrop,
-                        modifier = Modifier.padding(top = 2.dp)
                     )
                 } else {
                     Switch(
                         checked = filterSystemSounds,
                         onCheckedChange = onFilterSystemSoundsChange,
-                        modifier = Modifier.padding(top = 2.dp)
                     )
                 }
             },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier
-                .clip(SectionShape)
-                .clickable { onFilterSystemSoundsChange(!filterSystemSounds) },
+            onClick = { onFilterSystemSoundsChange(!filterSystemSounds) },
         )
 
         HorizontalDivider(
@@ -895,18 +1039,16 @@ private fun StorageSection(
             color = MaterialTheme.colorScheme.outlineVariant,
         )
 
-        ListItem(
-            headlineContent = { Text("Leer carpetas") },
-            leadingContent = {
-                SettingsSolarIcon(R.drawable.solar_refresh_bold)
-            },
-            supportingContent = {
+        SettingsRow(
+            title = "Leer carpetas",
+            leading = { SettingsSolarIcon(R.drawable.solar_refresh_bold) },
+            subtitle = {
                 Text(
                     "Vuelve a leer el teléfono: encuentra audios nuevos y " +
-                        "respeta las carpetas excluidas.",
+                            "respeta las carpetas excluidas.",
                 )
             },
-            trailingContent = {
+            trailing = {
                 if (isScanning) {
                     CircularProgressIndicator(
                         strokeWidth = 2.dp,
@@ -920,10 +1062,8 @@ private fun StorageSection(
                     )
                 }
             },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier
-                .clip(SectionShape)
-                .clickable(enabled = !isScanning, onClick = onRescan),
+            enabled = !isScanning,
+            onClick = onRescan,
         )
 
         HorizontalDivider(
@@ -931,28 +1071,23 @@ private fun StorageSection(
             color = MaterialTheme.colorScheme.outlineVariant,
         )
 
-        ListItem(
-            headlineContent = { Text("Caché de reproducción") },
-            leadingContent = {
-                SettingsSolarIcon(R.drawable.solar_database_bold)
-            },
-            supportingContent = {
+        SettingsRow(
+            title = "Caché de reproducción",
+            leading = { SettingsSolarIcon(R.drawable.solar_database_bold) },
+            subtitle = {
                 Text(
                     "Actualmente $cacheUsageLabel · " +
-                        "Máximo ${LioraPrefs.cacheSizeLabel(cacheMaxMb)}",
+                            "Máximo ${LioraPrefs.cacheSizeLabel(cacheMaxMb)}",
                 )
             },
-            trailingContent = {
+            trailing = {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier
-                .clip(SectionShape)
-                .clickable(onClick = onOpenCachePicker),
+            onClick = onOpenCachePicker,
         )
 
         HorizontalDivider(
@@ -960,32 +1095,28 @@ private fun StorageSection(
             color = MaterialTheme.colorScheme.outlineVariant,
         )
 
-        ListItem(
-            headlineContent = { Text("Letras guardadas") },
-            leadingContent = {
-                SettingsSolarIcon(R.drawable.solar_music_note_2_bold)
-            },
-            supportingContent = {
+        SettingsRow(
+            title = "Letras guardadas",
+            leading = { SettingsSolarIcon(R.drawable.solar_music_note_2_bold) },
+            subtitle = {
                 Text(
                     if (storedLyricsCount == 0) {
                         "Todavía no hay ninguna letra guardada"
                     } else {
                         "$storedLyricsCount canciones con su letra · " +
-                            "Toca para borrarlas"
+                                "Toca para borrarlas"
                     },
                 )
             },
-            trailingContent = {
+            trailing = {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier
-                .clip(SectionShape)
-                .clickable(enabled = storedLyricsCount > 0, onClick = onOpenStoredLyrics),
+            enabled = storedLyricsCount > 0,
+            onClick = onOpenStoredLyrics,
         )
     }
 }
@@ -1004,7 +1135,7 @@ private fun FolderPicker(
 ) {
     Text(
         text = "Elige qué carpetas puede reproducir Liora. Las que apagues no " +
-            "aparecen en las listas ni entran en la cola de reproducción.",
+                "aparecen en las listas ni entran en la cola de reproducción.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
@@ -1026,18 +1157,18 @@ private fun FolderPicker(
         folders.forEachIndexed { index, folder ->
             val enabled = folder.path !in excludedFolders
 
-            ListItem(
-                headlineContent = { Text(folder.name) },
-                supportingContent = {
+            SettingsRow(
+                title = folder.name,
+                subtitle = {
                     Text(
                         text = "${folder.songCount} " +
-                            "${if (folder.songCount == 1) "canción" else "canciones"} · " +
-                            prettyPath(folder.path),
+                                "${if (folder.songCount == 1) "canción" else "canciones"} · " +
+                                prettyPath(folder.path),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 },
-                trailingContent = {
+                trailing = {
                     if (liquidGlass) {
                         GlassSwitch(
                             checked = enabled,
@@ -1051,10 +1182,7 @@ private fun FolderPicker(
                         )
                     }
                 },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                modifier = Modifier
-                    .clip(SectionShape)
-                    .clickable { onToggle(folder.path, enabled) },
+                onClick = { onToggle(folder.path, enabled) },
             )
 
             if (index != folders.lastIndex) {
@@ -1088,7 +1216,7 @@ private fun CacheSizeDialog(
             Column {
                 Text(
                     text = "Máximo de espacio que Liora puede usar para copias " +
-                        "temporales de la música. Ahora mismo ocupa $usageLabel.",
+                            "temporales de la música. Ahora mismo ocupa $usageLabel.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1134,7 +1262,7 @@ private fun ThemeModeDialog(
             Column {
                 Text(
                     text = "Elige si Liora sigue el modo del teléfono o si se ve " +
-                        "siempre clara u oscura.",
+                            "siempre clara u oscura.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1238,22 +1366,12 @@ private fun SettingsSolarIcon(
     iconRes: Int,
     modifier: Modifier = Modifier,
 ) {
-    // ListItem usa alturas distintas según el texto. El icono ocupa una ranura
-    // que llena esa altura y se centra, en vez de quedar anclado arriba.
-    Box(
-        modifier = Modifier
-            .width(48.dp)
-            .fillMaxHeight()
-            .then(modifier),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-        )
-    }
+    Icon(
+        painter = painterResource(iconRes),
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = modifier.size(24.dp),
+    )
 }
 
 @Composable
@@ -1262,14 +1380,10 @@ private fun AboutSection(
     onOpenRepository: () -> Unit,
 ) {
     SettingsSection(title = "Acerca de") {
-        ListItem(
-            headlineContent = { Text("Versión") },
-            supportingContent = { Text(versionName) },
-            leadingContent = {
-                SettingsSolarIcon(R.drawable.solar_info_square_bold)
-            },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier.clip(SectionShape),
+        SettingsRow(
+            title = "Versión",
+            subtitle = { Text(versionName) },
+            leading = { SettingsSolarIcon(R.drawable.solar_info_square_bold) },
         )
 
         HorizontalDivider(
@@ -1277,14 +1391,10 @@ private fun AboutSection(
             color = MaterialTheme.colorScheme.outlineVariant,
         )
 
-        ListItem(
-            headlineContent = { Text("Licencia") },
-            supportingContent = { Text("AGPL-3.0 · software libre") },
-            leadingContent = {
-                SettingsSolarIcon(R.drawable.solar_file_text_bold)
-            },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier.clip(SectionShape),
+        SettingsRow(
+            title = "Licencia",
+            subtitle = { Text("AGPL-3.0 · software libre") },
+            leading = { SettingsSolarIcon(R.drawable.solar_file_text_bold) },
         )
 
         HorizontalDivider(
@@ -1292,14 +1402,10 @@ private fun AboutSection(
             color = MaterialTheme.colorScheme.outlineVariant,
         )
 
-        ListItem(
-            headlineContent = { Text("Iconos") },
-            supportingContent = { Text("Solar Icons · 480 Design · CC BY 4.0") },
-            leadingContent = {
-                SettingsSolarIcon(R.drawable.solar_palette_2_bold)
-            },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier.clip(SectionShape),
+        SettingsRow(
+            title = "Iconos",
+            subtitle = { Text("Solar Icons · 480 Design · CC BY 4.0") },
+            leading = { SettingsSolarIcon(R.drawable.solar_palette_2_bold) },
         )
 
         HorizontalDivider(
@@ -1307,23 +1413,18 @@ private fun AboutSection(
             color = MaterialTheme.colorScheme.outlineVariant,
         )
 
-        ListItem(
-            headlineContent = { Text("Repositorio") },
-            supportingContent = { Text("github.com/Slourzz/Liora") },
-            leadingContent = {
-                SettingsSolarIcon(R.drawable.solar_code_square_bold)
-            },
-            trailingContent = {
+        SettingsRow(
+            title = "Repositorio",
+            subtitle = { Text("github.com/Slourzz/Liora") },
+            leading = { SettingsSolarIcon(R.drawable.solar_code_square_bold) },
+            trailing = {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier
-                .clip(SectionShape)
-                .clickable(onClick = onOpenRepository),
+            onClick = onOpenRepository,
         )
     }
 }
@@ -1362,7 +1463,7 @@ private fun IconPicker(
 ) {
     Text(
         text = "Elige cómo quieres que se vea Liora en tu launcher. " +
-            "Algunos lanzadores tardan unos segundos en refrescar el icono.",
+                "Algunos lanzadores tardan unos segundos en refrescar el icono.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
@@ -1420,7 +1521,6 @@ private fun IconRow(
                     text = style.label,
                     style = MaterialTheme.typography.titleSmall,
                 )
-
             }
             if (selected) {
                 Icon(

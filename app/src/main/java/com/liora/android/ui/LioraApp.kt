@@ -271,6 +271,8 @@ private fun LioraAppContent(
     val youtubeLoginRequest by viewModel.youtubeLoginRequest.collectAsState()
     val youtubeLoginError by viewModel.youtubeLoginError.collectAsState()
     val youtubeLoginValidating by viewModel.youtubeLoginValidating.collectAsState()
+    val isMixing by viewModel.isMixing.collectAsState()
+    val mixVisualState by viewModel.mixVisualState.collectAsState()
     val downloadSnackbar = remember { SnackbarHostState() }
 
     // El permiso de notificaciones se pide al empezar la primera descarga, no
@@ -546,6 +548,12 @@ private fun LioraAppContent(
                     hazeState = hazeState,
                     bottomPadding = bottomPadding,
                     collapseConnection = collapseController.nestedScrollConnection,
+                    autoMix = viewModel.autoMix.value,
+                    onAutoMixChange = viewModel::setAutoMix,
+                    smartFadeEnabled = viewModel.smartFadeEnabled.value,
+                    onSmartFadeEnabledChange = viewModel::setSmartFadeEnabled,
+                    skipSilence = viewModel.skipSilence.value,
+                    onSkipSilenceChange = viewModel::setSkipSilence,
                 )
             }
         }
@@ -554,353 +562,358 @@ private fun LioraAppContent(
         // lienzo: la barra se apaga bajo el panel y el panel la releva.
         if (youtubeLoginReq == null) {
             Box(modifier = Modifier.fillMaxSize()) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        // La franja inferior (navegación + barra) va por encima
-                        // del reproductor: así se la ve bajar y apagarse durante
-                        // el despliegue, como en Apple Music, y la superficie que
-                        // se recolorea es la suya.
-                        .zIndex(if (liquidGlass) 9f else 10.5f)
-                        .fillMaxWidth()
-                        .height(
-                            if (liquidGlass) {
-                                if (hasSong) BottomAreaWithPlayerHeight else NavBarAreaHeight
+                Box(modifier = Modifier.fillMaxSize()) {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            // La franja inferior (navegación + barra) va por encima
+                            // del reproductor: así se la ve bajar y apagarse durante
+                            // el despliegue, como en Apple Music, y la superficie que
+                            // se recolorea es la suya.
+                            .zIndex(if (liquidGlass) 9f else 10.5f)
+                            .fillMaxWidth()
+                            .height(
+                                if (liquidGlass) {
+                                    if (hasSong) BottomAreaWithPlayerHeight else NavBarAreaHeight
+                                } else {
+                                    // En modo simple el bloque es la suma de sus piezas (la
+                                    // navegación ya incluye su inset de gestos).
+                                    navigationBarInsets +
+                                            if (hasSong) SimpleBottomAreaWithPlayerHeight else SimpleNavBarHeight
+                                },
+                            ),
+                    ) {
+                        // Sigue al dedo mientras se hace scroll y se asienta con un muelle.
+                        // El morph del área inferior es exclusivo del cristal líquido: en
+                        // modo simple (Haze) las barras quedan pegadas y no se anima nada.
+                        val collapseState = animateFloatAsState(
+                            targetValue = if (hasSong && liquidGlass) collapseController.target else 0f,
+                            animationSpec = if (collapseController.directManipulation) {
+                                snap()
                             } else {
-                                // En modo simple el bloque es la suma de sus piezas (la
-                                // navegación ya incluye su inset de gestos).
-                                navigationBarInsets +
-                                        if (hasSong) SimpleBottomAreaWithPlayerHeight else SimpleNavBarHeight
-                            },
-                        ),
-                ) {
-                    // Sigue al dedo mientras se hace scroll y se asienta con un muelle.
-                    // El morph del área inferior es exclusivo del cristal líquido: en
-                    // modo simple (Haze) las barras quedan pegadas y no se anima nada.
-                    val collapseState = animateFloatAsState(
-                        targetValue = if (hasSong && liquidGlass) collapseController.target else 0f,
-                        animationSpec = if (collapseController.directManipulation) {
-                            snap()
-                        } else {
-                            spring(
-                                dampingRatio = .82f,
-                                stiffness = 430f,
-                                visibilityThreshold = .001f,
-                            )
-                        },
-                        label = "colapso del area inferior",
-                    )
-                    val collapse = collapseState.value
-
-                    val density = LocalDensity.current
-                    // El círculo se centra en la franja de navegación, que va pegada al
-                    // borde inferior con su inset de gestos: su centro queda a
-                    // margen + media píldora + inset del borde de abajo. El mini
-                    // reproductor tiene que caer en esa misma fila, así que baja
-                    // (alto del área - centro de la franja - medio reproductor).
-                    val navRowCenter =
-                        LiquidNavBarPadding + LiquidNavBarHeight / 2 + navigationBarInsets
-                    val collapseDrop = (
-                            BottomAreaWithPlayerHeight - navRowCenter - MiniPlayerCollapsedHeight / 2
-                            ).coerceAtLeast(0.dp)
-                    // Al comprimirse, la navegación se abre hacia los bordes (con el
-                    // mismo margen que usa la barra), así que el mini reproductor
-                    // arranca donde termina el círculo y acaba donde empieza la
-                    // búsqueda: los tres comparten fila y respiro.
-                    val sideInset = if (liquidGlass) {
-                        (
-                                navBarSidePadding(collapse) + LiquidNavBarCollapsedSize +
-                                        LiquidNavBarCollapsedGap - MiniPlayerSidePadding
-                                ) * collapse
-                    } else {
-                        0.dp
-                    }
-                    val sideInsetPx = with(density) { sideInset.toPx() }
-                    val collapseDropPx = with(density) {
-                        (if (liquidGlass) collapseDrop else 0.dp).toPx()
-                    }
-                    val expandedDropPx = with(density) { 12.dp.toPx() }
-                    val miniPlayerWidth = (maxWidth - sideInset * 2).coerceAtLeast(1.dp)
-
-                    // Cuánto baja la franja de navegación al abrirse el
-                    // reproductor: su propia altura con su inset de gestos.
-                    val navSlidePx = with(density) {
-                        if (liquidGlass) {
-                            (LiquidNavBarPadding + LiquidNavBarHeight + navigationBarInsets).toPx()
-                        } else {
-                            (SimpleNavBarHeight + navigationBarInsets).toPx()
-                        }
-                    }
-
-                    // La navegación acompaña al gesto, como en Apple Music: el
-                    // panel la empuja hacia abajo (recorre su alto en la primera
-                    // mitad del despliegue) y se apaga antes de llegar abajo.
-                    // Va por encima del reproductor para que se la vea caer, y
-                    // por debajo de la barra del mini.
-                    val navSlide = if (liquidGlass) {
-                        Modifier
-                    } else {
-                        Modifier
-                            .zIndex(10.5f)
-                            .graphicsLayer {
-                                val unfold = playerUnfold.value
-                                translationY = navSlidePx * (unfold / 0.5f).coerceIn(0f, 1f)
-                                alpha = (1f - unfold / 0.25f).coerceIn(0f, 1f)
-                            }
-                    }
-
-                    if (liquidGlass) {
-                        LiquidGlassNavBar(
-                            selected = selectedTab,
-                            onSelect = onSelect,
-                            backdrop = backdrop,
-                            onSearchClick = { searchOpen = true },
-                            searchSelected = searchOpen,
-                            collapseProgress = collapse,
-                            onExpandBottomArea = collapseController::expand,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .then(navSlide),
-                        )
-                    } else {
-                        SimpleNavBar(
-                            selected = selectedTab,
-                            onSelect = onSelect,
-                            onSearchClick = { searchOpen = true },
-                            searchSelected = searchOpen,
-                            hazeState = hazeState,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .then(navSlide),
-                        )
-                    }
-
-                    currentSong?.let { song ->
-                        // La barra se retira cuando el reproductor toma la pantalla;
-                        // al cerrar vuelve, deslizándose desde el propio reproductor.
-                        AnimatedVisibility(
-                            // Mantiene la barra visible hasta que el destino del
-                            // vuelo esté medido. Así no desaparece la portada antes
-                            // de que exista la copia compartida.
-                            visible = !playerOpen || miniDragging || !playerFullyExpanded,
-                            // El cierre del panel ya conduce la entrada: la barra
-                            // aparece en el mismo punto en el que aterriza la portada.
-                            enter = if (playerOpen || returningToMini) {
-                                EnterTransition.None
-                            } else {
-                                fadeIn(
-                                    animationSpec = tween(
-                                        durationMillis = 220,
-                                        delayMillis = 40,
-                                        easing = FastOutSlowInEasing,
-                                    ),
+                                spring(
+                                    dampingRatio = .82f,
+                                    stiffness = 430f,
+                                    visibilityThreshold = .001f,
                                 )
                             },
-                            exit = fadeOut(
-                                animationSpec = tween(
-                                    durationMillis = 120,
-                                    easing = FastOutSlowInEasing,
-                                ),
-                            ),
-                            modifier = if (liquidGlass) {
-                                Modifier
-                                    .width(miniPlayerWidth)
-                                    .graphicsLayer {
-                                        val progress = collapseState.value
-                                        translationX = sideInsetPx
-                                        translationY = expandedDropPx * (1f - progress) +
-                                                collapseDropPx * progress
-                                    }
-                                    .zIndex(11f)
+                            label = "colapso del area inferior",
+                        )
+                        val collapse = collapseState.value
+
+                        val density = LocalDensity.current
+                        // El círculo se centra en la franja de navegación, que va pegada al
+                        // borde inferior con su inset de gestos: su centro queda a
+                        // margen + media píldora + inset del borde de abajo. El mini
+                        // reproductor tiene que caer en esa misma fila, así que baja
+                        // (alto del área - centro de la franja - medio reproductor).
+                        val navRowCenter =
+                            LiquidNavBarPadding + LiquidNavBarHeight / 2 + navigationBarInsets
+                        val collapseDrop = (
+                                BottomAreaWithPlayerHeight - navRowCenter -
+                                        MiniPlayerCollapsedHeight / 2
+                                ).coerceAtLeast(0.dp)
+                        // Al comprimirse, la navegación se abre hacia los bordes (con el
+                        // mismo margen que usa la barra), así que el mini reproductor
+                        // arranca donde termina el círculo y acaba donde empieza la
+                        // búsqueda: los tres comparten fila y respiro.
+                        val sideInset = if (liquidGlass) {
+                            (
+                                    navBarSidePadding(collapse) + LiquidNavBarCollapsedSize +
+                                            LiquidNavBarCollapsedGap - MiniPlayerSidePadding
+                                    ) * collapse
+                        } else {
+                            0.dp
+                        }
+                        val sideInsetPx = with(density) { sideInset.toPx() }
+                        val collapseDropPx = with(density) {
+                            (if (liquidGlass) collapseDrop else 0.dp).toPx()
+                        }
+                        val expandedDropPx = with(density) { 12.dp.toPx() }
+                        val miniPlayerWidth = (maxWidth - sideInset * 2).coerceAtLeast(1.dp)
+
+                        // Cuánto baja la franja de navegación al abrirse el
+                        // reproductor: su propia altura con su inset de gestos.
+                        val navSlidePx = with(density) {
+                            if (liquidGlass) {
+                                (LiquidNavBarPadding + LiquidNavBarHeight + navigationBarInsets).toPx()
                             } else {
-                                // Pegada a la navegación: ocupa todo el ancho y reposa
-                                // justo encima, porque el área mide la suma de las dos.
-                                // Va por encima del reproductor que sube, como la barra
-                                // de Apple Music, y se apaga cuando el panel la tapa.
-                                Modifier
-                                    .fillMaxWidth()
-                                    .zIndex(if (playerOpen && coverFlightReady) 9.5f else 11f)
-                            },
-                        ) {
-                            MiniPlayer(
-                                song = song,
-                                previousSong = neighbors.previous,
-                                nextSong = neighbors.next,
-                                playWhenReady = playWhenReady,
-                                streamMatch = streamMatch?.track,
-                                onPlayStream = { viewModel.playStreamOf(song) },
-                                progressFraction = playbackProgress.fraction,
-                                collapseProgress = collapse,
-                                onTogglePlay = { viewModel.togglePlayPause() },
-                                onPrevious = { viewModel.skipToPrevious() },
-                                onPreviousSong = { viewModel.skipToPreviousSong() },
-                                onNext = { viewModel.skipToNext() },
-                                onOpenFromTap = {
-                                    if (!playerOpen) {
-                                        returningToMini = false
-                                        coverFlightReady = false
-                                        playerOpen = true
-                                        playerScope.launch {
-                                            playerUnfold.animateTo(1f, PlayerPanelSpec)
-                                        }
-                                    }
-                                },
-                                onOpenDragStart = {
-                                    // El reproductor nace ya con el panel en su
-                                    // sitio: desde el primer tramo el dedo manda.
-                                    returningToMini = false
-                                    coverFlightReady = false
-                                    if (!playerOpen) playerOpen = true
-                                    miniDragging = true
-                                },
-                                onOpenDrag = { dy ->
-                                    // Subir la altura entera de la barra despliega
-                                    // el panel entero, como en Apple Music.
-                                    val range = if (miniTopPx > 1f) miniTopPx else 2000f
-                                    playerScope.launch {
-                                        playerUnfold.snapTo(
-                                            (playerUnfold.value - dy / range).coerceIn(0f, 1f),
-                                        )
-                                    }
-                                },
-                                onOpenDragEnd = { velocityY ->
-                                    val range = if (miniTopPx > 1f) miniTopPx else 2000f
-                                    val targetOpen = when {
-                                        velocityY < -1_200f -> true
-                                        velocityY > 1_200f -> false
-                                        else -> playerUnfold.value >= 0.45f
-                                    }
-                                    val normalizedVelocity = (-velocityY / range).coerceIn(-3f, 3f)
-                                    if (targetOpen) {
-                                        miniDragging = false
-                                        playerScope.launch {
-                                            playerUnfold.animateTo(
-                                                targetValue = 1f,
-                                                animationSpec = PlayerPanelSpec,
-                                                initialVelocity = normalizedVelocity,
-                                            )
-                                        }
-                                    } else {
-                                        // Vuelve a su sitio: el panel baja y, ya
-                                        // invisible, la barra se rearma sola.
-                                        playerScope.launch {
-                                            playerUnfold.animateTo(
-                                                targetValue = 1f,
-                                                animationSpec = PlayerPanelSpec,
-                                                initialVelocity = normalizedVelocity,
-                                            )
-                                            returningToMini = true
-                                            playerOpen = false
-                                            miniDragging = false
-                                        }
-                                    }
-                                },
-                                liquidGlass = liquidGlass,
+                                (SimpleNavBarHeight + navigationBarInsets).toPx()
+                            }
+                        }
+
+                        // La navegación acompaña al gesto, como en Apple Music: el
+                        // panel la empuja hacia abajo (recorre su alto en la primera
+                        // mitad del despliegue) y se apaga antes de llegar abajo.
+                        // Va por encima del reproductor para que se la vea caer, y
+                        // por debajo de la barra del mini.
+                        val navSlide = if (liquidGlass) {
+                            Modifier
+                        } else {
+                            Modifier
+                                .zIndex(10.5f)
+                                .graphicsLayer {
+                                    val unfold = playerUnfold.value
+                                    translationY = navSlidePx * (unfold / 0.5f).coerceIn(0f, 1f)
+                                    alpha = (1f - unfold / 0.25f).coerceIn(0f, 1f)
+                                }
+                        }
+
+                        if (liquidGlass) {
+                            LiquidGlassNavBar(
+                                selected = selectedTab,
+                                onSelect = onSelect,
                                 backdrop = backdrop,
+                                onSearchClick = { searchOpen = true },
+                                searchSelected = searchOpen,
+                                collapseProgress = collapse,
+                                onExpandBottomArea = collapseController::expand,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .then(navSlide),
+                            )
+                        } else {
+                            SimpleNavBar(
+                                selected = selectedTab,
+                                onSelect = onSelect,
+                                onSearchClick = { searchOpen = true },
+                                searchSelected = searchOpen,
                                 hazeState = hazeState,
                                 modifier = Modifier
-                                    .onGloballyPositioned { coords ->
-                                        // Dónde reposa la barra: es la altura desde
-                                        // la que arranca el despliegue del reproductor.
-                                        if (coords.positionInRoot().y > 0f) {
-                                            miniTopPx = coords.positionInRoot().y
-                                        }
-                                    },
-                                artworkModifier = Modifier
-                                    // La portada de la barra se mide para que la
-                                    // copia que vuela sepa de dónde sale; en
-                                    // cuanto la copia queda encima (idéntica, al
-                                    // mismo píxel) la de la barra se apaga, para
-                                    // que nunca haya dos portadas a la vez.
-                                    .graphicsLayer {
-                                        // Solo se oculta cuando la copia compartida
-                                        // ya tiene un destino válido y se dibuja encima.
-                                        alpha = if (playerOpen && coverFlightReady) 0f else 1f
-                                    }
-                                    .onGloballyPositioned { coords ->
-                                        if (coords.size.width > 0) {
-                                            playerDock.reportMiniArtwork(coords)
-                                        }
-                                    },
+                                    .align(Alignment.BottomCenter)
+                                    .then(navSlide),
                             )
                         }
-                    }
-                }
 
-                // Reproductor completo: se despliega desde la barra del mini
-                // reproductor y, al cerrar, recorre el camino a la inversa.
-                AnimatedVisibility(
-                    visible = playerOpen && currentSong != null,
-                    enter = EnterTransition.None,
-                    // El recorrido vertical lo conduce `unfold`; al llegar al
-                    // mini solo hace falta retirar el resto del panel sin retraso.
-                    exit = fadeOut(
-                        animationSpec = tween(
-                            durationMillis = 120,
-                            easing = FastOutSlowInEasing,
+                        currentSong?.let { song ->
+                            // La barra se retira cuando el reproductor toma la pantalla;
+                            // al cerrar vuelve, deslizándose desde el propio reproductor.
+                            AnimatedVisibility(
+                                // Mantiene la barra visible hasta que el destino del
+                                // vuelo esté medido. Así no desaparece la portada antes
+                                // de que exista la copia compartida.
+                                visible = !playerOpen || miniDragging || !playerFullyExpanded,
+                                // El cierre del panel ya conduce la entrada: la barra
+                                // aparece en el mismo punto en el que aterriza la portada.
+                                enter = if (playerOpen || returningToMini) {
+                                    EnterTransition.None
+                                } else {
+                                    fadeIn(
+                                        animationSpec = tween(
+                                            durationMillis = 220,
+                                            delayMillis = 40,
+                                            easing = FastOutSlowInEasing,
+                                        ),
+                                    )
+                                },
+                                exit = fadeOut(
+                                    animationSpec = tween(
+                                        durationMillis = 120,
+                                        easing = FastOutSlowInEasing,
+                                    ),
+                                ),
+                                modifier = if (liquidGlass) {
+                                    Modifier
+                                        .width(miniPlayerWidth)
+                                        .graphicsLayer {
+                                            val progress = collapseState.value
+                                            translationX = sideInsetPx
+                                            translationY = expandedDropPx * (1f - progress) +
+                                                    collapseDropPx * progress
+                                        }
+                                        .zIndex(11f)
+                                } else {
+                                    // Pegada a la navegación: ocupa todo el ancho y reposa
+                                    // justo encima, porque el área mide la suma de las dos.
+                                    // Va por encima del reproductor que sube, como la barra
+                                    // de Apple Music, y se apaga cuando el panel la tapa.
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .zIndex(if (playerOpen && coverFlightReady) 9.5f else 11f)
+                                },
+                            ) {
+                                MiniPlayer(
+                                    song = song,
+                                    previousSong = neighbors.previous,
+                                    nextSong = neighbors.next,
+                                    playWhenReady = playWhenReady,
+                                    streamMatch = streamMatch?.track,
+                                    onPlayStream = { viewModel.playStreamOf(song) },
+                                    progressFraction = playbackProgress.fraction,
+                                    collapseProgress = collapse,
+                                    onTogglePlay = { viewModel.togglePlayPause() },
+                                    onPrevious = { viewModel.skipToPrevious() },
+                                    onPreviousSong = { viewModel.skipToPreviousSong() },
+                                    onNext = { viewModel.skipToNext() },
+                                    onOpenFromTap = {
+                                        if (!playerOpen) {
+                                            returningToMini = false
+                                            coverFlightReady = false
+                                            playerOpen = true
+                                            playerScope.launch {
+                                                playerUnfold.animateTo(1f, PlayerPanelSpec)
+                                            }
+                                        }
+                                    },
+                                    onOpenDragStart = {
+                                        // El reproductor nace ya con el panel en su
+                                        // sitio: desde el primer tramo el dedo manda.
+                                        returningToMini = false
+                                        coverFlightReady = false
+                                        if (!playerOpen) playerOpen = true
+                                        miniDragging = true
+                                    },
+                                    onOpenDrag = { dy ->
+                                        // Subir la altura entera de la barra despliega
+                                        // el panel entero, como en Apple Music.
+                                        val range = if (miniTopPx > 1f) miniTopPx else 2000f
+                                        playerScope.launch {
+                                            playerUnfold.snapTo(
+                                                (playerUnfold.value - dy / range).coerceIn(0f, 1f),
+                                            )
+                                        }
+                                    },
+                                    onOpenDragEnd = { velocityY ->
+                                        val range = if (miniTopPx > 1f) miniTopPx else 2000f
+                                        val targetOpen = when {
+                                            velocityY < -1_200f -> true
+                                            velocityY > 1_200f -> false
+                                            else -> playerUnfold.value >= 0.45f
+                                        }
+                                        val normalizedVelocity = (-velocityY / range).coerceIn(-3f, 3f)
+                                        if (targetOpen) {
+                                            miniDragging = false
+                                            playerScope.launch {
+                                                playerUnfold.animateTo(
+                                                    targetValue = 1f,
+                                                    animationSpec = PlayerPanelSpec,
+                                                    initialVelocity = normalizedVelocity,
+                                                )
+                                            }
+                                        } else {
+                                            // Vuelve a su sitio: el panel baja y, ya
+                                            // invisible, la barra se rearma sola.
+                                            playerScope.launch {
+                                                playerUnfold.animateTo(
+                                                    targetValue = 1f,
+                                                    animationSpec = PlayerPanelSpec,
+                                                    initialVelocity = normalizedVelocity,
+                                                )
+                                                returningToMini = true
+                                                playerOpen = false
+                                                miniDragging = false
+                                            }
+                                        }
+                                    },
+                                    liquidGlass = liquidGlass,
+                                    backdrop = backdrop,
+                                    hazeState = hazeState,
+                                    modifier = Modifier
+                                        .onGloballyPositioned { coords ->
+                                            // Dónde reposa la barra: es la altura desde
+                                            // la que arranca el despliegue del reproductor.
+                                            if (coords.positionInRoot().y > 0f) {
+                                                miniTopPx = coords.positionInRoot().y
+                                            }
+                                        },
+                                    artworkModifier = Modifier
+                                        // La portada de la barra se mide para que la
+                                        // copia que vuela sepa de dónde sale; en
+                                        // cuanto la copia queda encima (idéntica, al
+                                        // mismo píxel) la de la barra se apaga, para
+                                        // que nunca haya dos portadas a la vez.
+                                        .graphicsLayer {
+                                            // Solo se oculta cuando la copia compartida
+                                            // ya tiene un destino válido y se dibuja encima.
+                                            alpha = if (playerOpen && coverFlightReady) 0f else 1f
+                                        }
+                                        .onGloballyPositioned { coords ->
+                                            if (coords.size.width > 0) {
+                                                playerDock.reportMiniArtwork(coords)
+                                            }
+                                        },
+                                    isMixing = isMixing,
+                                )
+                            }
+                        }
+                    }
+
+                    // Reproductor completo: se despliega desde la barra del mini
+                    // reproductor y, al cerrar, recorre el camino a la inversa.
+                    AnimatedVisibility(
+                        visible = playerOpen && currentSong != null,
+                        enter = EnterTransition.None,
+                        // El recorrido vertical lo conduce `unfold`; al llegar al
+                        // mini solo hace falta retirar el resto del panel sin retraso.
+                        exit = fadeOut(
+                            animationSpec = tween(
+                                durationMillis = 120,
+                                easing = FastOutSlowInEasing,
+                            ),
                         ),
-                    ),
-                    modifier = Modifier.zIndex(10f),
-                ) {
-                    currentSong?.let { song ->
-                        LioraFullPlayer(
-                            song = song,
-                            isPlaying = isPlaying,
-                            playWhenReady = playWhenReady,
-                            backgroundStyle = backgroundStyle,
-                            progress = playbackProgress,
-                            queue = queueSongs,
-                            upNextQueue = upNextQueue,
-                            queueCurrentIndex = queueCurrentIndex,
-                            onPlayUpNext = viewModel::playUserQueueItem,
-                            onRemoveUpNext = viewModel::removeFromUserQueue,
-                            onMoveUpNext = viewModel::moveUserQueueItemBy,
-                            onClearUpNext = viewModel::clearUserQueue,
-                            onPlayContextQueueIndex = viewModel::playContextQueueAt,
-                            playlists = playlists,
-                            currentPlaylistTrack = viewModel.currentPlaylistTrack(),
-                            onAddToPlaylists = viewModel::addCurrentSongToPlaylists,
-                            lyrics = lyrics,
-                            lyricsLoading = lyricsLoading,
-                            lyricsAttribution = lyricsAttribution,
-                            lyricsTranslation = lyricsTranslation,
-                            lyricsTranslationVisible = lyricsTranslationVisible,
-                            onToggleLyricsTranslation = viewModel::setLyricsTranslationVisible,
-                            translationError = translationError,
-                            onDismissTranslationError = viewModel::dismissTranslationError,
-                            lyricsAnimationLevel = lyricsAnimationLevel,
-                            shuffleEnabled = shuffleEnabled,
-                            repeatMode = repeatMode,
-                            onClose = {
-                                returningToMini = true
-                                playerOpen = false
-                            },
-                            unfold = playerUnfold,
-                            onPlayPause = { viewModel.togglePlayPause() },
-                            onPrevious = { viewModel.skipToPrevious() },
-                            onNext = { viewModel.skipToNext() },
-                            onSeek = { viewModel.seekTo(it) },
-                            onToggleShuffle = { viewModel.toggleShuffle() },
-                            onCycleRepeat = { viewModel.cycleRepeat() },
-                            onLikeYoutubeTrack = viewModel::likeCurrentYoutubeTrack,
-                            canLikeYoutubeTrack = currentProviderTrack?.providerId == "ytmusic" && youtubeSignedInForPlayer,
-                            youtubeTrackLiked = currentYoutubeLiked,
-                            youtubeLikeBusy = youtubeLikeBusy,
-                            sheetTravelPx = playerSheetTravelPx,
-                            dock = playerDock,
-                            onCoverFlightStateChange = { ready ->
-                                // Una vez lista, permanece así durante todo el
-                                // reproductor; solo playerOpen=false la reinicia.
-                                if (ready) coverFlightReady = true
-                            },
-                            liquidGlass = liquidGlass,
-                            fullBleedArtwork = fullBleedArtwork,
-                            onFullBleedArtworkChange = { value ->
-                                fullBleedArtwork = value
-                                playerUiPrefs.edit().putBoolean("full_bleed_artwork", value).apply()
-                            },
-                        )
+                        modifier = Modifier.zIndex(10f),
+                    ) {
+                        currentSong?.let { song ->
+                            LioraFullPlayer(
+                                song = song,
+                                isPlaying = isPlaying,
+                                playWhenReady = playWhenReady,
+                                backgroundStyle = backgroundStyle,
+                                progress = playbackProgress,
+                                queue = queueSongs,
+                                upNextQueue = upNextQueue,
+                                queueCurrentIndex = queueCurrentIndex,
+                                onPlayUpNext = viewModel::playUserQueueItem,
+                                onRemoveUpNext = viewModel::removeFromUserQueue,
+                                onMoveUpNext = viewModel::moveUserQueueItemBy,
+                                onClearUpNext = viewModel::clearUserQueue,
+                                onPlayContextQueueIndex = viewModel::playContextQueueAt,
+                                playlists = playlists,
+                                currentPlaylistTrack = viewModel.currentPlaylistTrack(),
+                                onAddToPlaylists = viewModel::addCurrentSongToPlaylists,
+                                lyrics = lyrics,
+                                lyricsLoading = lyricsLoading,
+                                lyricsAttribution = lyricsAttribution,
+                                lyricsTranslation = lyricsTranslation,
+                                lyricsTranslationVisible = lyricsTranslationVisible,
+                                onToggleLyricsTranslation = viewModel::setLyricsTranslationVisible,
+                                translationError = translationError,
+                                onDismissTranslationError = viewModel::dismissTranslationError,
+                                lyricsAnimationLevel = lyricsAnimationLevel,
+                                shuffleEnabled = shuffleEnabled,
+                                repeatMode = repeatMode,
+                                isMixing = isMixing,
+                                mixVisualState = mixVisualState,
+                                onClose = {
+                                    returningToMini = true
+                                    playerOpen = false
+                                },
+                                unfold = playerUnfold,
+                                onPlayPause = { viewModel.togglePlayPause() },
+                                onPrevious = { viewModel.skipToPrevious() },
+                                onNext = { viewModel.skipToNext() },
+                                onSeek = { viewModel.seekTo(it) },
+                                onToggleShuffle = { viewModel.toggleShuffle() },
+                                onCycleRepeat = { viewModel.cycleRepeat() },
+                                onLikeYoutubeTrack = viewModel::likeCurrentYoutubeTrack,
+                                canLikeYoutubeTrack = currentProviderTrack?.providerId == "ytmusic" && youtubeSignedInForPlayer,
+                                youtubeTrackLiked = currentYoutubeLiked,
+                                youtubeLikeBusy = youtubeLikeBusy,
+                                sheetTravelPx = playerSheetTravelPx,
+                                dock = playerDock,
+                                onCoverFlightStateChange = { ready ->
+                                    // Una vez lista, permanece así durante todo el
+                                    // reproductor; solo playerOpen=false la reinicia.
+                                    if (ready) coverFlightReady = true
+                                },
+                                liquidGlass = liquidGlass,
+                                fullBleedArtwork = fullBleedArtwork,
+                                onFullBleedArtworkChange = { value ->
+                                    fullBleedArtwork = value
+                                    playerUiPrefs.edit().putBoolean("full_bleed_artwork", value).apply()
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -912,7 +925,5 @@ private fun LioraAppContent(
                 .align(Alignment.BottomCenter)
                 .padding(bottom = bottomPadding + 12.dp),
         )
-
-    }
     }
 }
