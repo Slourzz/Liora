@@ -14,7 +14,7 @@
 
 <div align="center">
 
-<img src="./github-assets/preview.png" alt="Banner de Liora" width="100%" />
+<img src="./github-assets/previewES.png" alt="Banner de Liora" width="100%" />
 
 <h1><a id="caracteristicas"></a>Características</h1>
 
