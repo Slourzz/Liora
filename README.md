@@ -2,18 +2,11 @@
 
 <img src="./github-assets/LioraLogo.png" alt="Liora app icon" width="500" />
 
-# Liora Music
-
 ### Minimalist YouTube Music & Local Client
 
-<br/>
+English · [Español](README_ES.md)
 
-[![Latest release](https://img.shields.io/github/v/release/Slourzz/Liora?style=for-the-badge&labelColor=0d1117)](https://github.com/Slourzz/Liora/releases)
-[![License](https://img.shields.io/github/license/Slourzz/Liora?style=for-the-badge&labelColor=0d1117)](https://github.com/Slourzz/Liora/blob/main/LICENSE)
-
-<br/>
-
-[**Download**](#download) · [**Features**](#features) · [**Contributing**](#contributing) · [**Disclaimer**](#disclaimer)
+[**Download**](https://github.com/Slourzz/Liora/releases) · [**Features**](#features) · [**Contributing**](#contributing) · [**Discord**](https://discord.gg/nUNE9N5bNA) · [**Disclaimer**](#disclaimer)
 
 </div>
 
@@ -60,6 +53,44 @@
 </table>
 
 </div>
+
+## FAQ
+
+<details>
+<summary><strong>Is it safe to sign in with my YouTube / Spotify account?</strong></summary>
+
+Yes. Liora only obtains the web session token when you sign in through the app; your password is never stored.
+
+</details>
+
+<details>
+<summary><strong>Do I have to sign in to use the app?</strong></summary>
+
+No. Even without signing in, Liora handles song playback and search. Sign in only if you want to sync your YouTube Music / Spotify library or use Spotify Canvas.
+
+</details>
+
+<details>
+<summary><strong>Is Liora available for iOS?</strong></summary>
+
+No, it is only available for Android for now.
+
+</details>
+
+<details>
+<summary><strong>The app feels laggy or runs poorly, what should I do?</strong></summary>
+
+Send your report to our [Discord server](https://discord.gg/nUNE9N5bNA). Keep in mind that Liora is still in beta, so you may experience some performance issues.
+
+</details>
+
+<details>
+<summary><strong>Why isn't Liquid Glass turning on?</strong></summary>
+
+This may be because your Android version doesn't meet the requirements or your device has hardware limitations.
+
+</details>
+
 ## Contributing
 
 Anyone is welcome to contribute to **Liora Music**! Whether it's bug fixes, UI refinements, translations, or new features:
@@ -72,8 +103,8 @@ Have ideas or want to discuss development? Join our [Discord server](https://dis
 
 ## Acknowledgments
 
-- [Spicy Lyrics](https://github.com/Spikerko/spicy-lyrics) — Expressive animated lyrics engine.
-- [AppleMusic-like Lyrics (AMLL)](https://github.com/amll-dev/applemusic-like-lyrics/tree/main) — Synchronized lyrics rendering.
+- [Spicy Lyrics](https://github.com/Spikerko/spicy-lyrics) — Animated synchronized lyrics engine
+- [AppleMusic-like Lyrics (AMLL)](https://github.com/amll-dev/applemusic-like-lyrics/tree/main) — Apple Music-style synchronized lyrics engine
 
 ## Disclaimer
 
