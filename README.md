@@ -9,13 +9,13 @@ English · Español
 License: AGPL v3
 
 Language: Kotlin
-
+Discord
 
 Releases · Discord · License
 
 <br />
 
-<img src="assets/preview.png" alt="Liora Music Preview" width="800" />
+<img src="preview.png" alt="Liora Music Preview" width="800" />
 
 </div>
 
