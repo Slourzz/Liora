@@ -1,36 +1,65 @@
 <div align="center">
-  
-![Logo de Liora](./github-assets/LioraLogo.png)
+
+<img src="./github-assets/LioraLogo.png" alt="Liora app icon" width="500" />
+
 # Liora Music
 
-**A minimalist, modern Android music player built with Kotlin — blending Pixel Material You and Liquid Glass aesthetics.**
+### Minimalist YouTube Music & Local Client
 
-English · [Español](README_ES.md)
+<br/>
 
-[Releases](https://github.com/Slourzz/Liora/releases) · [Discord](https://discord.gg/nUNE9N5bNA) · [License (AGPL-3.0)](https://github.com/Slourzz/Liora/blob/main/LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/Slourzz/Liora?style=for-the-badge&labelColor=0d1117)](https://github.com/Slourzz/Liora/releases)
+[![License](https://img.shields.io/github/license/Slourzz/Liora?style=for-the-badge&labelColor=0d1117)](https://github.com/Slourzz/Liora/blob/main/LICENSE)
 
-![Vista previa de Liora Music](./github-assets/preview.png)
+<br/>
+
+[**Download**](#download) · [**Features**](#features) · [**Contributing**](#contributing) · [**Disclaimer**](#disclaimer)
 
 </div>
 
-## Features
+---
 
-### Playback & Library
-- **YouTube Music (InnerTube)** — Stream and search music directly via InnerTube.
-- **YouTube Music Library Sync** — Connect your YouTube Music library seamlessly.
-- **Local & Global Playback** — Play local audio files from your device alongside online streaming in one unified library.
-- **Spotify Playlist Import** — Bring your Spotify playlists directly into Liora Music.
-- **Automix** — Smooth, continuous transitions between tracks.
+<div align="center">
 
-### Design & Visuals
-- **Pixel Material You & Liquid Glass** — Clean, minimalist interface combining dynamic Material You theming with subtle Liquid Glass surfaces.
-- **Animated Canvas & Covers** — Motion artwork and animated album covers on the player screen.
+<img src="./github-assets/preview.png" alt="Liora banner" width="100%" />
 
-### Animated Lyrics
-Two customizable animation levels to match your style:
-- **Normal** — Clean, fluid word-synced lyrics powered by [AMLL (AppleMusic-like Lyrics)](https://github.com/amll-dev/applemusic-like-lyrics/tree/main).
-- **Exaggerated** — Expressive, high-impact animated lyrics powered by [Spicy Lyrics](https://github.com/Spikerko/spicy-lyrics).
+<h1><a id="features"></a>Features</h1>
 
+<table>
+<tr>
+<td width="50%" valign="top">
+
+#### Playback
+- **YouTube Music** — Stream and search music through InnerTube.
+- **YouTube Music Library Sync** — Access your personal library.
+- **Local & Global Playback** — Combine local music and streaming.
+- **Spotify Playlist Import** — Import playlists into Liora.
+- **Automix** — Smooth transitions between tracks.
+- **Animated lyrics** — Word-synced Apple Music-style lyrics.
+
+#### Library
+- Access saved songs, albums and playlists.
+- Import external playlists and connect music services.
+- Manage local and streaming music together.
+
+</td>
+<td width="50%" valign="top">
+
+#### Experience
+- **Pixel Material You** — Dynamic themes based on artwork.
+- **Liquid Glass** — Translucent surfaces and polished UI.
+- **Animated canvas** — Motion artwork on the player screen.
+- **Animated album covers** — Dynamic artwork while listening.
+
+#### Lyrics
+- **Normal** — Clean, fluid, word-synchronized lyrics powered by AMLL.
+- **Exaggerated** — Expressive lyrics powered by Spicy Lyrics.
+
+</td>
+</tr>
+</table>
+
+</div>
 ## Contributing
 
 Anyone is welcome to contribute to **Liora Music**! Whether it's bug fixes, UI refinements, translations, or new features:
