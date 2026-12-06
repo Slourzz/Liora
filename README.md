@@ -1,5 +1,5 @@
 <div align="center">
-
+![Logo de Liora Music](./github-assets/Lioralogo+name.png)
 # Liora Music
 
 **A minimalist, modern Android music player built with Kotlin — blending Pixel Material You and Liquid Glass aesthetics.**
