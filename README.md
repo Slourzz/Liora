@@ -8,7 +8,7 @@ English · [Español](README_ES.md)
 
 [Releases](https://github.com/Slourzz/Liora/releases) · [Discord](https://discord.gg/nUNE9N5bNA) · [License (AGPL-3.0)](https://github.com/Slourzz/Liora/blob/main/LICENSE)
 
-![Vista previa de Liora Music](./preview.png)
+![Vista previa de Liora Music](./github-assets/preview.png)
 
 </div>
 
