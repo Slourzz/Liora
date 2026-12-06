@@ -1,91 +1,74 @@
-# 🎵 Liora Music
+<div align="center">
 
-Reproductor de música local para Android, escrito en **Kotlin** con **Jetpack Compose** y **Media3 (ExoPlayer)**.
+Liora Music
 
-Liora lee tu biblioteca de audio directamente del dispositivo (sin servidores, sin cuentas, sin internet) y la reproduce con un servicio en segundo plano, de modo que la música sigue sonando con la pantalla apagada o al salir de la app.
+A minimalist, modern Android music player built with Kotlin — blending Pixel Material You and Liquid Glass aesthetics.
 
----
+English · Español
 
-## ✨ Características
+License: AGPL v3
 
-- 📚 **Biblioteca local**: descubre tus canciones usando `MediaStore` (título, artista, álbum, duración).
-- ▶️ **Reproducción en segundo plano** mediante `MediaSessionService` + `ExoPlayer`.
-- 🔔 **Notificación de medios** con controles del sistema y soporte de auriculares Bluetooth.
-- 🎨 **UI declarativa** en Jetpack Compose con Material 3.
-- 🔐 **Permisos por versión**: usa `READ_MEDIA_AUDIO` en Android 13+ y `READ_EXTERNAL_STORAGE` en versiones anteriores.
-- 📱 Compatible desde **Android 7.0 (API 24)**.
+Language: Kotlin
 
-## 🧱 Stack técnico
 
-| Componente | Versión |
-| --- | --- |
-| Kotlin | 2.2.10 (Kotlin integrado de AGP) |
-| Android Gradle Plugin | 9.3.1 |
-| Gradle | 9.5.0 |
-| Jetpack Compose BOM | 2026.02.01 |
-| Jetpack Media3 | 1.10.1 |
-| compileSdk / targetSdk / minSdk | 37 / 36 / 24 |
-| JDK | 21 |
+Releases · Discord · License
 
-> **Nota:** desde AGP 9.0 el plugin `org.jetbrains.kotlin.android` ya no se aplica; el soporte de Kotlin viene integrado en el propio plugin de Android.
+<br />
 
-## 📁 Estructura del proyecto
+<img src="assets/preview.png" alt="Liora Music Preview" width="800" />
 
-```
-app/src/main/java/com/liora/android/
-├── LioraApplication.kt              # Application
-├── MainActivity.kt                  # Punto de entrada + permisos
-├── data/
-│   ├── model/Song.kt                # Modelo de canción
-│   └── repository/MediaRepository.kt# Lectura de MediaStore
-├── service/PlaybackService.kt       # MediaSessionService + ExoPlayer
-└── ui/
-    ├── screens/HomeScreen.kt        # Lista de canciones + mini-reproductor
-    └── viewmodel/MusicViewModel.kt  # Estado y conexión con MediaController
-```
+</div>
 
-## 🚀 Compilar
+Features
 
-Requisitos:
+Playback & Library
 
-- JDK 17 o superior
-- Android SDK con la plataforma **API 37** instalada
-- Un archivo `local.properties` en la raíz con la ruta del SDK (no se versiona):
-  ```properties
-  sdk.dir=C\:\\Users\\TU_USUARIO\\AppData\\Local\\Android\\Sdk
-  ```
+YouTube Music (InnerTube) — Stream and search music directly via InnerTube.
 
-Compilar el APK de depuración:
+YouTube Music Library Sync — Connect your YouTube Music library seamlessly.
 
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\openjdk\jdk-21.0.8"
-.\gradlew.bat assembleDebug
-```
+Local & Global Playback — Play local audio files from your device alongside online streaming in one unified library.
 
-El APK queda en `app/build/outputs/apk/debug/app-debug.apk`.
+Spotify Playlist Import — Bring your Spotify playlists directly into Liora Music.
 
-Instalar en un dispositivo conectado:
+Automix — Smooth, continuous transitions between tracks.
 
-```powershell
-.\gradlew.bat installDebug
-# o
-adb install -r app\build\outputs\apk\debug\app-debug.apk
-```
+Design & Visuals
 
-## 🗺️ Roadmap
+Pixel Material You & Liquid Glass — Clean, minimalist interface combining dynamic Material You theming with subtle Liquid Glass surfaces.
 
-- [x] Compilación del proyecto (AGP 9 + Kotlin integrado)
-- [x] Lectura de la biblioteca local
-- [x] Reproducción en segundo plano
-- [x] **Cola de reproducción**: siguiente / anterior y avance automático
-- [x] Metadatos (título, artista, carátula) en la notificación
-- [x] Carátulas de álbum en la lista y el mini-reproductor
-- [x] Barra de progreso con *seek*
-- [x] `ViewModel` obtenido con `viewModels()` para sobrevivir a la rotación
-- [x] Permiso `POST_NOTIFICATIONS` también en Android 13 (API 33)
-- [x] Pantallas de álbumes y artistas, búsqueda y favoritos
-- [ ] Ecualizador y ajustes
+Animated Canvas & Covers — Motion artwork and animated album covers on the player screen.
 
-## 📄 Licencia
+Animated Lyrics
 
-Por definir.
+Two customizable animation levels to match your style:
+
+Normal — Clean, fluid word-synced lyrics powered by AMLL (AppleMusic-like Lyrics).
+
+Exaggerated — Expressive, high-impact animated lyrics powered by Spicy Lyrics.
+
+Contributing
+
+Anyone is welcome to contribute to Liora Music! Whether it's bug fixes, UI refinements, translations, or new features:
+
+Fork the repository.
+
+Create a branch for your change (git checkout -b feature/your-feature).
+
+Commit your changes and open a Pull Request.
+
+Have ideas or want to discuss development? Join our Discord server.
+
+Acknowledgments
+
+Spicy Lyrics — Expressive animated lyrics engine.
+
+AppleMusic-like Lyrics (AMLL) — Synchronized lyrics rendering.
+
+Disclaimer
+
+Liora Music is an independent, open-source project and is not affiliated with, endorsed by, or connected to Google, YouTube, YouTube Music, or Spotify.
+
+License
+
+This project is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). See the LICENSE file for details.
