@@ -1,74 +1,116 @@
 <div align="center">
 
-Liora Music
+<img src="./github-assets/LioraLogo.png" alt="Ícono de la app Liora" width="500" />
 
-Un reproductor de música minimalista y moderno para Android desarrollado en Kotlin — combinando la estética Pixel Material You y Liquid Glass.
+### Cliente minimalista de YouTube Music y música local
 
-English · Español
+[English](README.md) · Español
 
-Licencia: AGPL v3
-
-Lenguaje: Kotlin
-
-
-Descargas · Discord · Licencia
-
-<br />
-
-<img src="assets/preview.png" alt="Vista previa de Liora Music" width="800" />
+[**Descargar**](https://github.com/Slourzz/Liora/releases) · [**Características**](#caracteristicas) · [**Contribuir**](#contribuir) · [**Discord**](https://discord.gg/nUNE9N5bNA) · [**Aviso Legal**](#aviso-legal)
 
 </div>
 
-Características
+---
 
-Reproducción y Biblioteca
+<div align="center">
 
-YouTube Music (InnerTube) — Busca y reproduce música directamente mediante InnerTube.
+<img src="./github-assets/preview.png" alt="Banner de Liora" width="100%" />
 
-Conexión con tu biblioteca de YouTube Music — Sincroniza y accede a tu biblioteca de forma fluida.
+<h1><a id="caracteristicas"></a>Características</h1>
 
-Local y Global — Reproduce tus canciones locales almacenadas en el dispositivo junto con tu música en streaming en un solo lugar.
+<table>
+<tr>
+<td width="50%" valign="top">
 
-Importar playlists de Spotify — Trae tus listas de reproducción de Spotify directamente a Liora Music.
+#### Reproducción
+- **YouTube Music** — Busca y reproduce música mediante InnerTube.
+- **Conexión con biblioteca de YouTube Music** — Accede a tu biblioteca personal.
+- **Reproducción Local y Global** — Combina música local y streaming.
+- **Importar playlists de Spotify** — Trae tus listas de reproducción a Liora.
+- **Automix** — Transiciones suaves entre canciones.
+- **Letras animadas** — Letras sincronizadas palabra por palabra al estilo Apple Music.
 
-Automix — Transiciones suaves y continuas entre canciones.
+#### Biblioteca
+- Accede a canciones guardadas, álbumes y playlists.
+- Importa listas externas y conecta servicios de música.
+- Administra tu música local y en streaming en un solo lugar.
 
-Diseño y Experiencia Visual
+</td>
+<td width="50%" valign="top">
 
-Pixel Material You y Liquid Glass — Interfaz limpia y minimalista que combina temas dinámicos Material You con acabados tipo Liquid Glass.
+#### Experiencia
+- **Pixel Material You** — Temas dinámicos basados en la portada.
+- **Liquid Glass** — Superficies translúcidas e interfaz pulida.
+- **Canvas animado** — Fondos en movimiento en la pantalla de reproducción.
+- **Portadas animadas** — Arte dinámico mientras escuchas música.
 
-Canvas y Portadas Animadas — Fondos en movimiento y portadas animadas en la pantalla de reproducción.
+#### Letras
+- **Normal** — Letras limpias y fluidas sincronizadas por palabra, impulsadas por AMLL.
+- **Exagerado** — Letras expresivas impulsadas por Spicy Lyrics.
 
-Letras Animadas
+</td>
+</tr>
+</table>
 
-Dos niveles de animación para adaptarse a tu estilo:
+</div>
 
-Normal — Letras sincronizadas limpias y fluidas impulsadas por AMLL (AppleMusic-like Lyrics).
+## FAQ
 
-Exagerado — Letras animadas expresivas y de alto impacto impulsadas por Spicy Lyrics.
+<details>
+<summary><strong>¿Es seguro iniciar sesión con mi cuenta de YouTube / Spotify?</strong></summary>
 
-Contribuir
+Sí. Liora únicamente obtiene el token de la sesión web cuando inicias sesión desde la app; tu contraseña nunca se guarda.
 
-¡Cualquiera puede colaborar en Liora Music! Ya sea corrigiendo errores, mejorando la interfaz, traduciendo o agregando nuevas funciones:
+</details>
 
-Haz un fork del repositorio.
+<details>
+<summary><strong>¿Necesito iniciar sesión obligatoriamente?</strong></summary>
 
-Crea una rama para tu cambio (git checkout -b feature/tu-mejora).
+No. Incluso sin iniciar sesión, Liora ya resuelve la reproducción y búsqueda de canciones. Inicia sesión solo si quieres sincronizar tu biblioteca de YouTube Music / Spotify o usar los Canvas de Spotify.
 
-Haz commit de tus cambios y abre un Pull Request.
+</details>
 
-¿Tienes ideas o quieres hablar sobre el desarrollo? Únete a nuestro servidor de Discord.
+<details>
+<summary><strong>¿Liora está disponible para iOS?</strong></summary>
 
-Créditos
+No, únicamente para Android por el momento.
 
-Spicy Lyrics — Motor de letras animadas expresivas.
+</details>
 
-AppleMusic-like Lyrics (AMLL) — Renderizado de letras sincronizadas.
+<details>
+<summary><strong>La app se siente lagueada o va mal, ¿qué hago?</strong></summary>
 
-Aviso Legal
+Envía tu reporte a nuestro [servidor de Discord](https://discord.gg/nUNE9N5bNA). Recuerda que Liora aún está en beta, por lo que puedes experimentar algunos problemas de rendimiento.
+
+</details>
+
+<details>
+<summary><strong>¿Por qué no se activa Liquid Glass?</strong></summary>
+
+Puede deberse a que tu versión de Android no cumple con los requisitos o a que el hardware de tu dispositivo es limitado.
+
+</details>
+</div>
+
+## Contribuir
+
+¡Cualquiera puede colaborar en **Liora Music**! Ya sea corrigiendo errores, mejorando la interfaz, traduciendo o agregando nuevas funciones:
+
+1. Haz un *fork* del repositorio.
+2. Crea una rama para tu cambio (`git checkout -b feature/tu-mejora`).
+3. Haz *commit* de tus cambios y abre un *Pull Request*.
+
+¿Tienes ideas o quieres hablar sobre el desarrollo? Únete a nuestro [servidor de Discord](https://discord.gg/nUNE9N5bNA).
+
+## Créditos
+
+- [Spicy Lyrics](https://github.com/Spikerko/spicy-lyrics) — Motor de letras sincronizadas animadas
+- [AppleMusic-like Lyrics (AMLL)](https://github.com/amll-dev/applemusic-like-lyrics/tree/main) — Motor de letras sincronizadas al estilo de Apple Music
+
+## Aviso Legal
 
 Liora Music es un proyecto independiente de código abierto y no está afiliado, respaldado ni conectado con Google, YouTube, YouTube Music o Spotify.
 
-Licencia
+## Licencia
 
-Este proyecto está bajo la licencia GNU Affero General Public License v3.0 (AGPL-3.0). Consulta el archivo LICENSE para más detalles.
+Este proyecto está bajo la licencia **GNU Affero General Public License v3.0 (AGPL-3.0)**. Consulta el archivo `LICENSE` para más detalles.
