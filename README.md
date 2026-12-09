@@ -4,6 +4,8 @@
 
 ### Minimalist YouTube Music & Local Client
 
+= Vibecoded project =
+
 English · [Español](README_ES.md)
 
 [**Download**](https://github.com/Slourzz/Liora/releases) · [**Features**](#features) · [**Contributing**](#contributing) · [**Discord**](https://discord.gg/nUNE9N5bNA) · [**Disclaimer**](#disclaimer)
