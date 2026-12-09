@@ -4,6 +4,8 @@
 
 ### Cliente minimalista de YouTube Music y música local
 
+Proyecto vibecodeado con ayuda de IA.
+
 [English](README.md) · Español
 
 [**Descargar**](https://github.com/Slourzz/Liora/releases) · [**Características**](#caracteristicas) · [**Contribuir**](#contribuir) · [**Discord**](https://discord.gg/nUNE9N5bNA) · [**Aviso Legal**](#aviso-legal)
