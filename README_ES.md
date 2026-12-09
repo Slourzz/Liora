@@ -4,7 +4,7 @@
 
 ### Cliente minimalista de YouTube Music y música local
 
-Proyecto vibecodeado con ayuda de IA.
+= Proyecto vibecodeado =
 
 [English](README.md) · Español
 
