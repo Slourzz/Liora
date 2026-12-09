@@ -71,6 +71,13 @@ No. Even without signing in, Liora handles song playback and search. Sign in onl
 </details>
 
 <details>
+<summary><strong>What is a vibecoded project?</strong></summary>
+
+Liora is vibecoded: it is developed with the help of AI tools, guided by human ideas and direction.
+
+</details>
+
+<details>
 <summary><strong>Is Liora available for iOS?</strong></summary>
 
 No, it is only available for Android for now.

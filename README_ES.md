@@ -71,6 +71,13 @@ No. Incluso sin iniciar sesión, Liora ya resuelve la reproducción y búsqueda 
 </details>
 
 <details>
+<summary><strong>¿Qué es un proyecto vibecodeado?</strong></summary>
+
+Liora está vibecodeado: se desarrolla con ayuda de herramientas de inteligencia artificial, guiado por ideas y dirección humanas.
+
+</details>
+
+<details>
 <summary><strong>¿Liora está disponible para iOS?</strong></summary>
 
 No, únicamente para Android por el momento.
