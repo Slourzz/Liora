@@ -14,7 +14,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -42,15 +41,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,13 +49,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -81,19 +71,15 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -102,36 +88,46 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.liora.android.R
+import com.liora.android.data.downloads.DownloadKind
+import com.liora.android.data.downloads.DownloadedCollection
+import com.liora.android.data.downloads.DownloadedTrack
 import com.liora.android.data.downloads.downloadKey
 import com.liora.android.data.downloads.isMarkedDownloaded
+import com.liora.android.data.model.Song
+import com.liora.android.data.playlists.LioraPlaylist
 import com.liora.android.data.playlists.PlaylistTrack
+import com.liora.android.extensions.model.ArtistPageData
 import com.liora.android.extensions.model.ProviderArtist
 import com.liora.android.extensions.model.ProviderCollection
 import com.liora.android.extensions.model.ProviderCollectionKind
 import com.liora.android.extensions.model.ProviderTrack
 import com.liora.android.extensions.youtube.YoutubeResolver
-import com.styropyr0.prismal.sources.PrismalGlassLayer
 import com.liora.android.ui.components.AddToPlaylistSheet
+import com.liora.android.ui.components.LioraIcons
 import com.liora.android.ui.components.LocalHomeArtworkTracker
 import com.liora.android.ui.components.LocalSongRow
+import com.liora.android.ui.components.PlaylistAutoArtwork
+import com.liora.android.ui.components.QueueSwipeBox
 import com.liora.android.ui.components.SearchSkeleton
 import com.liora.android.ui.components.SmartArtwork
-import com.liora.android.ui.components.glassSource
+import com.liora.android.ui.components.TopFadeBlur
 import com.liora.android.ui.components.lioraGlass
 import com.liora.android.ui.components.lioraGlassTint
 import com.liora.android.ui.components.shimmerWhileWorking
+import com.liora.android.ui.icons.LioraSettingsTabIcons
+import com.liora.android.ui.icons.LioraUiIcons
 import com.liora.android.ui.theme.isDark
 import com.liora.android.ui.viewmodel.MusicViewModel
+import com.liora.android.ui.viewmodel.ProviderOrigin
 import com.liora.android.ui.viewmodel.UiState
+import com.styropyr0.prismal.sources.PrismalGlassLayer
 import dev.chrisbanes.haze.HazeState
+import java.text.Normalizer
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.Normalizer
-import kotlin.math.roundToInt
 
 /** Texto de ayuda del campo vacío. */
 private const val SearchHint = "Canciones, artistas o álbumes"
@@ -154,10 +150,18 @@ private const val KindTrack = "track"
 private const val KindArtist = "artist"
 private const val KindCollection = "collection"
 
+/** Canciones y playlists del propio teléfono. */
+private const val KindLocalTrack = "local_track"
+private const val KindLocalPlaylist = "local_playlist"
+
+/** Canciones y colecciones descargadas de un proveedor. */
+private const val KindDownload = "download"
+private const val KindDownloadCollection = "download_collection"
+
 /** Qué se está buscando: en el telefono o en todo lo que dan los proveedores. */
 private enum class SearchScope(val label: String) {
     LIBRARY("Biblioteca"),
-    GLOBAL("Global"),
+    GLOBAL("YT Music"),
 }
 
 /**
@@ -241,12 +245,78 @@ private fun ProviderCollection.toRecent() = RecentEntry(
     collectionKind = kind.name,
 )
 
+private fun Song.toRecent() = RecentEntry(
+    kind = KindLocalTrack,
+    title = title,
+    subtitle = subtitle.ifBlank { "Canción" },
+    artworkUrl = albumArtUri?.toString(),
+    providerId = "",
+    id = id.toString(),
+    artist = displayArtist,
+    album = album,
+    durationMs = duration,
+)
+
+private fun LioraPlaylist.toRecent() = RecentEntry(
+    kind = KindLocalPlaylist,
+    title = title,
+    subtitle = subtitle.ifBlank { "Playlist" },
+    artworkUrl = coverUrl,
+    providerId = "liora",
+    id = id,
+    collectionKind = ProviderCollectionKind.PLAYLIST.name,
+)
+
+private fun DownloadedTrack.toRecent() = RecentEntry(
+    kind = KindDownload,
+    title = title,
+    subtitle = listOf(artist, album)
+        .filter { it.isNotBlank() }
+        .joinToString(" • ")
+        .ifBlank { "Descargada" },
+    artworkUrl = artworkUrl,
+    providerId = providerId,
+    id = "$providerId:$trackId",
+    artist = artist,
+    album = album,
+    durationMs = durationMs,
+)
+
+private fun DownloadedCollection.toRecent() = RecentEntry(
+    kind = KindDownloadCollection,
+    title = title,
+    subtitle = when (kind) {
+        DownloadKind.PLAYLIST -> "Playlist descargada"
+        DownloadKind.SINGLE -> "Sencillo descargado"
+        else -> "Álbum descargado"
+    },
+    artworkUrl = artworkUrl,
+    providerId = providerId,
+    id = key,
+    artist = artist,
+    collectionKind = ProviderCollectionKind.PLAYLIST.name,
+)
+
+private fun DownloadedTrack.asProviderTrack() = ProviderTrack(
+    id = trackId,
+    title = title,
+    artist = artist,
+    album = album,
+    durationMs = durationMs,
+    artworkUrl = artworkUrl,
+    providerId = providerId,
+)
+
 /** Las búsquedas recientes, guardadas en el teléfono. La más nueva va primero. */
 private class SearchHistoryStore(context: Context) {
     private val prefs = context.getSharedPreferences("liora_search_recents", Context.MODE_PRIVATE)
 
-    fun read(): List<RecentEntry> = runCatching {
-        val array = JSONArray(prefs.getString("entries", "[]"))
+    /** Cada fuente (Biblioteca o YT Music) guarda su propio historial. */
+    private fun entriesKey(scope: String): String =
+        if (scope == "LIBRARY") "entries_library" else "entries"
+
+    fun read(scope: String): List<RecentEntry> = runCatching {
+        val array = JSONArray(prefs.getString(entriesKey(scope), "[]"))
         (0 until array.length()).mapNotNull { index ->
             array.optJSONObject(index)?.let { json ->
                 RecentEntry(
@@ -265,7 +335,7 @@ private class SearchHistoryStore(context: Context) {
         }
     }.getOrDefault(emptyList())
 
-    fun write(items: List<RecentEntry>) {
+    fun write(scope: String, items: List<RecentEntry>) {
         val array = JSONArray()
         items.forEach { entry ->
             array.put(
@@ -283,9 +353,45 @@ private class SearchHistoryStore(context: Context) {
                 },
             )
         }
-        prefs.edit().putString("entries", array.toString()).apply()
+        prefs.edit().putString(entriesKey(scope), array.toString()).apply()
+    }
+
+    /** Última fuente usada (Biblioteca o YT Music), para recordarla al volver. */
+    fun readScope(): String = prefs.getString("scope", null).orEmpty()
+
+    fun writeScope(scope: String) {
+        prefs.edit().putString("scope", scope).apply()
     }
 }
+
+/**
+ * Resultados de la búsqueda dentro de la biblioteca. Además de las canciones
+ * del teléfono incluye las playlists (locales y de la cuenta) y todo lo que el
+ * usuario haya descargado, para que el buscador no se limite a la música local.
+ */
+private data class LibraryPlaylistHit(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val local: LioraPlaylist? = null,
+    val remote: ProviderCollection? = null,
+    val artworkUrls: List<String?> = emptyList(),
+)
+
+private data class LibraryDownloadHit(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val artworkUrl: String?,
+    val track: DownloadedTrack? = null,
+    val collection: DownloadedCollection? = null,
+)
+
+private data class LibrarySearchResults(
+    val songs: List<Song> = emptyList(),
+    val playlists: List<LibraryPlaylistHit> = emptyList(),
+    val downloads: List<LibraryDownloadHit> = emptyList(),
+)
 
 /**
  * Pantalla de búsqueda con el diseño de BitChord.
@@ -303,6 +409,7 @@ fun SearchScreen(
     hazeState: HazeState,
     bottomPadding: Dp,
     collapseConnection: NestedScrollConnection,
+    onOpenLocalPlaylist: (String) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val currentSong by viewModel.currentSong.collectAsState()
@@ -316,70 +423,173 @@ fun SearchScreen(
     val downloadProgress by viewModel.downloadProgress.collectAsState()
     val downloadedKeys by viewModel.downloadedKeys.collectAsState()
     val playlists by viewModel.playlists.collectAsState()
+    val downloads by viewModel.downloads.collectAsState()
+    val downloadedCollections by viewModel.downloadedCollections.collectAsState()
+    val youtubeLibrary by viewModel.youtubeMusicLibrary.collectAsState()
     val youtubeLikeBusy by viewModel.youtubeLikeBusy.collectAsState()
     val accountAvatar by viewModel.accountAvatarUri.collectAsState()
     val signedIn by viewModel.signedIn.collectAsState()
-    var query by rememberSaveable { mutableStateOf("") }
-    var scope by rememberSaveable { mutableStateOf(SearchScope.LIBRARY) }
-    var showSuggestions by remember { mutableStateOf(true) }
-    var addTrack by remember { mutableStateOf<PlaylistTrack?>(null) }
-    var selectedProviderOptions by remember { mutableStateOf<ProviderTrack?>(null) }
-    var artistPage by remember { mutableStateOf<ArtistPageData?>(null) }
-    var artistDiscography by remember { mutableStateOf(false) }
-    val focusRequester = remember { FocusRequester() }
-    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    val keyboard = LocalSoftwareKeyboardController.current
 
-    // Recientes: se guarda lo que se abre o se reproduce desde la búsqueda.
     val appContext = LocalContext.current
     val historyStore = remember { SearchHistoryStore(appContext) }
-    var history by remember { mutableStateOf(historyStore.read()) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var scope by rememberSaveable {
+        mutableStateOf(
+            SearchScope.entries.firstOrNull { it.name == historyStore.readScope() }
+                ?: SearchScope.GLOBAL,
+        )
+    }
+    var showSuggestions by rememberSaveable { mutableStateOf(true) }
+    fun selectScope(value: SearchScope) {
+        if (scope != value) scope = value
+        historyStore.writeScope(value.name)
+    }
+    var addTrack by remember { mutableStateOf<PlaylistTrack?>(null) }
+    var selectedProviderOptions by remember { mutableStateOf<ProviderTrack?>(null) }
+    val artistPage by viewModel.openArtistPage.collectAsState()
+    val artistDiscography by viewModel.artistDiscography.collectAsState()
+    val overlayStateHolder = rememberSaveableStateHolder()
+    val focusRequester = remember { FocusRequester() }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val topFadeAlpha by remember(listState) {
+        derivedStateOf {
+            if (listState.firstVisibleItemIndex > 0) {
+                1f
+            } else {
+                val headerHeight = listState.layoutInfo.visibleItemsInfo
+                    .firstOrNull { it.index == 0 }?.size?.toFloat() ?: 0f
+                if (headerHeight <= 0f) 0f
+                else (listState.firstVisibleItemScrollOffset / headerHeight).coerceIn(0f, 1f)
+            }
+        }
+    }
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    var history by remember { mutableStateOf(historyStore.read(scope.name)) }
+    LaunchedEffect(scope) {
+        history = historyStore.read(scope.name)
+    }
     fun saveRecent(entry: RecentEntry) {
         history = (listOf(entry) + history.filterNot { it.sameAs(entry) }).take(HistoryMax)
-        historyStore.write(history)
+        historyStore.write(scope.name, history)
     }
     fun removeRecent(entry: RecentEntry) {
         history = history.filterNot { it.sameAs(entry) }
-        historyStore.write(history)
+        historyStore.write(scope.name, history)
     }
     fun clearHistory() {
         history = emptyList()
-        historyStore.write(history)
+        historyStore.write(scope.name, history)
     }
 
     val songs = (uiState as? UiState.Success)?.songs.orEmpty()
     val needle = query.trim()
-    val results = remember(needle, songs) {
+    val libraryMatches = remember(needle, songs, playlists, downloads, youtubeLibrary.playlists) {
         if (needle.isEmpty()) {
-            emptyList()
+            LibrarySearchResults()
         } else {
-            songs.filter { song ->
-                song.title.contains(needle, ignoreCase = true) ||
-                        song.artist.contains(needle, ignoreCase = true) ||
-                        song.album.contains(needle, ignoreCase = true)
+            val wanted = normalizeForMatch(needle)
+            fun matches(vararg values: String): Boolean = values.any { value ->
+                value.isNotBlank() && normalizeForMatch(value).contains(wanted)
             }
+            val linkedRemoteIds = playlists
+                .mapNotNull { it.remotePlaylistId?.removePrefix("VL")?.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            LibrarySearchResults(
+                songs = songs.filter { matches(it.title, it.artist, it.album) },
+                playlists = buildList {
+                    playlists
+                        .filter { matches(it.title, it.subtitle) }
+                        .forEach { playlist ->
+                            add(
+                                LibraryPlaylistHit(
+                                    key = "local-playlist:${playlist.id}",
+                                    title = playlist.title,
+                                    subtitle = playlist.subtitle,
+                                    local = playlist,
+                                    artworkUrls = if (playlist.coverPath.isNullOrBlank()) {
+                                        playlist.autoCoverUrls
+                                    } else {
+                                        listOf(playlist.coverPath)
+                                    },
+                                ),
+                            )
+                        }
+                    youtubeLibrary.playlists
+                        .filter { collection ->
+                            (collection.id.removePrefix("VL").trim()) !in linkedRemoteIds &&
+                                    matches(collection.title, collection.subtitle)
+                        }
+                        .forEach { collection ->
+                            add(
+                                LibraryPlaylistHit(
+                                    key = "remote-playlist:${collection.providerId}:${collection.id}",
+                                    title = collection.title,
+                                    subtitle = collection.subtitle.ifBlank { "Playlist" },
+                                    remote = collection,
+                                    artworkUrls = listOf(collection.artworkUrl),
+                                ),
+                            )
+                        }
+                },
+                downloads = buildList {
+                    downloads
+                        .filter { matches(it.title, it.artist, it.album) }
+                        .forEach { track ->
+                            add(
+                                LibraryDownloadHit(
+                                    key = "download:${track.providerId}:${track.trackId}:${track.uri}",
+                                    title = track.title,
+                                    subtitle = listOf(track.artist, track.album)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" • ")
+                                        .ifBlank { "Descargada" },
+                                    artworkUrl = track.artworkUrl,
+                                    track = track,
+                                ),
+                            )
+                        }
+                    downloadedCollections
+                        .filter { matches(it.title, it.subtitle, it.artist) }
+                        .forEach { collection ->
+                            add(
+                                LibraryDownloadHit(
+                                    key = "collection:${collection.key}",
+                                    title = collection.title,
+                                    subtitle = when (collection.kind) {
+                                        DownloadKind.PLAYLIST -> "Playlist descargada"
+                                        DownloadKind.SINGLE -> "Sencillo descargado"
+                                        else -> "Álbum descargado"
+                                    },
+                                    artworkUrl = collection.artworkUrl,
+                                    collection = collection,
+                                ),
+                            )
+                        }
+                },
+            )
         }
     }
+    val results = libraryMatches.songs
+    val hasLibraryResults = results.isNotEmpty() ||
+            libraryMatches.playlists.isNotEmpty() ||
+            libraryMatches.downloads.isNotEmpty()
 
-    // Las fichas de artista y de álbum viven encima de la búsqueda: el campo
-    // y el teclado desaparecen mientras están abiertas, y el gesto de volver
-    // cierra primero la ficha más profunda.
+    val openCollection = providerCollection?.takeIf { it.origin == ProviderOrigin.SEARCH }
+
     BackHandler(
-        enabled = selectedProviderOptions != null || providerCollection != null || artistPage != null,
+        enabled = selectedProviderOptions != null || openCollection != null || artistPage != null,
     ) {
         when {
             selectedProviderOptions != null -> selectedProviderOptions = null
-            providerCollection != null -> viewModel.closeProviderCollection()
-            artistDiscography -> artistDiscography = false
-            else -> artistPage = null
+            openCollection != null -> viewModel.closeProviderCollection()
+            artistDiscography -> viewModel.setArtistDiscography(false)
+            else -> viewModel.closeArtistPage()
         }
     }
 
-    val openCollection = providerCollection
     if (openCollection != null) {
-        // Tocar una pista de un álbum o una lista no reproduce solo esa
-        // canción: arma la cola completa desde esa posición para que el disco
-        // siga solo hasta el final.
         val playFromCollection: (ProviderTrack) -> Unit = { track ->
             val tracks = openCollection.tracks
             if (tracks.isEmpty()) {
@@ -392,65 +602,66 @@ fun SearchScreen(
                 viewModel.playProviderQueue(tracks, index)
             }
         }
-        ProviderCollectionScreen(
-            page = openCollection,
-            bottomPadding = bottomPadding,
-            downloading = downloadProgress,
-            downloaded = downloadedKeys,
-            liquidGlass = liquidGlass,
-            backdrop = backdrop,
-            hazeState = hazeState,
-            onBack = { viewModel.closeProviderCollection() },
-            onRetry = { viewModel.openProviderCollection(openCollection.collection) },
-            onPlay = playFromCollection,
-            onDownload = { viewModel.downloadProviderTrack(it) },
-            onDownloadCollection = { viewModel.downloadProviderCollection(openCollection) },
-            onAddToQueue = viewModel::addProviderTrackToQueue,
-            onPlayNext = viewModel::playProviderTrackNext,
-        )
-        return
-    }
-
-    val selectedArtist = artistPage
-    if (selectedArtist != null) {
-        if (artistDiscography) {
-            ArtistDiscographyScreen(
-                data = selectedArtist,
-                bottomPadding = bottomPadding,
-                liquidGlass = liquidGlass,
-                backdrop = backdrop,
-                hazeState = hazeState,
-                onBack = { artistDiscography = false },
-                onOpenCollection = { viewModel.openProviderCollection(it) },
-            )
-        } else {
-            ArtistProfileScreen(
-                data = selectedArtist,
+        overlayStateHolder.SaveableStateProvider(key = "collection-${openCollection.collection.id}") {
+            ProviderCollectionScreen(
+                page = openCollection,
                 bottomPadding = bottomPadding,
                 downloading = downloadProgress,
                 downloaded = downloadedKeys,
                 liquidGlass = liquidGlass,
                 backdrop = backdrop,
                 hazeState = hazeState,
-                onBack = { artistPage = null },
-                onOpenDiscography = { artistDiscography = true },
-                onOpenCollection = { viewModel.openProviderCollection(it) },
-                onPlay = { viewModel.playProviderTrack(it) },
+                onBack = { viewModel.closeProviderCollection() },
+                onRetry = { viewModel.openProviderCollection(openCollection.collection, openCollection.origin) },
+                onPlay = playFromCollection,
                 onDownload = { viewModel.downloadProviderTrack(it) },
+                onDownloadCollection = { viewModel.downloadProviderCollection(openCollection) },
                 onAddToQueue = viewModel::addProviderTrackToQueue,
                 onPlayNext = viewModel::playProviderTrackNext,
+                onSwipeToLike = viewModel::likeProviderTrack,
+                onDeleteCollection = { viewModel.deleteProviderCollection(openCollection.collection) },
             )
         }
         return
     }
 
-    // El teclado aparece solo: entrar a buscar es querer escribir.
+    val selectedArtist = artistPage
+    if (selectedArtist != null) {
+        overlayStateHolder.SaveableStateProvider(key = "artist-${selectedArtist.artist.id ?: selectedArtist.artist.name}") {
+            if (artistDiscography) {
+                ArtistDiscographyScreen(
+                    data = selectedArtist,
+                    bottomPadding = bottomPadding,
+                    liquidGlass = liquidGlass,
+                    backdrop = backdrop,
+                    hazeState = hazeState,
+                    onBack = { viewModel.setArtistDiscography(false) },
+                    onOpenCollection = { viewModel.openProviderCollection(it) },
+                )
+            } else {
+                ArtistProfileScreen(
+                    data = selectedArtist,
+                    bottomPadding = bottomPadding,
+                    downloading = downloadProgress,
+                    downloaded = downloadedKeys,
+                    liquidGlass = liquidGlass,
+                    backdrop = backdrop,
+                    hazeState = hazeState,
+                    onBack = { viewModel.closeArtistPage() },
+                    onOpenDiscography = { viewModel.setArtistDiscography(true) },
+                    onOpenCollection = { viewModel.openProviderCollection(it) },
+                    onPlay = { viewModel.playProviderTrack(it) },
+                    onDownload = { viewModel.downloadProviderTrack(it) },
+                    onAddToQueue = viewModel::addProviderTrackToQueue,
+                    onPlayNext = viewModel::playProviderTrackNext,
+                )
+            }
+        }
+        return
+    }
+
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
-    // Ademas de la biblioteca, se busca en los proveedores de las extensiones
-    // instaladas: lo que el usuario no tiene en el telefono tambien se puede
-    // buscar. Se espera un poco antes de preguntarles para no llamar a un
-    // proveedor con cada tecla.
     LaunchedEffect(needle, scope) {
         if (scope == SearchScope.GLOBAL && needle.length >= 2) {
             viewModel.searchProviders(needle)
@@ -459,8 +670,6 @@ fun SearchScreen(
         }
     }
 
-    // Las sugerencias se piden solo mientras el usuario escribe y está en la
-    // búsqueda global; al elegir una o enviar, se cierran.
     LaunchedEffect(needle, showSuggestions, scope) {
         if (scope == SearchScope.GLOBAL && showSuggestions && needle.length >= 2) {
             viewModel.loadSearchSuggestions(needle)
@@ -469,8 +678,6 @@ fun SearchScreen(
         }
     }
 
-    // Al llegar al final de la lista se pide la página siguiente. Solo aplica
-    // a los filtros, porque «Todo» ya reparte la consulta en varias categorías.
     LaunchedEffect(listState, searchLoadingMore, searchFilter, scope) {
         if (scope != SearchScope.GLOBAL ||
             searchFilter == YoutubeResolver.SearchFilter.ALL
@@ -487,8 +694,6 @@ fun SearchScreen(
         }
     }
 
-    // Mientras se escribe (sin enviar) la búsqueda global está en modo
-    // «typeahead»: sugerencias arriba y los resultados en una lista plana.
     val typeahead = scope == SearchScope.GLOBAL && showSuggestions && needle.length >= 2
     val inlineSuggestions = if (typeahead) {
         searchSuggestions.filterNot { it.equals(needle, ignoreCase = true) }.take(3)
@@ -498,8 +703,6 @@ fun SearchScreen(
     val isAll = searchFilter == YoutubeResolver.SearchFilter.ALL
     val tracks = providerResults.tracks
 
-    // El artista: en Todo sale siempre (si el proveedor no lo trae, se deduce de
-    // la primera pista); con otros filtros, solo si el proveedor lo devolvió.
     val heroArtist: ProviderArtist? = providerResults.artist
         ?: if (isAll) {
             tracks.firstOrNull { it.artist.isNotBlank() }?.let {
@@ -513,8 +716,6 @@ fun SearchScreen(
             null
         }
 
-    // Si un artista se llama igual que la búsqueda (o empieza por ella), pasa a
-    // ser el resultado principal: tarjeta grande y, debajo, sus canciones.
     val artistIsTopResult = heroArtist != null && isAll && !typeahead &&
             artistNameMatches(heroArtist.name, needle)
     val orderedTracks = if (artistIsTopResult && heroArtist != null) {
@@ -534,8 +735,7 @@ fun SearchScreen(
     }
     val openArtist: (ProviderArtist) -> Unit = { artist ->
         saveRecent(artist.toRecent())
-        artistPage = ArtistPageData.from(artist, providerResults)
-        artistDiscography = false
+        viewModel.openArtistPage(ArtistPageData.from(artist, providerResults))
         keyboard?.hide()
     }
     val openCollectionFromSearch: (ProviderCollection) -> Unit = { collection ->
@@ -547,350 +747,395 @@ fun SearchScreen(
         when (entry.kind) {
             KindTrack -> playTrack(entry.toTrack())
             KindCollection -> openCollectionFromSearch(entry.toCollection())
+            KindLocalTrack -> {
+                val song = songs.firstOrNull { it.id.toString() == entry.id }
+                if (song != null) {
+                    saveRecent(song.toRecent())
+                    viewModel.playSong(song)
+                } else {
+                    runSearch(entry.title)
+                }
+            }
+            KindLocalPlaylist -> onOpenLocalPlaylist(entry.id)
+            KindDownload -> downloads
+                .firstOrNull { "${it.providerId}:${it.trackId}" == entry.id }
+                ?.let { track ->
+                    saveRecent(track.toRecent())
+                    viewModel.playDownloadedTrack(track)
+                }
+            KindDownloadCollection -> downloadedCollections
+                .firstOrNull { it.key == entry.id }
+                ?.let { collection ->
+                    saveRecent(collection.toRecent())
+                    viewModel.playDownloadedCollection(collection)
+                }
             else -> {
-                scope = SearchScope.GLOBAL
+                selectScope(SearchScope.GLOBAL)
                 runSearch(entry.title)
             }
         }
     }
 
-    // Todo vive en una columna normal: el campo no se superpone a la lista, la
-    // lista empieza justo debajo de él.
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding(),
+            .background(MaterialTheme.colorScheme.background),
     ) {
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = PageGutter),
+                .fillMaxSize()
+                .statusBarsPadding(),
         ) {
-            SearchField(
-                query = query,
-                onQueryChange = {
-                    query = it
-                    showSuggestions = true
-                    // Una consulta nueva vuelve a empezar en «Todo».
-                    if (searchFilter != YoutubeResolver.SearchFilter.ALL) {
-                        viewModel.setSearchFilter(YoutubeResolver.SearchFilter.ALL)
-                    }
-                },
-                liquidGlass = liquidGlass,
-                backdrop = backdrop,
-                hazeState = hazeState,
-                focusRequester = focusRequester,
-                onSubmit = {
-                    showSuggestions = false
-                    keyboard?.hide()
-                },
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PageGutter),
+            ) {
+                SearchField(
+                    query = query,
+                    onQueryChange = {
+                        query = it
+                        showSuggestions = true
+                        if (searchFilter != YoutubeResolver.SearchFilter.ALL) {
+                            viewModel.setSearchFilter(YoutubeResolver.SearchFilter.ALL)
+                        }
+                    },
+                    liquidGlass = liquidGlass,
+                    backdrop = backdrop,
+                    hazeState = hazeState,
+                    focusRequester = focusRequester,
+                    onSubmit = {
+                        showSuggestions = false
+                        keyboard?.hide()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(SearchFieldHeight),
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                AccountAvatar(
+                    avatarUrl = accountAvatar,
+                    signedIn = signedIn,
+                    onClick = { viewModel.startYoutubeSignIn() },
+                )
+            }
+
+            AnimatedVisibility(
+                visible = needle.isEmpty(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                Box(modifier = Modifier.padding(top = 12.dp)) {
+                    PillSegmentedControl(
+                        options = SearchScope.entries.map { it.label },
+                        selectedIndex = scope.ordinal,
+                        onSelect = { index -> selectScope(SearchScope.entries[index]) },
+                        modifier = Modifier
+                            .padding(horizontal = PageGutter)
+                            .fillMaxWidth(),
+                        height = 42.dp,
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = scope == SearchScope.GLOBAL && needle.isNotEmpty() && !showSuggestions,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                val filters = YoutubeResolver.SearchFilter.entries
+                Box(modifier = Modifier.padding(top = 12.dp)) {
+                    PillSegmentedControl(
+                        options = filters.map { it.label },
+                        selectedIndex = filters.indexOf(searchFilter),
+                        onSelect = { index -> viewModel.setSearchFilter(filters[index]) },
+                        modifier = Modifier
+                            .padding(horizontal = PageGutter)
+                            .fillMaxWidth(),
+                        height = 42.dp,
+                        scrollable = true,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(SearchFieldHeight),
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            AccountAvatar(
-                avatarUrl = accountAvatar,
-                signedIn = signedIn,
-                onClick = { viewModel.startYoutubeSignIn() },
-            )
-        }
-
-        // El selector de fuente solo está con el campo vacío: en cuanto se
-        // escribe, la página trata de los resultados.
-        AnimatedVisibility(
-            visible = needle.isEmpty(),
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-        ) {
-            Box(modifier = Modifier.padding(top = 12.dp)) {
-                PillSegmentedControl(
-                    options = SearchScope.entries.map { it.label },
-                    selectedIndex = scope.ordinal,
-                    onSelect = { scope = SearchScope.entries[it] },
-                    modifier = Modifier
-                        .padding(horizontal = PageGutter)
-                        .fillMaxWidth(),
-                    height = 42.dp,
+                    .fillMaxWidth(),
+            ) {
+                TopFadeBlur(
+                    hazeState = hazeState,
+                    pageColor = MaterialTheme.colorScheme.background,
+                    alpha = topFadeAlpha,
+                    modifier = Modifier.align(Alignment.TopCenter),
                 )
-            }
-        }
+                when {
+                    uiState !is UiState.Success -> SearchMessage(
+                        title = "Todavía no podemos buscar",
+                        message = "Concede el permiso de audio y vuelve a intentarlo.",
+                        icon = LioraIcons.Default.Search,
+                    )
 
-        // Los filtros salen cuando ya hay una búsqueda enviada.
-        AnimatedVisibility(
-            visible = scope == SearchScope.GLOBAL && needle.isNotEmpty() && !showSuggestions,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-        ) {
-            val filters = YoutubeResolver.SearchFilter.entries
-            Box(modifier = Modifier.padding(top = 12.dp)) {
-                PillSegmentedControl(
-                    options = filters.map { it.label },
-                    selectedIndex = filters.indexOf(searchFilter),
-                    onSelect = { index -> viewModel.setSearchFilter(filters[index]) },
-                    modifier = Modifier
-                        .padding(horizontal = PageGutter)
-                        .fillMaxWidth(),
-                    height = 42.dp,
-                    scrollable = true,
-                )
-            }
-        }
+                    needle.isEmpty() && history.isEmpty() && scope == SearchScope.LIBRARY -> SearchMessage(
+                        title = "¿Qué quieres escuchar?",
+                        message = "Busca en tus ${songs.size} canciones, tus playlists y todo lo que tengas descargado.",
+                        icon = LioraIcons.Default.Search,
+                    )
 
-        Spacer(modifier = Modifier.height(4.dp))
+                    needle.isEmpty() && history.isEmpty() -> SearchMessage(
+                        title = "Buscar en todo",
+                        message = "Busca en los proveedores que hayas instalado: " +
+                                "las canciones que no tienes descargadas también se pueden reproducir.",
+                        icon = LioraIcons.Default.Search,
+                    )
 
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState),
-        ) {
-            when {
-                uiState !is UiState.Success -> SearchMessage(
-                    title = "Todavía no podemos buscar",
-                    message = "Concede el permiso de audio y vuelve a intentarlo.",
-                    icon = Icons.Default.Search,
-                )
-
-                needle.isEmpty() && history.isEmpty() && scope == SearchScope.LIBRARY -> SearchMessage(
-                    title = "¿Qué quieres escuchar?",
-                    message = "Busca entre ${songs.size} canciones por título, artista o álbum.",
-                    icon = Icons.Default.Search,
-                )
-
-                needle.isEmpty() && history.isEmpty() -> SearchMessage(
-                    title = "Buscar en todo",
-                    message = "Busca en los proveedores que hayas instalado: " +
-                            "las canciones que no tienes descargadas también se pueden reproducir.",
-                    icon = Icons.Default.Search,
-                )
-
-                // Inicio: las búsquedas recientes, con portada.
-                needle.isEmpty() -> LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .nestedScroll(collapseConnection),
-                    contentPadding = PaddingValues(bottom = bottomPadding + 8.dp),
-                ) {
-                    item(key = "recent-header") {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = PageGutter, end = 8.dp, top = 16.dp, bottom = 8.dp),
-                        ) {
-                            Text(
-                                text = "Búsquedas recientes",
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = "Borrar",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onBackground,
+                    needle.isEmpty() -> LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(collapseConnection),
+                        contentPadding = PaddingValues(bottom = bottomPadding + 8.dp),
+                    ) {
+                        item(key = "recent-header", contentType = "section_title") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { clearHistory() }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                    items(
-                        items = history,
-                        key = { "recent-${it.kind}-${it.providerId}-${it.id}-${it.title}" },
-                    ) { entry ->
-                        BrowseRow(
-                            title = entry.title,
-                            subtitle = entry.subtitle,
-                            artworkUrl = entry.artworkUrl,
-                            circular = false,
-                            onClick = { openRecent(entry) },
-                            trailing = {
-                                IconButton(onClick = { removeRecent(entry) }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Quitar «${entry.title}» de las recientes",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            },
-                        )
-                    }
-                }
-
-                scope == SearchScope.LIBRARY && results.isEmpty() -> SearchMessage(
-                    title = "Sin resultados",
-                    message = "No hay nada que coincida con «$needle».",
-                    icon = Icons.Default.MusicNote,
-                )
-
-                scope == SearchScope.GLOBAL &&
-                        providerResults.isEmpty &&
-                        !providerSearching &&
-                        inlineSuggestions.isEmpty() -> SearchMessage(
-                    title = "Sin resultados",
-                    message = "Ningún proveedor ha encontrado «$needle».",
-                    icon = Icons.Default.MusicNote,
-                )
-
-                else -> LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .nestedScroll(collapseConnection),
-                    contentPadding = PaddingValues(bottom = bottomPadding + 8.dp),
-                ) {
-                    if (scope == SearchScope.LIBRARY) {
-                        item(key = "library-title") {
-                            SearchSectionHeader("En tu biblioteca")
-                        }
-                        items(
-                            items = results,
-                            key = { it.id },
-                        ) { song ->
-                            LocalSongRow(
-                                song = song,
-                                onClick = { viewModel.playSong(song) },
-                                liquidGlass = liquidGlass,
-                                backdrop = backdrop,
-                                onAddToPlaylist = { addTrack = PlaylistTrack.from(it) },
-                                onAddToQueue = viewModel::addSongToQueue,
-                                onPlayNext = viewModel::playSongNext,
-                                modifier = Modifier,
-                                subtitle = song.subtitle,
-                                isCurrent = song.id == currentSong?.id,
-                                isPlaying = isPlaying,
-                            )
-                        }
-                    } else if (typeahead) {
-                        // Escribiendo: sugerencias y, debajo, los resultados
-                        // mezclados en una lista plana, sin secciones.
-                        items(
-                            items = inlineSuggestions,
-                            key = { "suggestion-$it" },
-                        ) { suggestion ->
-                            TermRow(
-                                term = suggestion,
-                                onClick = { runSearch(suggestion) },
-                                onFill = {
-                                    query = suggestion
-                                    showSuggestions = true
-                                },
-                            )
-                        }
-
-                        if (providerSearching && providerResults.isEmpty) {
-                            item(key = "provider-skeleton") {
-                                SearchSkeleton(modifier = Modifier.padding(top = 8.dp))
-                            }
-                        }
-
-                        items(
-                            items = tracks.take(2),
-                            key = { "ta-${it.providerId}-${it.id}" },
-                        ) { track ->
-                            ProviderRow(
-                                title = track.title,
-                                subtitle = listOf(track.artist, track.album)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(" • "),
-                                artworkUrl = track.artworkUrl,
-                                onClick = { playTrack(track) },
-                                onAddToQueue = { viewModel.addProviderTrackToQueue(track) },
-                                onMore = { selectedProviderOptions = track },
-                                showMore = false,
-                            )
-                        }
-                        if (heroArtist != null && !providerResults.isEmpty) {
-                            item(key = "ta-artist") {
-                                BrowseRow(
-                                    title = heroArtist.name,
-                                    subtitle = heroArtist.subtitle.ifBlank { "Artista" },
-                                    artworkUrl = heroArtist.artworkUrl,
-                                    circular = true,
-                                    onClick = { openArtist(heroArtist) },
+                                    .fillMaxWidth()
+                                    .padding(start = PageGutter, end = 8.dp, top = 16.dp, bottom = 8.dp),
+                            ) {
+                                Text(
+                                    text = "Búsquedas recientes",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "Borrar",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { clearHistory() }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
                                 )
                             }
                         }
                         items(
-                            items = tracks.drop(2).take(10),
-                            key = { "ta-${it.providerId}-${it.id}" },
-                        ) { track ->
-                            ProviderRow(
-                                title = track.title,
-                                subtitle = listOf(track.artist, track.album)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(" • "),
-                                artworkUrl = track.artworkUrl,
-                                onClick = { playTrack(track) },
-                                onAddToQueue = { viewModel.addProviderTrackToQueue(track) },
-                                onMore = { selectedProviderOptions = track },
-                                showMore = false,
+                            items = history,
+                            key = { "recent-${it.kind}-${it.providerId}-${it.id}-${it.title}" },
+                            contentType = { "recent_row" },
+                        ) { entry ->
+                            BrowseRow(
+                                title = entry.title,
+                                subtitle = entry.subtitle,
+                                artworkUrl = entry.artworkUrl,
+                                circular = false,
+                                onClick = { openRecent(entry) },
+                                trailing = {
+                                    IconButton(onClick = { removeRecent(entry) }) {
+                                        Icon(
+                                            imageVector = LioraIcons.Rounded.Close,
+                                            contentDescription = "Quitar «${entry.title}» de las recientes",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                },
                             )
                         }
-                    } else {
-                        // Búsqueda enviada: resultados por secciones.
-                        if (providerSearching && providerResults.isEmpty) {
-                            item(key = "provider-skeleton") {
-                                SearchSkeleton(modifier = Modifier.padding(top = 8.dp))
-                            }
-                        }
+                    }
 
-                        if (!providerResults.isEmpty) {
-                            if (artistIsTopResult && heroArtist != null) {
-                                item(key = "artist-top-result") {
-                                    ArtistHeroCard(
-                                        artist = heroArtist,
-                                        onOpen = { openArtist(heroArtist) },
-                                        onPlay = {
-                                            val own = tracks.filter {
-                                                trackBelongsTo(it.artist, heroArtist.name)
-                                            }.ifEmpty { tracks }
-                                            if (own.isNotEmpty()) {
-                                                saveRecent(heroArtist.toRecent())
-                                                viewModel.playProviderQueue(own, 0)
+                    scope == SearchScope.LIBRARY && !hasLibraryResults -> SearchMessage(
+                        title = "Sin resultados",
+                        message = "No hay nada que coincida con «$needle».",
+                        icon = LioraIcons.Default.MusicNote,
+                    )
+
+                    scope == SearchScope.GLOBAL &&
+                            providerResults.isEmpty &&
+                            !providerSearching &&
+                            inlineSuggestions.isEmpty() -> SearchMessage(
+                        title = "Sin resultados",
+                        message = "Ningún proveedor ha encontrado «$needle».",
+                        icon = LioraIcons.Default.MusicNote,
+                    )
+
+                    else -> LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(collapseConnection),
+                        contentPadding = PaddingValues(bottom = bottomPadding + 8.dp),
+                    ) {
+                        if (scope == SearchScope.LIBRARY) {
+                            if (libraryMatches.playlists.isNotEmpty()) {
+                                item(key = "library-playlists-title", contentType = "section_title") {
+                                    SearchSectionHeader("Playlists")
+                                }
+                                items(
+                                    items = libraryMatches.playlists,
+                                    key = { it.key },
+                                    contentType = { "library_playlist_row" },
+                                ) { hit ->
+                                    BrowseRow(
+                                        title = hit.title,
+                                        subtitle = hit.subtitle,
+                                        artworkUrl = hit.artworkUrls.firstOrNull(),
+                                        circular = false,
+                                        onClick = {
+                                            val remote = hit.remote
+                                            val local = hit.local
+                                            when {
+                                                remote != null -> openCollectionFromSearch(remote)
+                                                local != null -> {
+                                                    saveRecent(local.toRecent())
+                                                    onOpenLocalPlaylist(local.id)
+                                                }
                                             }
+                                        },
+                                        artwork = { artworkModifier ->
+                                            PlaylistAutoArtwork(
+                                                artworkUrls = hit.artworkUrls,
+                                                modifier = artworkModifier,
+                                                cornerRadius = 8.dp,
+                                                iconSize = 22.dp,
+                                            )
                                         },
                                     )
                                 }
                             }
-                            if (orderedTracks.isNotEmpty()) {
-                                if (isAll) {
-                                    item(key = "provider-songs-title") {
+
+                            if (libraryMatches.downloads.isNotEmpty()) {
+                                item(key = "library-downloads-title", contentType = "section_title") {
+                                    SearchSectionHeader("Descargas")
+                                }
+                                items(
+                                    items = libraryMatches.downloads,
+                                    key = { it.key },
+                                    contentType = { "library_download_row" },
+                                ) { hit ->
+                                    val downloadedTrack = hit.track
+                                    if (downloadedTrack != null) {
+                                        ProviderRow(
+                                            title = hit.title,
+                                            subtitle = hit.subtitle,
+                                            artworkUrl = hit.artworkUrl,
+                                            onClick = {
+                                                saveRecent(downloadedTrack.toRecent())
+                                                viewModel.playDownloadedTrack(downloadedTrack)
+                                            },
+                                            onAddToQueue = {
+                                                viewModel.addProviderTrackToQueue(
+                                                    downloadedTrack.asProviderTrack(),
+                                                )
+                                            },
+                                            onSwipeToLike = {
+                                                viewModel.likeProviderTrack(
+                                                    downloadedTrack.asProviderTrack(),
+                                                )
+                                            },
+                                            onMore = {
+                                                selectedProviderOptions =
+                                                    downloadedTrack.asProviderTrack()
+                                            },
+                                        )
+                                    } else {
+                                        BrowseRow(
+                                            title = hit.title,
+                                            subtitle = hit.subtitle,
+                                            artworkUrl = hit.artworkUrl,
+                                            circular = false,
+                                            onClick = {
+                                                hit.collection?.let { collection ->
+                                                    saveRecent(collection.toRecent())
+                                                    viewModel.playDownloadedCollection(collection)
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (results.isNotEmpty()) {
+                                if (libraryMatches.playlists.isNotEmpty() ||
+                                    libraryMatches.downloads.isNotEmpty()
+                                ) {
+                                    item(key = "library-songs-title", contentType = "section_title") {
                                         SearchSectionHeader("Canciones")
                                     }
                                 }
                                 items(
-                                    items = orderedTracks,
-                                    key = { "ext-${it.providerId}-${it.id}" },
-                                ) { track ->
-                                    ProviderRow(
-                                        title = track.title,
-                                        subtitle = listOf(track.artist, track.album)
-                                            .filter { it.isNotBlank() }
-                                            .joinToString(" • "),
-                                        artworkUrl = track.artworkUrl,
-                                        onClick = { playTrack(track) },
-                                        onAddToQueue = { viewModel.addProviderTrackToQueue(track) },
-                                        onMore = { selectedProviderOptions = track },
+                                    items = results,
+                                    key = { it.id },
+                                    contentType = { "local_song_row" },
+                                ) { song ->
+                                    LocalSongRow(
+                                        song = song,
+                                        onClick = {
+                                            saveRecent(song.toRecent())
+                                            viewModel.playSong(song)
+                                        },
+                                        liquidGlass = liquidGlass,
+                                        backdrop = backdrop,
+                                        onAddToPlaylist = { addTrack = PlaylistTrack.from(it) },
+                                        onAddToQueue = viewModel::addSongToQueue,
+                                        onPlayNext = viewModel::playSongNext,
+                                        onSwipeToLike = viewModel::likeSong,
+                                        modifier = Modifier,
+                                        subtitle = song.subtitle,
+                                        isCurrent = song.id == currentSong?.id,
+                                        isPlaying = isPlaying,
                                     )
                                 }
                             }
+                        } else if (typeahead) {
+                            items(
+                                items = inlineSuggestions,
+                                key = { "suggestion-$it" },
+                                contentType = { "suggestion_row" },
+                            ) { suggestion ->
+                                TermRow(
+                                    term = suggestion,
+                                    onClick = { runSearch(suggestion) },
+                                    onFill = {
+                                        query = suggestion
+                                        showSuggestions = true
+                                    },
+                                )
+                            }
 
-                            if (heroArtist != null && !artistIsTopResult) {
-                                if (isAll) {
-                                    item(key = "provider-artist-title") {
-                                        SearchSectionHeader("Artistas")
-                                    }
+                            if (providerSearching && providerResults.isEmpty) {
+                                item(key = "provider-skeleton", contentType = "loading_skeleton") {
+                                    SearchSkeleton(modifier = Modifier.padding(top = 8.dp))
                                 }
-                                item(key = "provider-artist") {
+                            }
+
+                            items(
+                                items = tracks.take(2),
+                                key = { "ta-${it.providerId}-${it.id}" },
+                                contentType = { "provider_row" },
+                            ) { track ->
+                                ProviderRow(
+                                    title = track.title,
+                                    subtitle = listOf(track.artist, track.album)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" • "),
+                                    artworkUrl = track.artworkUrl,
+                                    onClick = { playTrack(track) },
+                                    onAddToQueue = { viewModel.addProviderTrackToQueue(track) },
+                                    onSwipeToLike = { viewModel.likeProviderTrack(track) },
+                                    onMore = { selectedProviderOptions = track },
+                                    showMore = false,
+                                )
+                            }
+                            if (heroArtist != null && !providerResults.isEmpty) {
+                                item(key = "ta-artist", contentType = "artist_row") {
                                     BrowseRow(
                                         title = heroArtist.name,
                                         subtitle = heroArtist.subtitle.ifBlank { "Artista" },
@@ -900,169 +1145,255 @@ fun SearchScreen(
                                     )
                                 }
                             }
-
-                            val albums = if (isAll) {
-                                providerResults.albums.take(ShelfPreview)
-                            } else {
-                                providerResults.albums
+                            items(
+                                items = tracks.drop(2).take(10),
+                                key = { "ta-${it.providerId}-${it.id}" },
+                                contentType = { "provider_row" },
+                            ) { track ->
+                                ProviderRow(
+                                    title = track.title,
+                                    subtitle = listOf(track.artist, track.album)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" • "),
+                                    artworkUrl = track.artworkUrl,
+                                    onClick = { playTrack(track) },
+                                    onAddToQueue = { viewModel.addProviderTrackToQueue(track) },
+                                    onSwipeToLike = { viewModel.likeProviderTrack(track) },
+                                    onMore = { selectedProviderOptions = track },
+                                    showMore = false,
+                                )
                             }
-                            if (albums.isNotEmpty()) {
-                                if (isAll) {
-                                    item(key = "provider-albums-title") {
-                                        SearchSectionHeader("Álbumes")
+                        } else {
+                            if (providerSearching && providerResults.isEmpty) {
+                                item(key = "provider-skeleton", contentType = "loading_skeleton") {
+                                    SearchSkeleton(modifier = Modifier.padding(top = 8.dp))
+                                }
+                            }
+
+                            if (!providerResults.isEmpty) {
+                                if (artistIsTopResult && heroArtist != null) {
+                                    item(key = "artist-top-result", contentType = "artist_hero") {
+                                        ArtistHeroCard(
+                                            artist = heroArtist,
+                                            onOpen = { openArtist(heroArtist) },
+                                            onPlay = {
+                                                val own = tracks.filter {
+                                                    trackBelongsTo(it.artist, heroArtist.name)
+                                                }.ifEmpty { tracks }
+                                                if (own.isNotEmpty()) {
+                                                    saveRecent(heroArtist.toRecent())
+                                                    viewModel.playProviderQueue(own, 0)
+                                                }
+                                            },
+                                        )
                                     }
                                 }
-                                items(
-                                    items = albums,
-                                    key = { "album-${it.providerId}-${it.id}" },
-                                ) { collection ->
-                                    BrowseRow(
-                                        title = collection.title,
-                                        subtitle = collection.subtitle.ifBlank { "Álbum" },
-                                        artworkUrl = collection.artworkUrl,
-                                        circular = false,
-                                        onClick = { openCollectionFromSearch(collection) },
-                                    )
-                                }
-                            }
-
-                            val lists = if (isAll) {
-                                providerResults.playlists.take(ShelfPreview)
-                            } else {
-                                providerResults.playlists
-                            }
-                            if (lists.isNotEmpty()) {
-                                if (isAll) {
-                                    item(key = "provider-playlists-title") {
-                                        SearchSectionHeader("Listas")
+                                if (orderedTracks.isNotEmpty()) {
+                                    if (isAll) {
+                                        item(key = "provider-songs-title", contentType = "section_title") {
+                                            SearchSectionHeader("Canciones")
+                                        }
+                                    }
+                                    items(
+                                        items = orderedTracks,
+                                        key = { "ext-${it.providerId}-${it.id}" },
+                                        contentType = { "provider_row" },
+                                    ) { track ->
+                                        ProviderRow(
+                                            title = track.title,
+                                            subtitle = listOf(track.artist, track.album)
+                                                .filter { it.isNotBlank() }
+                                                .joinToString(" • "),
+                                            artworkUrl = track.artworkUrl,
+                                            onClick = { playTrack(track) },
+                                            onAddToQueue = { viewModel.addProviderTrackToQueue(track) },
+                                            onSwipeToLike = { viewModel.likeProviderTrack(track) },
+                                            onMore = { selectedProviderOptions = track },
+                                        )
                                     }
                                 }
-                                items(
-                                    items = lists,
-                                    key = { "playlist-${it.providerId}-${it.id}" },
-                                ) { collection ->
-                                    BrowseRow(
-                                        title = collection.title,
-                                        subtitle = collection.subtitle.ifBlank { "Lista" },
-                                        artworkUrl = collection.artworkUrl,
-                                        circular = false,
-                                        onClick = { openCollectionFromSearch(collection) },
-                                    )
-                                }
-                            }
 
-                            if (!isAll && searchLoadingMore) {
-                                item(key = "provider-loading-more") {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 14.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                                if (heroArtist != null && !artistIsTopResult) {
+                                    if (isAll) {
+                                        item(key = "provider-artist-title", contentType = "section_title") {
+                                            SearchSectionHeader("Artistas")
+                                        }
+                                    }
+                                    item(key = "provider-artist", contentType = "artist_row") {
+                                        BrowseRow(
+                                            title = heroArtist.name,
+                                            subtitle = heroArtist.subtitle.ifBlank { "Artista" },
+                                            artworkUrl = heroArtist.artworkUrl,
+                                            circular = true,
+                                            onClick = { openArtist(heroArtist) },
+                                        )
+                                    }
+                                }
+
+                                val albums = if (isAll) {
+                                    providerResults.albums.take(ShelfPreview)
+                                } else {
+                                    providerResults.albums
+                                }
+                                if (albums.isNotEmpty()) {
+                                    if (isAll) {
+                                        item(key = "provider-albums-title", contentType = "section_title") {
+                                            SearchSectionHeader("Álbumes")
+                                        }
+                                    }
+                                    items(
+                                        items = albums,
+                                        key = { "album-${it.providerId}-${it.id}" },
+                                        contentType = { "album_row" },
+                                    ) { collection ->
+                                        BrowseRow(
+                                            title = collection.title,
+                                            subtitle = collection.subtitle.ifBlank { "Álbum" },
+                                            artworkUrl = collection.artworkUrl,
+                                            circular = false,
+                                            onClick = { openCollectionFromSearch(collection) },
+                                        )
+                                    }
+                                }
+
+                                val lists = if (isAll) {
+                                    providerResults.playlists.take(ShelfPreview)
+                                } else {
+                                    providerResults.playlists
+                                }
+                                if (lists.isNotEmpty()) {
+                                    if (isAll) {
+                                        item(key = "provider-playlists-title", contentType = "section_title") {
+                                            SearchSectionHeader("Listas")
+                                        }
+                                    }
+                                    items(
+                                        items = lists,
+                                        key = { "playlist-${it.providerId}-${it.id}" },
+                                        contentType = { "playlist_row" },
+                                    ) { collection ->
+                                        BrowseRow(
+                                            title = collection.title,
+                                            subtitle = collection.subtitle.ifBlank { "Lista" },
+                                            artworkUrl = collection.artworkUrl,
+                                            circular = false,
+                                            onClick = { openCollectionFromSearch(collection) },
+                                        )
+                                    }
+                                }
+
+                                if (!isAll && searchLoadingMore) {
+                                    item(key = "provider-loading-more", contentType = "loading_more") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 14.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    item(key = "results-bottom-air") {
-                        Spacer(modifier = Modifier.height(10.dp))
+                        item(key = "results-bottom-air", contentType = "bottom_spacer") {
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
                     }
                 }
             }
         }
-    }
 
-    val optionsTrack = selectedProviderOptions
-    if (optionsTrack != null) {
-        val likedPlaylist = playlists.firstOrNull {
-            it.id == "liora-liked-songs" || it.title.equals("Me gusta", ignoreCase = true)
-        }
-        val isLiked = likedPlaylist?.contains(PlaylistTrack.from(optionsTrack)) == true
-        val matchingAlbum = providerResults.albums.firstOrNull {
-            it.title.equals(optionsTrack.album, ignoreCase = true) &&
-                    (it.providerId.isBlank() || optionsTrack.providerId.isBlank() || it.providerId == optionsTrack.providerId)
-        } ?: providerResults.albums.firstOrNull {
-            it.title.equals(optionsTrack.album, ignoreCase = true)
-        }
-        ProviderTrackOptionsSheet(
-            track = optionsTrack,
-            isLiked = isLiked,
-            likeBusy = youtubeLikeBusy,
-            downloaded = optionsTrack.isMarkedDownloaded(downloadedKeys),
-            downloadProgress = downloadProgress[optionsTrack.downloadKey()],
-            canOpenAlbum = matchingAlbum != null,
-            onDismiss = { selectedProviderOptions = null },
-            onOpenAlbum = {
-                selectedProviderOptions = null
-                matchingAlbum?.let {
-                    viewModel.openProviderCollection(it)
-                    keyboard?.hide()
-                }
-            },
-            onOpenArtist = {
-                val artistName = optionsTrack.artist.trim()
-                if (artistName.isNotEmpty()) {
-                    val artist = providerResults.artist?.takeIf {
-                        it.name.equals(artistName, ignoreCase = true) &&
-                                (it.providerId.isBlank() || optionsTrack.providerId.isBlank() || it.providerId == optionsTrack.providerId)
-                    } ?: ProviderArtist(
-                        name = artistName,
-                        artworkUrl = optionsTrack.artworkUrl,
-                        providerId = optionsTrack.providerId,
-                    )
-                    val artistTracks = (
-                            providerResults.tracks.filter { it.artist.equals(artistName, ignoreCase = true) } + optionsTrack
-                            ).distinctBy { "${it.providerId}:${it.id}" }
-                    val artistAlbums = providerResults.albums.filter {
-                        it.subtitle.contains(artistName, ignoreCase = true) ||
-                                it.title.equals(optionsTrack.album, ignoreCase = true)
+        val optionsTrack = selectedProviderOptions
+        if (optionsTrack != null) {
+            val likedPlaylist = playlists.firstOrNull {
+                it.id == "liora-liked-songs" || it.title.equals("Me gusta", ignoreCase = true)
+            }
+            val isLiked = likedPlaylist?.contains(PlaylistTrack.from(optionsTrack)) == true
+            val matchingAlbum = providerResults.albums.firstOrNull {
+                it.title.equals(optionsTrack.album, ignoreCase = true) &&
+                        (it.providerId.isBlank() || optionsTrack.providerId.isBlank() || it.providerId == optionsTrack.providerId)
+            } ?: providerResults.albums.firstOrNull {
+                it.title.equals(optionsTrack.album, ignoreCase = true)
+            }
+            ProviderTrackOptionsSheet(
+                track = optionsTrack,
+                isLiked = isLiked,
+                likeBusy = youtubeLikeBusy,
+                downloaded = optionsTrack.isMarkedDownloaded(downloadedKeys),
+                downloadProgress = downloadProgress[optionsTrack.downloadKey()],
+                canOpenAlbum = matchingAlbum != null,
+                onDismiss = { selectedProviderOptions = null },
+                onOpenAlbum = {
+                    selectedProviderOptions = null
+                    matchingAlbum?.let {
+                        viewModel.openProviderCollection(it)
+                        keyboard?.hide()
                     }
-                    val artistResults = providerResults.copy(
-                        tracks = artistTracks,
-                        albums = artistAlbums,
-                        artist = artist,
-                    )
-                    artistPage = ArtistPageData.from(artist, artistResults)
-                    artistDiscography = false
-                    keyboard?.hide()
-                }
-                selectedProviderOptions = null
-            },
-            onAddToQueue = {
-                viewModel.addProviderTrackToQueue(optionsTrack)
-                selectedProviderOptions = null
-            },
-            onPlayNext = {
-                viewModel.playProviderTrackNext(optionsTrack)
-                selectedProviderOptions = null
-            },
-            onAddToPlaylist = {
-                addTrack = PlaylistTrack.from(optionsTrack)
-                selectedProviderOptions = null
-            },
-            onToggleLike = {
-                viewModel.toggleProviderTrackLiked(optionsTrack, isLiked)
-                selectedProviderOptions = null
-            },
-            onDownload = {
-                viewModel.downloadProviderTrack(optionsTrack)
-                selectedProviderOptions = null
+                },
+                onOpenArtist = {
+                    val artistName = optionsTrack.artist.trim()
+                    if (artistName.isNotEmpty()) {
+                        val artist = providerResults.artist?.takeIf {
+                            it.name.equals(artistName, ignoreCase = true) &&
+                                    (it.providerId.isBlank() || optionsTrack.providerId.isBlank() || it.providerId == optionsTrack.providerId)
+                        } ?: ProviderArtist(
+                            name = artistName,
+                            artworkUrl = optionsTrack.artworkUrl,
+                            providerId = optionsTrack.providerId,
+                        )
+                        val artistTracks = (
+                                providerResults.tracks.filter { it.artist.equals(artistName, ignoreCase = true) } + optionsTrack
+                                ).distinctBy { "${it.providerId}:${it.id}" }
+                        val artistAlbums = providerResults.albums.filter {
+                            it.subtitle.contains(artistName, ignoreCase = true) ||
+                                    it.title.equals(optionsTrack.album, ignoreCase = true)
+                        }
+                        val artistResults = providerResults.copy(
+                            tracks = artistTracks,
+                            albums = artistAlbums,
+                            artist = artist,
+                        )
+                        viewModel.openArtistPage(ArtistPageData.from(artist, artistResults))
+                        keyboard?.hide()
+                    }
+                    selectedProviderOptions = null
+                },
+                onAddToQueue = {
+                    viewModel.addProviderTrackToQueue(optionsTrack)
+                    selectedProviderOptions = null
+                },
+                onPlayNext = {
+                    viewModel.playProviderTrackNext(optionsTrack)
+                    selectedProviderOptions = null
+                },
+                onAddToPlaylist = {
+                    addTrack = PlaylistTrack.from(optionsTrack)
+                    selectedProviderOptions = null
+                },
+                onToggleLike = {
+                    viewModel.toggleProviderTrackLiked(optionsTrack, isLiked)
+                    selectedProviderOptions = null
+                },
+                onDownload = {
+                    viewModel.downloadProviderTrack(optionsTrack)
+                    selectedProviderOptions = null
+                },
+            )
+        }
+
+        AddToPlaylistSheet(
+            track = addTrack,
+            playlists = playlists,
+            onDismiss = { addTrack = null },
+            onConfirm = { selected ->
+                val track = addTrack
+                addTrack = null
+                if (track != null) viewModel.addTrackToPlaylists(selected, track)
             },
         )
     }
-
-    AddToPlaylistSheet(
-        track = addTrack,
-        playlists = playlists,
-        onDismiss = { addTrack = null },
-        onConfirm = { selected ->
-            val track = addTrack
-            addTrack = null
-            if (track != null) viewModel.addTrackToPlaylists(selected, track)
-        },
-    )
 }
 
 /**
@@ -1085,7 +1416,6 @@ private fun PillSegmentedControl(
     val trackColor = if (dark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.06f)
     val pillColor = if (dark) Color.White.copy(alpha = 0.20f) else Color.White
 
-    // Dónde está y cuánto mide cada opción, medido en el propio layout.
     val starts = remember(options.size) {
         mutableStateListOf<Int>().apply { repeat(options.size) { add(0) } }
     }
@@ -1095,8 +1425,6 @@ private fun PillSegmentedControl(
     val index = selectedIndex.coerceIn(0, options.lastIndex)
     val ready = widths[index] > 0
 
-    // La primera medición coloca la píldora de golpe; los cambios siguientes
-    // la deslizan con un muelle.
     var settled by remember { mutableStateOf(false) }
     LaunchedEffect(ready) { if (ready) settled = true }
     val spec: AnimationSpec<Int> = if (settled) {
@@ -1204,7 +1532,7 @@ private fun AccountAvatar(
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             ) {
                 Icon(
-                    imageVector = Icons.Default.Person,
+                    imageVector = LioraIcons.Default.Person,
                     contentDescription = "Iniciar sesión en YouTube Music",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(24.dp),
@@ -1232,7 +1560,7 @@ private fun TermRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            imageVector = Icons.Default.Search,
+            imageVector = LioraIcons.Default.Search,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(22.dp),
@@ -1254,7 +1582,7 @@ private fun TermRow(
                 .clickable(onClick = onFill),
         ) {
             Icon(
-                imageVector = Icons.Rounded.NorthWest,
+                imageVector = LioraIcons.Rounded.NorthWest,
                 contentDescription = "Usar «$term» en el campo",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
@@ -1292,6 +1620,7 @@ private fun BrowseRow(
     circular: Boolean,
     onClick: () -> Unit,
     trailing: (@Composable () -> Unit)? = null,
+    artwork: (@Composable (Modifier) -> Unit)? = null,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1305,13 +1634,18 @@ private fun BrowseRow(
                 bottom = 7.dp,
             ),
     ) {
-        ProviderArtwork(
-            artworkUrl = artworkUrl,
-            iconSize = 22.dp,
-            modifier = Modifier
-                .size(52.dp)
-                .clip(if (circular) CircleShape else RoundedCornerShape(8.dp)),
-        )
+        val artworkModifier = Modifier
+            .size(52.dp)
+            .clip(if (circular) CircleShape else RoundedCornerShape(8.dp))
+        if (artwork != null) {
+            artwork(artworkModifier)
+        } else {
+            ProviderArtwork(
+                artworkUrl = artworkUrl,
+                iconSize = 22.dp,
+                modifier = artworkModifier,
+            )
+        }
         Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -1418,7 +1752,7 @@ private fun ArtistHeroCard(
                 .padding(start = 14.dp, end = 20.dp),
         ) {
             Icon(
-                imageVector = Icons.Default.PlayArrow,
+                imageVector = LioraIcons.Default.PlayArrow,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.background,
                 modifier = Modifier.size(22.dp),
@@ -1475,7 +1809,7 @@ private fun SearchField(
                 .clickable(enabled = query.isNotBlank(), onClick = onSubmit),
         ) {
             Icon(
-                imageVector = Icons.Default.Search,
+                imageVector = LioraIcons.Default.Search,
                 contentDescription = "Buscar",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(22.dp),
@@ -1517,13 +1851,12 @@ private fun SearchField(
                     .clip(CircleShape)
                     .clickable {
                         onQueryChange("")
-                        // Borrar es editar, no irse: el teclado queda listo.
                         focusRequester.requestFocus()
                         keyboard?.show()
                     },
             ) {
                 Icon(
-                    imageVector = Icons.Default.Clear,
+                    imageVector = LioraIcons.Default.Clear,
                     contentDescription = "Borrar búsqueda",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
@@ -1544,74 +1877,59 @@ private fun ProviderRow(
     onMore: () -> Unit,
     modifier: Modifier = Modifier,
     showMore: Boolean = true,
+    onSwipeToLike: (() -> Unit)? = null,
 ) {
-    val density = LocalDensity.current
-    val haptics = LocalHapticFeedback.current
-    val currentAddToQueue by rememberUpdatedState(onAddToQueue)
-    val swipeThresholdPx = with(density) { 82.dp.toPx() }
-    var dragOffset by remember(title) { mutableFloatStateOf(0f) }
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .graphicsLayer { translationX = dragOffset }
-            .pointerInput(title) {
-                detectHorizontalDragGestures(
-                    onHorizontalDrag = { _, amount ->
-                        dragOffset = (dragOffset + amount).coerceIn(0f, swipeThresholdPx * 1.3f)
-                    },
-                    onDragEnd = {
-                        if (dragOffset >= swipeThresholdPx) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            currentAddToQueue()
-                        }
-                        dragOffset = 0f
-                    },
-                    onDragCancel = { dragOffset = 0f },
-                )
-            }
-            .clickable(onClick = onClick)
-            .padding(
-                start = PageGutter,
-                end = if (showMore) 4.dp else PageGutter,
-                top = 7.dp,
-                bottom = 7.dp,
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ProviderArtwork(
-            artworkUrl = artworkUrl,
-            modifier = Modifier
-                .size(52.dp)
-                .clip(RoundedCornerShape(8.dp)),
-        )
-        Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+    QueueSwipeBox(
+        key = title,
+        onAddToQueue = onAddToQueue,
+        onSwipeToLike = onSwipeToLike,
+        modifier = modifier,
+    ) { swipeModifier ->
+        Row(
+            modifier = swipeModifier
+                .clickable(onClick = onClick)
+                .padding(
+                    start = PageGutter,
+                    end = if (showMore) 4.dp else PageGutter,
+                    top = 7.dp,
+                    bottom = 7.dp,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ProviderArtwork(
+                artworkUrl = artworkUrl,
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(8.dp)),
             )
-            if (subtitle.isNotBlank()) {
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-        }
-        if (showMore) {
-            IconButton(onClick = onMore) {
-                Icon(
-                    imageVector = Icons.Default.MoreVert,
-                    contentDescription = "Más opciones",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(21.dp),
-                )
+            if (showMore) {
+                IconButton(onClick = onMore) {
+                    Icon(
+                        imageVector = LioraIcons.Default.MoreVert,
+                        contentDescription = "Más opciones",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
             }
         }
     }
@@ -1641,8 +1959,6 @@ private fun ProviderTrackOptionsSheet(
 ) {
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     Box(modifier = Modifier.fillMaxSize()) {
-        // Capa táctil transparente: permite cerrar tocando fuera sin oscurecer
-        // ni aplicar el backdrop de cristal sobre la pantalla de búsqueda.
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1747,14 +2063,14 @@ private fun ProviderTrackOptionsSheet(
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     ProviderTrackOptionRow(
-                        icon = R.drawable.solar_library_outline,
+                        iconVector = LioraSettingsTabIcons.LocalMusicFolder.filled,
                         title = "Ir al álbum",
                         subtitle = track.album.takeIf { it.isNotBlank() },
                         enabled = canOpenAlbum,
                         onClick = onOpenAlbum,
                     )
                     ProviderTrackOptionRow(
-                        icon = R.drawable.solar_user_circle_bold,
+                        iconVector = LioraSettingsTabIcons.AccountCircle.filled,
                         title = "Ir al artista",
                         subtitle = track.artist,
                         enabled = track.artist.isNotBlank(),
@@ -1762,30 +2078,30 @@ private fun ProviderTrackOptionsSheet(
                     )
                     ProviderTrackOptionsDivider()
                     ProviderTrackOptionRow(
-                        icon = R.drawable.solar_list_plus_outline,
+                        iconVector = LioraSettingsTabIcons.AutoMix.filled,
                         title = "Agregar a la cola",
                         onClick = onAddToQueue,
                     )
                     ProviderTrackOptionRow(
-                        icon = R.drawable.solar_playlist_outline,
+                        iconVector = LioraSettingsTabIcons.LyricsStyle.filled,
                         title = "Reproducir después",
                         onClick = onPlayNext,
                     )
                     ProviderTrackOptionsDivider()
                     ProviderTrackOptionRow(
-                        icon = R.drawable.solar_playlist_minimalistic_2_outline,
+                        iconVector = LioraSettingsTabIcons.Extensions.filled,
                         title = "Agregar a playlist",
                         onClick = onAddToPlaylist,
                     )
                     ProviderTrackOptionRow(
-                        icon = if (isLiked) R.drawable.solar_heart_crack_outline else R.drawable.solar_heart_outline,
+                        iconVector = if (isLiked) LioraUiIcons.HeartFilled else LioraUiIcons.HeartOutline,
                         title = if (isLiked) "Eliminar de Me gusta" else "Agregar a tus me gusta",
                         enabled = !likeBusy,
                         onClick = onToggleLike,
                     )
                     ProviderTrackOptionsDivider()
                     ProviderTrackOptionRow(
-                        icon = R.drawable.solar_download_outline,
+                        iconVector = LioraSettingsTabIcons.Database.filled,
                         title = when {
                             downloaded -> "Ya descargada"
                             downloadProgress != null -> "Descargando canción…"
@@ -1802,7 +2118,7 @@ private fun ProviderTrackOptionsSheet(
 
 @Composable
 private fun ProviderTrackOptionRow(
-    icon: Int,
+    iconVector: ImageVector? = null,
     title: String,
     subtitle: String? = null,
     enabled: Boolean = true,
@@ -1813,16 +2129,17 @@ private fun ProviderTrackOptionRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(13.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            // Más aire vertical entre opciones, como pidió el usuario.
             .padding(horizontal = 11.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            painter = painterResource(icon),
-            contentDescription = null,
-            tint = Color.White.copy(alpha = if (enabled) 0.94f else 0.34f),
-            modifier = Modifier.size(22.dp),
-        )
+        if (iconVector != null) {
+            Icon(
+                imageVector = iconVector,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = if (enabled) 0.94f else 0.34f),
+                modifier = Modifier.size(22.dp),
+            )
+        }
         Spacer(Modifier.width(17.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
@@ -1909,9 +2226,6 @@ internal fun ProviderArtwork(
                 modifier = Modifier.fillMaxSize(),
             )
 
-            // Mientras la portada viaja, la tarjeta enseña un bloque con
-            // brillo en vez de la nota musical: así se lee como que está
-            // cargando y no como que no hay imagen.
             loading -> Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1920,7 +2234,7 @@ internal fun ProviderArtwork(
             )
 
             else -> Icon(
-                imageVector = Icons.Default.MusicNote,
+                imageVector = LioraIcons.Default.MusicNote,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(iconSize),

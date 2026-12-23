@@ -23,14 +23,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -69,6 +61,7 @@ import dev.chrisbanes.haze.hazeSource
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.liora.android.ui.components.LioraIcons
 
 /** Qué descargas se quieren ver en la lista. */
 private enum class DownloadFilter(val label: String) {
@@ -144,7 +137,7 @@ fun DownloadsScreen(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState)
+                .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState, scrollableState = listState)
                 .background(MaterialTheme.colorScheme.background),
         )
 
@@ -294,7 +287,7 @@ private fun DownloadsTopBar(
             nonGlassBackground = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                imageVector = LioraIcons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "Volver",
                 tint = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(22.dp),
@@ -315,7 +308,7 @@ private fun DownloadsTopBar(
             )
         }
         Icon(
-            imageVector = Icons.Default.Download,
+            imageVector = LioraIcons.Default.Download,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(24.dp),
@@ -405,7 +398,7 @@ private fun DownloadFilters(
         ) {
             TextButton(onClick = onToggleSort) {
                 Icon(
-                    imageVector = Icons.Default.Sort,
+                    imageVector = LioraIcons.Default.Sort,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )
@@ -422,7 +415,7 @@ private fun DownloadFilters(
                         modifier = Modifier.widthIn(max = 170.dp),
                     )
                     Icon(
-                        imageVector = Icons.Default.ArrowDropDown,
+                        imageVector = LioraIcons.Default.ArrowDropDown,
                         contentDescription = null,
                     )
                 }
@@ -500,7 +493,7 @@ private fun ActiveDownloadRow(
         )
         IconButton(onClick = onCancel) {
             Icon(
-                imageVector = Icons.Default.Close,
+                imageVector = LioraIcons.Default.Close,
                 contentDescription = "Cancelar descarga",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
@@ -536,7 +529,7 @@ private fun DownloadRow(
                 )
             } else {
                 Icon(
-                    imageVector = Icons.Default.MusicNote,
+                    imageVector = LioraIcons.Default.MusicNote,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(22.dp),
@@ -573,7 +566,7 @@ private fun DownloadRow(
         }
         IconButton(onClick = onDelete) {
             Icon(
-                imageVector = Icons.Default.DeleteOutline,
+                imageVector = LioraIcons.Default.DeleteOutline,
                 contentDescription = "Borrar descarga",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(21.dp),
@@ -594,7 +587,7 @@ private fun DownloadEmpty(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
-            imageVector = Icons.Default.Download,
+            imageVector = LioraIcons.Default.Download,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
             modifier = Modifier.size(44.dp),

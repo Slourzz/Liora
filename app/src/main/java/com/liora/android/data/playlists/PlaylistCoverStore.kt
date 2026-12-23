@@ -40,7 +40,10 @@ object PlaylistCoverStore {
                 } ?: return@runCatching null
 
                 val folder = File(context.filesDir, FOLDER).apply { mkdirs() }
-                val file = File(folder, "cover_$playlistId.jpg")
+                // Un nombre nuevo en cada importación: si el usuario cancela,
+                // borrar la copia temporal no puede llevarse por delante la
+                // portada que ya tenía la playlist.
+                val file = File(folder, "cover_${playlistId}_${System.currentTimeMillis()}.jpg")
                 file.outputStream().use { output ->
                     bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output)
                 }

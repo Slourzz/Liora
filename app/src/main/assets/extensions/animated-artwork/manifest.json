@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "animated-artwork",
+  "displayName": "Portadas animadas",
+  "version": "1.0.2",
+  "description": "Portadas animadas de Apple Music para la canción que suena, usando el proyecto apple-music-animated-artworks. Se puede desactivar en cualquier momento.",
+  "author": "Liora",
+  "homepage": "https://github.com/m8tec/apple-music-animated-artworks",
+  "minLioraVersion": "",
+  "type": ["artwork_provider"],
+  "permissions": {
+    "network": [
+      "artwork.m8tec.top",
+      "itunes.apple.com",
+      "*.itunes.apple.com"
+    ]
+  },
+  "entrypoint": "index.js"
+}

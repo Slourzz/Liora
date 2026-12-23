@@ -12,10 +12,12 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import com.liora.android.automix.AutoMixManager.SmartMixBlend
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -45,26 +47,40 @@ import com.liora.android.data.model.LyricsResult
 import com.liora.android.data.model.PlaybackHistoryEntry
 import com.liora.android.data.model.Song
 import com.liora.android.data.model.toAudioFolders
-import com.liora.android.data.model.withTranslation
 import com.liora.android.data.playlists.LioraPlaylist
 import com.liora.android.data.playlists.PlaylistCoverStore
 import com.liora.android.data.playlists.PlaylistTrack
+import com.liora.android.data.apple.AppleMusicPlaylistDetail
+import com.liora.android.data.apple.AppleMusicPlaylistRepository
+import com.liora.android.data.apple.AppleMusicPlaylistSummary
+import com.liora.android.data.apple.AppleMusicPlaylistTrack
+import com.liora.android.data.apple.AppleMusicSession
+import com.liora.android.data.spotify.SpotifyPlaylistSummary
+import com.liora.android.data.spotify.SpotifyPlaylistTrack
 import com.liora.android.data.prefs.LioraPrefs
 import com.liora.android.data.repository.MediaRepository
+import com.liora.android.data.video.VideoModeState
+import com.liora.android.data.video.VideoPlaybackIntent
+import com.liora.android.data.video.VideoTrackPolicy
 import com.liora.android.extensions.ExtensionsService
 import com.liora.android.extensions.audio.ProviderSourceRegistry
+import com.liora.android.extensions.model.AnimatedArtwork
+import com.liora.android.extensions.model.ArtistPageData
 import com.liora.android.extensions.model.ProviderCollection
 import com.liora.android.extensions.model.ProviderCollectionKind
+import com.liora.android.extensions.model.ProviderArtist
 import com.liora.android.extensions.model.ProviderHomeItem
 import com.liora.android.extensions.model.ProviderHomeShelf
 import com.liora.android.extensions.model.ProviderSearchResult
 import com.liora.android.extensions.model.ProviderTrack
+import com.liora.android.extensions.model.asSong
 import com.liora.android.extensions.session.CapturedSession
 import com.liora.android.extensions.session.WebLoginRequest
 import com.liora.android.extensions.session.WebSessionMode
 import com.liora.android.extensions.youtube.YoutubeResolver
 import com.liora.android.service.DownloadService
 import com.liora.android.service.PlaybackService
+import com.liora.android.ui.components.AudioStreamQualityInfo
 import java.io.File
 import java.text.Normalizer
 import java.util.Locale
@@ -74,14 +90,25 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import com.liora.android.ai.EnhancedTranslationRuntime
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.withPermit
+import com.liora.android.automix.AutoMixManager
 
 sealed class UiState {
     object Loading : UiState()
@@ -96,8 +123,9 @@ data class AutoMixVisualState(
     val incomingSong: Song? = null,
     /** Progreso y beat de la mezcla en vuelo, o null entre blends. */
     val smartMixBlend: SmartMixBlend? = null,
-    /** Cuando está activo, el analizador decide el timing y longitud de la transición. */
+    /** Cuando está activo, el analizador decide el timing y la longitud de la transición. */
     val smartFadeEnabled: Boolean = false,
+    val insights: AutoMixManager.AutoMixInsights? = null,
 )
 
 /** Estado de avance de la reproducción, para la línea de progreso del mini reproductor. */
@@ -121,7 +149,16 @@ data class PlayerArtistOption(
 )
 
 /**
- * La ficha de un álbum o una lista que se ha abierto desde la búsqueda.
+ * La pestaña desde la que se abrió una colección.
+ *
+ * La colección pertenece a su pestaña de origen: al cambiar de pestaña no se
+ * muestra, pero al volver a la de origen sigue abierta con su contenido y su
+ * scroll, en vez de reiniciarse.
+ */
+enum class ProviderOrigin { HOME, LIBRARY, SEARCH }
+
+/**
+ * La ficha de un álbum o una lista que se ha abierto.
  *
  * La cabecera se pinta en cuanto se toca la tarjeta; las pistas llegan
  * después, para que la pantalla no espere a YouTube con la portada a medias.
@@ -131,6 +168,7 @@ data class ProviderCollectionPage(
     val tracks: List<ProviderTrack> = emptyList(),
     val loading: Boolean = true,
     val error: String? = null,
+    val origin: ProviderOrigin = ProviderOrigin.SEARCH,
 )
 
 /** Estado de la biblioteca remota de YouTube Music que se muestra en Liora. */
@@ -141,6 +179,40 @@ data class YoutubeMusicLibraryState(
     val artists: List<ProviderCollection> = emptyList(),
     val recommendationShelves: List<ProviderHomeShelf> = emptyList(),
     val error: String? = null,
+)
+
+/** Estado de la importación de playlists de Spotify. */
+data class SpotifyPlaylistsUiState(
+    val loading: Boolean = false,
+    val loaded: Boolean = false,
+    val playlists: List<SpotifyPlaylistSummary> = emptyList(),
+    val error: String? = null,
+    val importing: Boolean = false,
+    val imported: Int = 0,
+    val total: Int = 0,
+    val importMessage: String? = null,
+    /** Playlist de Liora creada al terminar una importación, para abrirla. */
+    val importedPlaylistId: String? = null,
+)
+
+/** Estado de la importación de playlists de Apple Music. */
+data class AppleMusicPlaylistsUiState(
+    val loading: Boolean = false,
+    val loaded: Boolean = false,
+    val playlists: List<AppleMusicPlaylistSummary> = emptyList(),
+    val error: String? = null,
+    val importing: Boolean = false,
+    val imported: Int = 0,
+    val total: Int = 0,
+    val importMessage: String? = null,
+    /** Playlist de Liora creada al terminar una importación, para abrirla. */
+    val importedPlaylistId: String? = null,
+    /** Hay una cuenta de Apple Music guardada y validada. */
+    val connected: Boolean = false,
+    /** Se están comprobando los tokens contra Apple. */
+    val connecting: Boolean = false,
+    /** Último error al conectar la cuenta de Apple Music. */
+    val connectError: String? = null,
 )
 
 /**
@@ -185,8 +257,18 @@ sealed interface LyricsTranslationState {
     data class Failed(val message: String) : LyricsTranslationState
 }
 
+private fun containsNonLatinScript(text: String): Boolean =
+    text.any { ch ->
+        ch.isLetter() && Character.UnicodeScript.of(ch.code) !in setOf(
+            Character.UnicodeScript.LATIN,
+            Character.UnicodeScript.COMMON,
+            Character.UnicodeScript.INHERITED,
+        )
+    }
+
 /** Lo que se espera entre teclas antes de buscar en los proveedores. */
 private const val SEARCH_DEBOUNCE_MS = 320L
+private const val SEARCH_OVERALL_TIMEOUT_MS = 20_000L
 
 /** Lo que se espera entre teclas antes de pedir sugerencias. */
 private const val SUGGEST_DEBOUNCE_MS = 180L
@@ -197,6 +279,9 @@ private const val LIORA_LIKED_PLAYLIST_ID = "liora-liked-songs"
 /** Claves de metadatos compartidas con PlaybackService a través de MediaSession. */
 private const val EXTRA_PROVIDER_ID = "liora_provider_id"
 private const val EXTRA_USER_QUEUE_ID = "liora_user_queue_id"
+
+/** Formato de un ID de vídeo de YouTube. */
+private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
 
 class MusicViewModel(
     private val repository: MediaRepository,
@@ -237,6 +322,9 @@ class MusicViewModel(
     private val _autoMix = MutableStateFlow(prefs.autoMix)
     val autoMix: StateFlow<Boolean> = _autoMix.asStateFlow()
 
+    private val _crossfadeSeconds = MutableStateFlow(prefs.crossfadeSeconds)
+    val crossfadeSeconds: StateFlow<Int> = _crossfadeSeconds.asStateFlow()
+
     /** Deja que el analizador de AutoMix decida el timing y la longitud de la
      * transición a partir del tempo, energía y estructura de cada pista,
      * en vez de usar un crossfade fijo. */
@@ -247,6 +335,10 @@ class MusicViewModel(
      * canción antes de mezclarla. */
     private val _skipSilence = MutableStateFlow(prefs.skipSilence)
     val skipSilence: StateFlow<Boolean> = _skipSilence.asStateFlow()
+
+    /** Pausa la reproducción cuando el volumen multimedia del teléfono llega a 0. */
+    private val _pauseOnZeroVolume = MutableStateFlow(prefs.pauseOnZeroVolume)
+    val pauseOnZeroVolume: StateFlow<Boolean> = _pauseOnZeroVolume.asStateFlow()
 
     /** Verdadero mientras hay una transición AutoMix realmente mezclando. */
     private val _isMixing = MutableStateFlow(false)
@@ -281,6 +373,14 @@ class MusicViewModel(
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     init {
+        // AutoMix y el crossfade fijo no pueden estar activos a la vez. Si la
+        // configuración quedó con ambos encendidos, AutoMix gana y el
+        // crossfade se apaga.
+        if (prefs.autoMix && prefs.crossfadeSeconds > 0) {
+            prefs.crossfadeSeconds = 0
+            _crossfadeSeconds.value = 0
+        }
+
         registerNetworkMonitor()
         observeAutoMixVisuals()
 
@@ -291,10 +391,18 @@ class MusicViewModel(
             while (isActive) {
                 val mgr = app.autoMixManager
                 if (mgr != null) {
-                    mgr.isMixing.collect { _isMixing.value = it }
-                    mgr.smartMixBlend.collect { blend ->
-                        val current = _mixVisualState.value
-                        _mixVisualState.value = current.copy(smartMixBlend = blend)
+                    launch { mgr.isMixing.collect { _isMixing.value = it } }
+                    launch {
+                        mgr.smartMixBlend.collect { blend ->
+                            val current = _mixVisualState.value
+                            _mixVisualState.value = current.copy(smartMixBlend = blend)
+                        }
+                    }
+                    launch {
+                        mgr.insights.collect { info ->
+                            val current = _mixVisualState.value
+                            _mixVisualState.value = current.copy(insights = info)
+                        }
                     }
                     return@launch
                 }
@@ -311,23 +419,31 @@ class MusicViewModel(
         }
     }
 
+    fun refreshAutoMixInsights() {
+        (appContext as? LioraApplication)?.autoMixManager?.refreshInsights()
+    }
+
     private fun observeAutoMixVisuals() {
         viewModelScope.launch {
             isMixing.collectLatest { mixing ->
                 if (mixing) {
                     val targetSong = _neighbors.value.next
-                    val mixDurationMs = 12_000L
+                    val mgr = (appContext.applicationContext as? LioraApplication)?.autoMixManager
+                    val mixDurationMs = mgr?.mixDurationMs?.value ?: 12_000L
                     val startTime = SystemClock.elapsedRealtime()
+                    val lockedIncoming = targetSong ?: _mixVisualState.value.incomingSong
 
                     _isPlaying.value = true
                     while (isActive) {
                         val elapsed = SystemClock.elapsedRealtime() - startTime
                         val fraction = (elapsed.toFloat() / mixDurationMs).coerceIn(0f, 1f)
-                        _mixVisualState.value = AutoMixVisualState(
+                        val blend = mgr?.smartMixBlend?.value ?: _mixVisualState.value.smartMixBlend
+                        _mixVisualState.value = _mixVisualState.value.copy(
                             active = true,
-                            progress = fraction,
+                            progress = blend?.progress ?: fraction,
                             elapsedMs = elapsed,
-                            incomingSong = targetSong,
+                            incomingSong = _mixVisualState.value.incomingSong ?: lockedIncoming,
+                            smartMixBlend = blend,
                         )
                         refreshProgress()
                         delay(32L)
@@ -392,7 +508,8 @@ class MusicViewModel(
     /** Cuenta las pistas que ya tienen sus letras guardadas. */
     fun refreshStoredLyricsCount() {
         viewModelScope.launch(Dispatchers.IO) {
-            _storedLyricsCount.value = runCatching { lyricsRepository.storedCount() }.getOrDefault(0)
+            _storedLyricsCount.value =
+                runCatching { lyricsRepository.storedCount() }.getOrDefault(0)
         }
     }
 
@@ -415,6 +532,42 @@ class MusicViewModel(
     private val _currentSong = MutableStateFlow<Song?>(null)
     val currentSong: StateFlow<Song?> = _currentSong.asStateFlow()
 
+    val currentAudioQuality: StateFlow<AudioStreamQualityInfo?> =
+        PlaybackService.currentAudioQuality
+
+    /**
+     * La portada animada de la canción actual, si una extensión activa la
+     * conoce. La interfaz la pinta encima de la carátula quieta, que sigue
+     * sirviendo de respaldo y de color para el fondo.
+     */
+    private val _animatedArtwork = MutableStateFlow<AnimatedArtwork?>(null)
+    val animatedArtwork: StateFlow<AnimatedArtwork?> = _animatedArtwork.asStateFlow()
+
+    private var animatedArtworkJob: Job? = null
+
+    /** La canción cuya portada animada ya se está buscando o ya se buscó. */
+    private var animatedArtworkKey: String? = null
+
+    /** Vuelve a pedir la portada animada cuando cambian las extensiones. */
+    private fun observeExtensionChanges() {
+        viewModelScope.launch {
+            extensions.revision.collectLatest { revision ->
+                // La primera lectura también cuenta: si las extensiones ya
+                // estaban cargadas antes de crearse el ViewModel, esta es la
+                // única señal que tendremos para resolver la portada.
+                if (revision > 0 || _currentSong.value != null) {
+                    resolveAnimatedArtwork(_currentSong.value, force = true)
+                }
+            }
+        }
+    }
+
+    // Tiene que ir detrás de _currentSong y _animatedArtwork: un init anterior
+    // ejecutaría la suscripción con esos flujos aún sin construir.
+    init {
+        observeExtensionChanges()
+    }
+
     /** Reproducciones recientes guardadas en el dispositivo. */
     private val _playbackHistory = MutableStateFlow(prefs.playbackHistory())
     val playbackHistory: StateFlow<List<PlaybackHistoryEntry>> = _playbackHistory.asStateFlow()
@@ -431,8 +584,16 @@ class MusicViewModel(
     private val _lyricsAttribution = MutableStateFlow<LyricsAttribution?>(null)
     val lyricsAttribution: StateFlow<LyricsAttribution?> = _lyricsAttribution.asStateFlow()
 
+    /**
+     * Fuente de letras elegida a mano («Cambiar fuente»); `null` = automática.
+     * Se persiste en [LioraPrefs.lyricsSourceId] y se respeta en cada carga.
+     */
+    private val _lyricsSourceId = MutableStateFlow(prefs.lyricsSourceId)
+    val lyricsSourceId: StateFlow<String?> = _lyricsSourceId.asStateFlow()
+
     /** En qué punto está la traducción de la letra actual. */
-    private val _lyricsTranslation = MutableStateFlow<LyricsTranslationState>(LyricsTranslationState.Idle)
+    private val _lyricsTranslation =
+        MutableStateFlow<LyricsTranslationState>(LyricsTranslationState.Idle)
     val lyricsTranslation: StateFlow<LyricsTranslationState> = _lyricsTranslation.asStateFlow()
 
     /** Lo que han encontrado los proveedores: pistas, álbumes, listas y artista. */
@@ -447,6 +608,24 @@ class MusicViewModel(
     private val _providerCollection = MutableStateFlow<ProviderCollectionPage?>(null)
     val providerCollection: StateFlow<ProviderCollectionPage?> = _providerCollection.asStateFlow()
 
+    /** Contexto actual de reproducción para el encabezado del reproductor ("Reproduciendo de ..."). */
+    private val _playbackContextTitle = MutableStateFlow<String>("Selecciones rápidas")
+    val playbackContextTitle: StateFlow<String> = _playbackContextTitle.asStateFlow()
+
+    /**
+     * El artista abierto desde la búsqueda.
+     *
+     * Vive en el ViewModel (y no en la pantalla) para que la ficha sobreviva
+     * al cierre de la búsqueda y a los cambios de pestaña: volver a buscar no
+     * debe perder lo que el usuario ya estaba viendo.
+     */
+    private val _openArtistPage = MutableStateFlow<ArtistPageData?>(null)
+    val openArtistPage: StateFlow<ArtistPageData?> = _openArtistPage.asStateFlow()
+
+    /** Verdadero cuando la ficha del artista enseña la discografía completa. */
+    private val _artistDiscography = MutableStateFlow(false)
+    val artistDiscography: StateFlow<Boolean> = _artistDiscography.asStateFlow()
+
     /**
      * El catálogo de Inicio de YouTube Music.
      *
@@ -457,7 +636,9 @@ class MusicViewModel(
     private val _homeShelves = MutableStateFlow<List<ProviderHomeShelf>>(emptyList())
     val homeShelves: StateFlow<List<ProviderHomeShelf>> = _homeShelves.asStateFlow()
 
-    private val _homeLoading = MutableStateFlow(false)
+    // Arranca cargando: el Inicio espera a que esta primera carga termine para
+    // revelar su contenido, no antes.
+    private val _homeLoading = MutableStateFlow(true)
     val homeLoading: StateFlow<Boolean> = _homeLoading.asStateFlow()
 
     /** Se está pidiendo la página siguiente del Inicio. */
@@ -492,6 +673,7 @@ class MusicViewModel(
 
     private var searchContinuation: String? = null
     private var providerQuery = ""
+    private var providerSearchGeneration = 0L
     private var suggestionJob: Job? = null
     private var suggestionQuery = ""
 
@@ -512,6 +694,15 @@ class MusicViewModel(
     /** La traducción en marcha: al cambiar de canción se cancela. */
     private var translationJob: Job? = null
 
+    /**
+     * La comprobación de Spicy en segundo plano. Nunca pone la letra en
+     * "cargando": la que ya se ve sigue visible hasta que haya otra mejor.
+     */
+    private var lyricsVerificationJob: Job? = null
+
+    /** Canción para la que está corriendo la verificación (o la última). */
+    private var lyricsVerificationSongId: Long? = null
+
     /** La letra tal como la trae la fuente, sin traducir. */
     private var lyricsOriginal: List<LyricLine> = emptyList()
 
@@ -520,6 +711,18 @@ class MusicViewModel(
 
     /** Si la letra que se ve es la traducida. */
     private val _lyricsTranslationVisible = MutableStateFlow(false)
+
+    private val _lyricsEnhancedTranslation = MutableStateFlow(prefs.lyricsEnhancedTranslation)
+    val lyricsEnhancedTranslation: StateFlow<Boolean> = _lyricsEnhancedTranslation.asStateFlow()
+
+    private val _activePlayer = MutableStateFlow<androidx.media3.common.Player?>(null)
+    val activePlayer: StateFlow<androidx.media3.common.Player?> = _activePlayer.asStateFlow()
+
+    fun setLyricsEnhancedTranslation(enabled: Boolean) {
+        prefs.lyricsEnhancedTranslation = enabled
+        _lyricsEnhancedTranslation.value = enabled
+    }
+
     val lyricsTranslationVisible: StateFlow<Boolean> = _lyricsTranslationVisible.asStateFlow()
 
     init {
@@ -530,6 +733,9 @@ class MusicViewModel(
                     _lyricsLoading.value = false
                     translationJob?.cancel()
                     translationJob = null
+                    lyricsVerificationJob?.cancel()
+                    lyricsVerificationJob = null
+                    lyricsVerificationSongId = null
                     _lyricsTranslation.value = LyricsTranslationState.Idle
                     lyricsOriginal = emptyList()
                     lyricsTranslated = emptyList()
@@ -542,21 +748,60 @@ class MusicViewModel(
                     _lyrics.value = emptyList()
                     _lyricsAttribution.value = null
 
-                    val stored = runCatching { lyricsRepository.storedLyrics(song) }
-                        .getOrNull()
-                    if (stored != null) {
-                        publishLyrics(song, stored)
-                        return@collectLatest
+                    val forcedSourceId = _lyricsSourceId.value
+                    if (forcedSourceId == null) {
+                        val stored = runCatching { lyricsRepository.storedLyrics(song) }
+                            .getOrNull()
+                        if (stored != null) {
+                            publishLyrics(song, stored)
+                            startLyricsVerification(song)
+                            return@collectLatest
+                        }
                     }
 
                     _lyricsLoading.value = true
-                    val result = runCatching { lyricsRepository.findLyrics(song) }
+                    val result = runCatching { lyricsRepository.findLyrics(song, forcedSourceId) }
                         .getOrDefault(LyricsResult())
                     if (_currentSong.value?.id != song.id) return@collectLatest
                     publishLyrics(song, result)
                     _lyricsLoading.value = false
                     refreshStoredLyricsCount()
+                    startLyricsVerification(song)
                 }
+        }
+    }
+
+    /**
+     * Fija la fuente de letras (o vuelve a «Automático» con `null`) y recarga
+     * la letra de la pista actual desde ese proveedor. La elección persisiste
+     * y manda sobre la verificación automática de Spicy.
+     */
+    fun setLyricsSource(sourceId: String?) {
+        if (_lyricsSourceId.value == sourceId) return
+        _lyricsSourceId.value = sourceId
+        prefs.lyricsSourceId = sourceId
+
+        val song = _currentSong.value ?: return
+        lyricsVerificationJob?.cancel()
+        lyricsVerificationJob = null
+        lyricsVerificationSongId = null
+        translationJob?.cancel()
+        translationJob = null
+        _lyricsTranslation.value = LyricsTranslationState.Idle
+        lyricsOriginal = emptyList()
+        lyricsTranslated = emptyList()
+        _lyricsTranslationVisible.value = false
+
+        viewModelScope.launch {
+            _lyricsLoading.value = true
+            val result = runCatching {
+                lyricsRepository.findLyrics(song, sourceId)
+            }.getOrDefault(LyricsResult())
+            if (_currentSong.value?.id != song.id) return@launch
+            publishLyrics(song, result)
+            _lyricsLoading.value = false
+            refreshStoredLyricsCount()
+            if (sourceId == null) startLyricsVerification(song)
         }
     }
 
@@ -577,11 +822,9 @@ class MusicViewModel(
     }
 
     private fun List<LyricLine>.withTranslationText(): List<LyricLine> {
-        if (none { !it.translation.isNullOrBlank() }) return emptyList()
-        return map { line ->
-            val text = line.translation
-            if (text.isNullOrBlank()) line else line.withTranslation(text)
-        }
+        // La traducción se conserva como subtítulo: el texto original sigue en
+        // la línea y la traducción se pinta debajo, en vez de sustituirla.
+        return if (any { !it.translation.isNullOrBlank() }) this else emptyList()
     }
 
     /** Registra cambios reales de pista, incluidos los saltos automáticos de cola. */
@@ -633,16 +876,104 @@ class MusicViewModel(
         _playbackHistory.value = emptyList()
     }
 
+    /**
+     * Pide la portada animada de [song] y publica la que corresponda.
+     *
+     * Se cancela la búsqueda anterior: si el usuario salta de canción, la
+     * respuesta que llegue tarde no puede pisar la portada de la nueva.
+     */
+    private fun resolveAnimatedArtwork(song: Song?, force: Boolean = false) {
+        if (song == null) {
+            animatedArtworkJob?.cancel()
+            animatedArtworkKey = null
+            _animatedArtwork.value = null
+            return
+        }
+        if (song.title.isBlank() && song.album.isBlank()) {
+            _animatedArtwork.value = null
+            return
+        }
+        val songId = song.id
+        val title = song.title
+        val artist = song.artist
+        val album = song.album
+        val key = "$songId|$title|$artist|$album"
+        // La pista se publica varias veces seguidas (cola, servicio,
+        // transición). Sin esta guarda, cada publicación cancelaría la
+        // búsqueda anterior y la portada no llegaría nunca.
+        if (!force && key == animatedArtworkKey) return
+        animatedArtworkKey = key
+        animatedArtworkJob?.cancel()
+        _animatedArtwork.value = null
+        val spotifyTrackId = song.spotifyTrackId
+        animatedArtworkJob = viewModelScope.launch {
+            val artwork = runCatching {
+                /*
+                 * Primero el Canvas real de Spotify (si el usuario conectó su
+                 * cuenta), porque es el que corresponde a lo que suena en
+                 * Spotify. Si no hay sesión o esa pista no tiene canvas, se
+                 * cae a la extensión de portadas animadas de Apple.
+                 */
+                extensions.spotifyCanvas.canvas(
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    spotifyTrackId = spotifyTrackId,
+                ) ?: extensions.animatedArtwork(title, artist, album)
+            }.onFailure { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                com.liora.android.extensions.ExtLog.w(
+                    "Portada animada: fallo al resolver '$title': ${error.message}",
+                )
+            }.getOrNull()
+            if (_currentSong.value?.id == songId) {
+                _animatedArtwork.value = artwork
+            }
+        }
+    }
+
+    /**
+     * Vuelve a buscar la portada animada de la canción actual.
+     *
+     * Lo usa Ajustes al conectar o desconectar Spotify Canvas: el cambio de
+     * sesión no pasa por el flujo de extensiones, así que hay que pedirlo a
+     * mano para que el reproductor lo note sin cambiar de canción.
+     */
+    suspend fun resolveAnimatedArtworkFor(song: Song): AnimatedArtwork? {
+        return runCatching {
+            extensions.animatedArtwork(song.title, song.artist, song.album)
+        }.getOrNull()
+    }
+
+    fun refreshAnimatedArtwork() {
+        extensions.spotifyCanvas.invalidate()
+        resolveAnimatedArtwork(_currentSong.value, force = true)
+    }
+
     private fun publishSong(song: Song?) {
+        if (song == null) {
+            Log.w("LioraTraduce", "publishSong(null): se vacía la canción actual")
+        }
+        if (_currentSong.value?.id != song?.id) {
+            _animatedArtwork.value = null
+        }
         if (song != null && _mixVisualState.value.active &&
+            !_isMixing.value &&
             song.id == _mixVisualState.value.incomingSong?.id
         ) {
-            _mixVisualState.value = AutoMixVisualState()
+            _mixVisualState.value = _mixVisualState.value.copy(
+                active = false,
+                progress = 0f,
+                elapsedMs = 0L,
+                incomingSong = null,
+                smartMixBlend = null,
+            )
         }
 
         _currentSong.value = song?.let { current ->
             lyricsBySong[current.id]?.let { current.copy(lyrics = it) } ?: current
         }
+        resolveAnimatedArtwork(song)
         if (song != null && playingUserQueueEntry && song.id != activeUserQueueEntry?.song?.id) {
             playingUserQueueEntry = false
             activeUserQueueEntry = null
@@ -666,14 +997,77 @@ class MusicViewModel(
         val song = _currentSong.value ?: return
         val lines = lyricsOriginal
         if (lines.isEmpty()) return
-        if (lines.any { !it.translation.isNullOrBlank() }) return
+
+        val alreadyHasEverything = lines.none { line ->
+            line.translation.isNullOrBlank() ||
+                    (containsNonLatinScript(line.text) && line.transliteration.isNullOrBlank()) ||
+                    // Las voces en off no vienen traducidas de serie: si hay,
+                    // toca pasar por el traductor para cubrirlas.
+                    line.background.isNotEmpty()
+        }
+        if (alreadyHasEverything) {
+            lyricsTranslated = lines.withTranslationText()
+            _lyricsTranslationVisible.value = true
+            _lyrics.value = lyricsTranslated
+            return
+        }
 
         Log.i("LioraTraduce", "Petición de traducción para ${song.title}")
         translationJob?.cancel()
         translationJob = viewModelScope.launch {
+            Log.i("LioraTraduce", "Antes de runtime.get para ${song.title}")
+            val runtime = EnhancedTranslationRuntime.get(appContext)
+            val ready = runtime.modelManager.isModelReady()
+            val useEnhanced = prefs.lyricsEnhancedTranslation && ready
+            Log.i(
+                "LioraTraduce",
+                "Runtime listo: enhanced=${prefs.lyricsEnhancedTranslation}, ready=$ready, useEnhanced=$useEnhanced"
+            )
+
+            if (useEnhanced) {
+                _lyricsTranslation.value = LyricsTranslationState.Translating(0, lines.size)
+                val trackId = _providerTrack.value?.let { "${it.providerId}:${it.id}" }
+                    ?: "local:${song.id}"
+
+                val outcome = runCatching {
+                    runtime.translator.translateAndRomanizeToSpanish(
+                        trackId,
+                        lines
+                    ) { done, total ->
+                        _lyricsTranslation.value = LyricsTranslationState.Translating(done, total)
+                    }
+                }
+                if (_currentSong.value?.id != song.id) return@launch
+
+                outcome
+                    .onSuccess { annotations ->
+                        val merged = lines.mapIndexed { index, line ->
+                            val ann = annotations[index] ?: return@mapIndexed line
+                            val nextTranslation =
+                                ann.translationEs?.takeIf { it.isNotBlank() } ?: line.translation
+                            val nextTransliteration =
+                                ann.romanization?.takeIf { it.isNotBlank() } ?: line.transliteration
+                            line.copy(
+                                translation = nextTranslation,
+                                transliteration = nextTransliteration,
+                            )
+                        }
+                        applyTranslatedLines(song, merged)
+                    }
+                    .onFailure { error ->
+                        _lyricsTranslation.value = LyricsTranslationState.Idle
+                        _translationError.value = translationErrorMessage(error)
+                    }
+                return@launch
+            }
+
             val target = prefs.lyricsTranslationLanguage
             val outcome = runCatching {
-                translationRepository.translate(song, lines, target) { progress ->
+                translationRepository.translateWithTransliteration(
+                    song,
+                    lines,
+                    target
+                ) { progress ->
                     _lyricsTranslation.value = when (progress) {
                         is LyricsTranslationProgress.Translating ->
                             LyricsTranslationState.Translating(progress.done, progress.total)
@@ -682,33 +1076,110 @@ class MusicViewModel(
             }
             if (_currentSong.value?.id != song.id) return@launch
             outcome
-                .onSuccess { translated ->
-                    val withTranslation = lines.zip(translated) { line, text ->
-                        if (text.isBlank()) line else line.copy(translation = text)
-                    }
-                    lyricsOriginal = withTranslation
-                    lyricsTranslated = withTranslation.withTranslationText()
-                    lyricsBySong[song.id] = lyricsBySong[song.id]
-                        ?.copy(lines = withTranslation)
-                        ?: LyricsResult(lines = withTranslation)
-                    _lyricsTranslationVisible.value = true
-                    _lyrics.value = lyricsTranslated
-                    _lyricsTranslation.value = LyricsTranslationState.Idle
-
-                    runCatching {
-                        lyricsRepository.saveLyrics(
-                            song = song,
-                            result = LyricsResult(
-                                lines = withTranslation,
-                                attribution = _lyricsAttribution.value,
-                            ),
+                .onSuccess { batch ->
+                    val merged = lines.mapIndexed { index, line ->
+                        val translatedText = batch.translations.getOrNull(index).orEmpty()
+                        val aiRomanization = batch.transliterations
+                            .getOrNull(index)
+                            ?.takeIf { it.isNotBlank() }
+                        // Las voces en off / coros de fondo también se traducen:
+                        // si el traductor las devolvió, sustituyen a las originales.
+                        val background =
+                            batch.backgroundTranslations.getOrNull(index)?.let { translated ->
+                                line.background.mapIndexed { bgIndex, offLine ->
+                                    val text =
+                                        translated.getOrNull(bgIndex)?.takeIf { it.isNotBlank() }
+                                    if (text == null) offLine else offLine.copy(text = text)
+                                }
+                            } ?: line.background
+                        line.copy(
+                            translation = if (translatedText.isBlank()) line.translation else translatedText,
+                            transliteration = aiRomanization ?: line.transliteration,
+                            background = background,
                         )
                     }
+                    applyTranslatedLines(song, merged)
                 }
                 .onFailure { error ->
                     _lyricsTranslation.value = LyricsTranslationState.Idle
                     _translationError.value = translationErrorMessage(error)
                 }
+        }
+    }
+
+    private suspend fun applyTranslatedLines(song: Song, merged: List<LyricLine>) {
+        val updatedResult = (lyricsBySong[song.id] ?: LyricsResult(
+            lines = merged,
+            attribution = _lyricsAttribution.value,
+        )).copy(lines = merged)
+
+        lyricsOriginal = merged
+        lyricsTranslated = merged.withTranslationText()
+        lyricsBySong[song.id] = updatedResult
+        _currentSong.value = song.copy(lyrics = updatedResult)
+        _lyricsTranslationVisible.value = true
+        _lyrics.value = lyricsTranslated
+        _lyricsTranslation.value = LyricsTranslationState.Idle
+
+        runCatching {
+            lyricsRepository.saveLyrics(
+                song = song,
+                result = updatedResult,
+            )
+        }
+    }
+
+    /**
+     * Comprueba en segundo plano si Spicy tiene una versión comunitaria de la
+     * letra que ya está sonando.
+     *
+     * No toca el estado de carga ni vacía la letra actual: si la verificación
+     * no encuentra nada, lo que se está viendo se queda tal cual. Tampoco pisa
+     * una traducción que el usuario tenga delante o que esté en marcha.
+     */
+    private fun startLyricsVerification(song: Song) {
+        // Con fuente forzada manda la elección del usuario: Spicy no la pisa.
+        if (_lyricsSourceId.value != null) return
+        if (lyricsVerificationSongId == song.id && lyricsVerificationJob?.isActive == true) {
+            return
+        }
+        lyricsVerificationSongId = song.id
+        lyricsVerificationJob?.cancel()
+        lyricsVerificationJob = viewModelScope.launch {
+            val candidate = runCatching { lyricsRepository.verifyWithSpicy(song) }
+                .getOrNull()
+                ?: return@launch
+            if (candidate.lines.isEmpty()) return@launch
+            if (_currentSong.value?.id != song.id) return@launch
+            if (_lyricsTranslationVisible.value) return@launch
+            if (_lyricsTranslation.value is LyricsTranslationState.Translating) return@launch
+
+            val current = lyricsBySong[song.id] ?: return@launch
+            if (!isNewerLyrics(current, candidate)) return@launch
+
+            publishLyrics(song, candidate)
+            runCatching {
+                lyricsRepository.saveLyrics(song = song, result = candidate)
+            }
+            refreshStoredLyricsCount()
+        }
+    }
+
+    /**
+     * Evita republicar la misma letra. Basta con que cambie el proveedor (por
+     * ejemplo, una versión comunitaria de Spicy) o cualquiera de las líneas.
+     */
+    private fun isNewerLyrics(current: LyricsResult, candidate: LyricsResult): Boolean {
+        if (current.attribution?.providerName != candidate.attribution?.providerName) {
+            return true
+        }
+        if (current.lines.size != candidate.lines.size) return true
+        return current.lines.indices.any { index ->
+            val before = current.lines[index]
+            val after = candidate.lines[index]
+            before.text != after.text ||
+                    before.startMs != after.startMs ||
+                    before.endMs != after.endMs
         }
     }
 
@@ -743,6 +1214,27 @@ class MusicViewModel(
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
+    private val _videoModeState = MutableStateFlow<VideoModeState>(VideoModeState.AudioOnly)
+    val videoModeState: StateFlow<VideoModeState> = _videoModeState.asStateFlow()
+
+    /**
+     * Cambia el estado de vídeo dejando en el registro el motivo. El modo es
+     * fácil de perder entre la petición del usuario y la llegada del flujo,
+     * así que cada transición dice de dónde viene.
+     */
+    private fun setVideoState(next: VideoModeState, reason: String) {
+        if (_videoModeState.value == next) return
+        Log.i("LioraTraduce", "videoMode -> $next ($reason)")
+        _videoModeState.value = next
+    }
+
+    /**
+     * El usuario pidió vídeo para la sesión. Vive en un singleton de proceso
+     * para que las canciones que ya estaban en la cola también lo respeten.
+     */
+    private val videoRequested: Boolean
+        get() = VideoPlaybackIntent.isEnabled()
+
     /** Estado local de la acción Me gusta para la pista actual de YouTube Music. */
     private val _currentYoutubeLiked = MutableStateFlow(false)
     val currentYoutubeLiked: StateFlow<Boolean> = _currentYoutubeLiked.asStateFlow()
@@ -751,9 +1243,30 @@ class MusicViewModel(
     private var youtubePlaybackTrackingJob: Job? = null
     private var trackedYoutubeVideoId: String? = null
     private var trackedYoutubeSessionKey: String? = null
+
+    /** Evita reintentar audio en bucle si el vídeo y su audio fallan. */
+    private var videoFallbackTrackId: String? = null
+
+    /** Pista original que sonaba antes de cambiar al videoclip. */
+    private var videoAudioFallbackTrack: ProviderTrack? = null
+
+    /** ID del videoclip al que se cambió, para saber si seguimos en él. */
+    private var videoSwitchedTrackId: String? = null
+
+    /** Videoclip para el que ya se intentó una resolución nueva tras un 403. */
+    private var videoFreshRetryTrackId: String? = null
     private var trackedYoutubeCpn: String? = null
     private var trackedYoutubeLastReportedPositionMs: Long = 0L
     private var youtubePlaybackStartSent = false
+
+    /** ID del siguiente vídeo de YouTube cuyo audio se está prefetcheando. */
+    private var prefetchedYoutubeTrackId: String? = null
+
+    /** Pista actual para la que ya se lanzó el prefetch de la siguiente. */
+    private var prefetchTriggeredForTrackId: String? = null
+
+    /** Evita lanzar prefetch mientras el timeline se está reconstruyendo. */
+    private var suppressYoutubePrefetch = false
 
     private val _playWhenReady = MutableStateFlow(false)
     val playWhenReady: StateFlow<Boolean> = _playWhenReady.asStateFlow()
@@ -871,6 +1384,9 @@ class MusicViewModel(
     /** Conexión en marcha (o ya hecha) con el servicio de reproducción. */
     private var controllerFuture: ListenableFuture<MediaController>? = null
 
+    private val _mediaControllerReady = MutableStateFlow(false)
+    val mediaControllerReady: StateFlow<Boolean> = _mediaControllerReady.asStateFlow()
+
     /** Mientras no se haya intentado volver a la sesión anterior. */
     private var restorePending = true
 
@@ -983,9 +1499,50 @@ class MusicViewModel(
         }
         val collection = item.collection ?: return
         when (collection.kind) {
-            ProviderCollectionKind.ARTIST, ProviderCollectionKind.CATEGORY ->
-                openHomeBrowse(collection)
-            else -> openProviderCollection(collection)
+            ProviderCollectionKind.ARTIST -> openHomeArtist(collection)
+
+            ProviderCollectionKind.CATEGORY -> openHomeBrowse(collection)
+
+            else -> openProviderCollection(collection, ProviderOrigin.HOME)
+        }
+    }
+
+    /**
+     * Abre la ficha de un artista recomendado en Inicio.
+     *
+     * La tarjeta solo trae nombre y foto, así que la ficha aparece al momento
+     * con esos datos y, en segundo plano, se piden al proveedor sus canciones
+     * y sus lanzamientos. El usuario ve el perfil del artista, no una
+     * discografía suelta.
+     */
+    fun openHomeArtist(collection: ProviderCollection) {
+        val artist = ProviderArtist(
+            name = collection.title,
+            subtitle = collection.subtitle,
+            artworkUrl = collection.artworkUrl,
+            id = collection.id.takeIf { it.isNotBlank() },
+            providerId = collection.providerId,
+        )
+        openArtistPage(ArtistPageData(artist = artist))
+        homeBrowseJob?.cancel()
+        homeBrowseJob = viewModelScope.launch {
+            val feed = runCatching {
+                extensions.providers.browseFeed(collection.id, collection.params)
+            }.getOrNull() ?: return@launch
+            if (!isActive) return@launch
+            val items = feed.shelves.flatMap { it.items }
+            val songs = items.mapNotNull { it.track }.distinctBy { it.id }
+            val releases = items.mapNotNull { it.collection }
+                .filter {
+                    it.kind == ProviderCollectionKind.ALBUM ||
+                            it.kind == ProviderCollectionKind.PLAYLIST
+                }
+                .distinctBy { it.id }
+            _openArtistPage.value = ArtistPageData(
+                artist = artist,
+                songs = songs,
+                releases = releases,
+            )
         }
     }
 
@@ -1004,11 +1561,13 @@ class MusicViewModel(
                     loading = false,
                     error = "No se pudo abrir «${collection.title}»",
                 )
+
                 feed.isEmpty -> ProviderBrowsePage(
                     title = collection.title,
                     loading = false,
                     error = "Esta página no tiene contenido disponible",
                 )
+
                 else -> ProviderBrowsePage(
                     title = collection.title,
                     shelves = feed.shelves,
@@ -1025,19 +1584,33 @@ class MusicViewModel(
         _homeBrowse.value = null
     }
 
+    private var consecutivePlaybackErrors = 0
     fun initializeMediaController(context: Context) {
         if (controllerFuture != null) return
 
-        val sessionToken = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        // Muestra de inmediato la última sesión guardada mientras el servicio
+        // de reproducción y MediaStore terminan de cargar. Así el mini
+        // reproductor nunca parpadea a «Sin reproducción» si ya había música.
+        previewSavedSession()
+
+        val sessionToken =
+            SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, sessionToken).buildAsync()
         controllerFuture = future
         future.addListener({
             val controller = future.get()
             mediaController = controller
+            _activePlayer.value = controller
+            _mediaControllerReady.value = true
             controller.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) {
                     _isPlaying.value = playing || _mixVisualState.value.active
-                    if (playing) startYoutubePlaybackTracking() else finishYoutubePlaybackTracking()
+                    if (playing) {
+                        consecutivePlaybackErrors = 0
+                        startYoutubePlaybackTracking()
+                    } else {
+                        finishYoutubePlaybackTracking()
+                    }
                     savePlaybackState()
                     refreshProgress()
                 }
@@ -1051,6 +1624,38 @@ class MusicViewModel(
 
                 /** Se dispara al cambiar de pista (automático en segundo plano o manual). */
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    // Reconstruir el timeline (por ejemplo, al activar el vídeo
+                    // con `setMediaItems`) avisa con un item nulo o vacío de
+                    // forma transitoria. Eso no es un cambio real de pista: si
+                    // se publicara, `currentSong` quedaría nulo y el
+                    // reproductor completo se cerraría de golpe. Además no se
+                    // deben borrar las reservas de audio/vídeo en ese paso.
+                    if (mediaItem == null || mediaItem.mediaId.isBlank()) {
+                        Log.w(
+                            "LioraTraduce",
+                            "onMediaItemTransition transitorio: se conserva la pista actual",
+                        )
+                        finishYoutubePlaybackTracking()
+                        return
+                    }
+                    if (videoFallbackTrackId != null &&
+                        mediaItem.mediaId != videoFallbackTrackId
+                    ) {
+                        videoFallbackTrackId = null
+                    }
+                    // Si se sale del videoclip al que se cambió, la reserva del
+                    // audio original ya no sirve para volver.
+                    if (videoSwitchedTrackId != null &&
+                        mediaItem.mediaId != videoSwitchedTrackId
+                    ) {
+                        videoAudioFallbackTrack = null
+                        videoSwitchedTrackId = null
+                    }
+                    if (videoFreshRetryTrackId != null &&
+                        mediaItem.mediaId != videoFreshRetryTrackId
+                    ) {
+                        videoFreshRetryTrackId = null
+                    }
                     finishYoutubePlaybackTracking()
                     trackedYoutubeVideoId = null
                     trackedYoutubeSessionKey = null
@@ -1061,16 +1666,36 @@ class MusicViewModel(
 
                     syncQueuePositionFromController(controller, mediaItem)
                     reconcileProviderFor(mediaItem)
+                    syncVideoStateFor(mediaItem)
                     recordPlaybackHistory(mediaItem)
                     refreshYoutubeLikeState(_providerTrack.value)
                     if (_isPlaying.value) startYoutubePlaybackTracking()
-                    publishSong(songOf(mediaItem))
+                    val transitionSong = songOf(mediaItem)
+                    if (transitionSong != null) {
+                        publishSong(transitionSong)
+                    } else {
+                        // Si la pista nueva aún no se puede identificar, se
+                        // mantiene la anterior en pantalla en vez de vaciar el
+                        // reproductor.
+                        Log.w(
+                            "LioraTraduce",
+                            "onMediaItemTransition sin canción (${mediaItem.mediaId}); " +
+                                    "se conserva la actual",
+                        )
+                    }
                     refreshProgress()
+                    suppressYoutubePrefetch = true
                     refreshNeighbors()
+                    suppressYoutubePrefetch = false
+                    reconcileYoutubePrefetch(controller, allowPrefetch = false)
                     savePlaybackState()
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY) {
+                        applyPendingVideoSeek(controller)
+                        reconcileYoutubePrefetch(controller, allowPrefetch = true)
+                    }
                     // ExoPlayer avanza automáticamente entre todas las canciones de la
                     // cola en segundo plano; STATE_ENDED solo ocurre al terminar la
                     // última pista de toda la lista (cuando Repeat All está apagado).
@@ -1083,8 +1708,84 @@ class MusicViewModel(
                     }
                 }
 
+                override fun onTracksChanged(tracks: Tracks) {
+                    // El vídeo pasa a Active cuando ExoPlayer ya tiene una pista
+                    // de vídeo soportada y seleccionada. No basta con que el
+                    // estado previo sea Loading: al activar el vídeo sobre una
+                    // canción descargada el estado llegó a ponerse en AudioOnly,
+                    // y entonces la UI se quedaba sin superficie aunque el audio
+                    // del vídeo sí sonara. Si hay pista visual, se muestra.
+                    val hasVideo = tracks.groups.any { group ->
+                        group.type == C.TRACK_TYPE_VIDEO &&
+                                (0 until group.length).any { index ->
+                                    group.isTrackSupported(index) && group.isTrackSelected(index)
+                                }
+                    }
+                    Log.i(
+                        "LioraTraduce",
+                        "onTracksChanged grupos=${tracks.groups.size} videoSoportado=$hasVideo " +
+                                "estado=${_videoModeState.value}",
+                    )
+                    if (videoRequested && hasVideo) {
+                        setVideoState(VideoModeState.Active, "ExoPlayer ya tiene pista de vídeo")
+                        applyPendingVideoSeek(controller)
+                    } else if (videoRequested &&
+                        _videoModeState.value is VideoModeState.Active
+                    ) {
+                        // La pista nueva no trae vídeo utilizable.
+                        setVideoState(VideoModeState.AudioOnly, "la pista no tiene pista visual")
+                    }
+                }
+
                 override fun onPlayerError(error: PlaybackException) {
                     Log.w("LioraExt", "Error de reproducción en cola: ${error.message}")
+                    // En modo vídeo un fallo del stream visual no debe saltar la
+                    // canción: primero se prueba una resolución nueva (las URLs
+                    // de googlevideo pueden empezar a dar 403 en su nodo) y,
+                    // si tampoco hay vídeo, se vuelve al audio original.
+                    val track = _providerTrack.value
+                    val videoUnavailable = PlaybackService.isVideoUnavailableError(error)
+                    if (videoRequested && track?.providerId == "ytmusic" &&
+                        !videoUnavailable &&
+                        videoFreshRetryTrackId != track.id
+                    ) {
+                        videoFreshRetryTrackId = track.id
+                        Log.i("LioraTraduce", "onPlayerError: reintentando vídeo con URL nueva")
+                        // Un vídeo guardado a medias o dañado se suelta antes
+                        // de reintentar: la próxima resolución lo vuelve a bajar.
+                        (appContext as? LioraApplication)?.videoStore?.delete(track.id)
+                        extensions.providers.invalidateYoutubeVideo(track.id)
+                        if (reloadCurrentTrackStreamForVideoMode()) return
+                    }
+                    if (videoRequested && track?.providerId == "ytmusic" &&
+                        videoFallbackTrackId != track.id
+                    ) {
+                        videoFallbackTrackId = track.id
+                        VideoPlaybackIntent.suppress(track.id)
+                        setVideoState(VideoModeState.AudioOnly, "error de reproducción con vídeo")
+                        if (restoreAudioTrackAfterVideo() ||
+                            reloadCurrentTrackStreamForVideoMode()
+                        ) {
+                            _downloadMessage.value =
+                                "Este tema no tiene vídeo disponible; se sigue en audio"
+                            return
+                        }
+                    }
+                    if (!_isOnline.value) {
+                        _isPlaying.value = false
+                        _playWhenReady.value = false
+                        _downloadMessage.value =
+                            "Sin conexión para reproducir pistas no descargadas"
+                        return
+                    }
+                    consecutivePlaybackErrors++
+                    if (consecutivePlaybackErrors >= 3) {
+                        consecutivePlaybackErrors = 0
+                        _isPlaying.value = false
+                        _playWhenReady.value = false
+                        _downloadMessage.value = "No se pudieron reproducir varias pistas seguidas"
+                        return
+                    }
                     if (controller.hasNextMediaItem()) {
                         controller.seekToNextMediaItem()
                         controller.prepare()
@@ -1120,8 +1821,11 @@ class MusicViewModel(
             if (manualQueue.isEmpty() && providerQueue.isEmpty() && userQueue.isEmpty()) {
                 _shuffleEnabled.value = controller.shuffleModeEnabled
             }
-            reconcileProviderFor(controller.currentMediaItem)
-            publishSong(songOf(controller.currentMediaItem))
+            val liveItem = controller.currentMediaItem
+            if (liveItem != null) {
+                reconcileProviderFor(liveItem)
+                songOf(liveItem)?.let(::publishSong)
+            }
             refreshProgress()
             refreshNeighbors()
             startProgressTicker()
@@ -1133,7 +1837,10 @@ class MusicViewModel(
      * Sincroniza el estado de `userQueue` y del contexto (`manualQueue`, `providerQueue`
      * o `queue`) cuando ExoPlayer cambia de pista (automáticamente o por salto).
      */
-    private fun syncQueuePositionFromController(controller: MediaController, mediaItem: MediaItem?) {
+    private fun syncQueuePositionFromController(
+        controller: MediaController,
+        mediaItem: MediaItem?
+    ) {
         if (mediaItem == null) return
 
         // 1. Limpia del timeline de ExoPlayer las entradas de la cola manual que ya
@@ -1191,7 +1898,8 @@ class MusicViewModel(
             manualQueue.isNotEmpty() -> {
                 val resolvedIdx = contextIdx.takeIf { it in manualQueue.indices }
                     ?: manualQueue.indexOfFirst { entry ->
-                        val itemProvider = mediaItem.mediaMetadata.extras?.getString(EXTRA_PROVIDER_ID)
+                        val itemProvider =
+                            mediaItem.mediaMetadata.extras?.getString(EXTRA_PROVIDER_ID)
                         if (entry.track != null && itemProvider != null) {
                             entry.track?.id == mediaItem.mediaId && entry.track?.providerId == itemProvider
                         } else {
@@ -1203,6 +1911,7 @@ class MusicViewModel(
                     _queueCurrentIndex.value = resolvedIdx
                 }
             }
+
             providerQueue.isNotEmpty() -> {
                 val resolvedIdx = contextIdx.takeIf { it in providerQueue.indices }
                     ?: providerQueue.indexOfFirst { it.id == mediaItem.mediaId }
@@ -1211,6 +1920,7 @@ class MusicViewModel(
                     _queueCurrentIndex.value = resolvedIdx
                 }
             }
+
             else -> {
                 val localId = mediaItem.mediaId.toLongOrNull()
                 val resolvedIdx = contextIdx.takeIf { it in queue.indices }
@@ -1226,7 +1936,8 @@ class MusicViewModel(
     private fun removeTimelineItemsByUserIds(controller: MediaController, userIds: Set<String>) {
         if (userIds.isEmpty()) return
         for (i in (controller.mediaItemCount - 1) downTo 0) {
-            val uid = controller.getMediaItemAt(i).mediaMetadata.extras?.getString(EXTRA_USER_QUEUE_ID)
+            val uid =
+                controller.getMediaItemAt(i).mediaMetadata.extras?.getString(EXTRA_USER_QUEUE_ID)
             if (uid != null && uid in userIds) {
                 controller.removeMediaItem(i)
             }
@@ -1253,7 +1964,7 @@ class MusicViewModel(
      */
     private fun adoptRunningSession() {
         val controller = mediaController ?: return
-        if (queue.isNotEmpty() || controller.mediaItemCount == 0) return
+        if (controller.mediaItemCount == 0) return
 
         val count = controller.mediaItemCount
         val currentIdx = controller.currentMediaItemIndex.coerceIn(0, count - 1)
@@ -1312,10 +2023,14 @@ class MusicViewModel(
                 queue = tracks.map { it.asSong() }
                 _queueSongs.value = queue
                 _queueCurrentIndex.value = currentContextPos
-                val activeTrack = if (activeUser != null) activeUser.entry.track else tracks.getOrNull(currentContextPos)
+                val activeTrack =
+                    if (activeUser != null) activeUser.entry.track else tracks.getOrNull(
+                        currentContextPos
+                    )
                 _providerTrack.value = activeTrack
                 activeTrack?.let { ArtworkRepository.rememberArtwork(it.asSong(), it.artworkUrl) }
             }
+
             allLocal -> {
                 providerQueue = emptyList()
                 providerQueueIndex = -1
@@ -1326,6 +2041,7 @@ class MusicViewModel(
                 _queueCurrentIndex.value = currentContextPos
                 _providerTrack.value = activeUser?.entry?.track
             }
+
             else -> {
                 providerQueue = emptyList()
                 providerQueueIndex = -1
@@ -1336,7 +2052,10 @@ class MusicViewModel(
                 queue = entries.map { it.song }
                 _queueSongs.value = queue
                 _queueCurrentIndex.value = currentContextPos
-                val activeTrack = if (activeUser != null) activeUser.entry.track else entries.getOrNull(currentContextPos)?.track
+                val activeTrack =
+                    if (activeUser != null) activeUser.entry.track else entries.getOrNull(
+                        currentContextPos
+                    )?.track
                 _providerTrack.value = activeTrack
                 activeTrack?.let { ArtworkRepository.rememberArtwork(it.asSong(), it.artworkUrl) }
             }
@@ -1421,7 +2140,11 @@ class MusicViewModel(
         _queueSongs.value = queue
         _queueCurrentIndex.value = startIndex
         publishSong(restoreQueue[startIndex])
-        controller.setMediaItems(restoreQueue.map { it.toMediaItem() }, startIndex, prefs.lastPositionMs)
+        controller.setMediaItems(
+            restoreQueue.map { it.toMediaItem() },
+            startIndex,
+            prefs.lastPositionMs
+        )
         controller.prepare()
         if (prefs.lastPlaying) controller.play()
         restoring = false
@@ -1483,10 +2206,53 @@ class MusicViewModel(
         if (queue.isEmpty()) {
             queue = listOf(song)
             _queueSongs.value = queue
+            _queueCurrentIndex.value = 0
         }
         _providerTrack.value = track
         ArtworkRepository.rememberArtwork(song, track.artworkUrl)
         publishSong(song)
+        refreshNeighbors()
+    }
+
+    /**
+     * Pinta la última sesión guardada antes de que el reproductor esté listo.
+     * Prioriza la cola mixta, luego la pista de proveedor y por último la
+     * instantánea local (que no depende de que MediaStore haya terminado).
+     */
+    private fun previewSavedSession() {
+        if (_currentSong.value != null) return
+
+        val savedMixed = prefs.lastMixedQueue
+        if (savedMixed.isNotEmpty()) {
+            val savedIndex = prefs.lastMixedQueueIndex
+                .takeIf { it in savedMixed.indices } ?: 0
+            val entry = manualEntryFor(savedMixed[savedIndex])
+            if (entry != null) {
+                queue = listOf(entry.song)
+                _queueSongs.value = queue
+                _queueCurrentIndex.value = 0
+                _providerTrack.value = entry.track
+                entry.track?.let { provider ->
+                    ArtworkRepository.rememberArtwork(entry.song, provider.artworkUrl)
+                }
+                publishSong(entry.song)
+                refreshNeighbors()
+                return
+            }
+        }
+
+        val savedProvider = prefs.lastProviderTrack
+        if (savedProvider != null) {
+            previewSavedProvider(savedProvider)
+            return
+        }
+
+        val savedLocal = prefs.lastLocalTrack ?: return
+        queue = listOf(savedLocal)
+        _queueSongs.value = queue
+        _queueCurrentIndex.value = 0
+        _providerTrack.value = null
+        publishSong(savedLocal)
         refreshNeighbors()
     }
 
@@ -1549,6 +2315,9 @@ class MusicViewModel(
     private fun savePlaybackState() {
         if (restoring || playingUserQueueEntry) return
         val controller = mediaController ?: return
+        // Si aún no se restauró la sesión y el timeline está vacío, no se debe
+        // sobrescribir la última sesión guardada con un estado transitorio.
+        if (restorePending && controller.mediaItemCount == 0) return
         val position = controller.currentPosition.coerceAtLeast(0L)
         val playing = controller.playWhenReady
 
@@ -1581,12 +2350,17 @@ class MusicViewModel(
         val queueIndex = queue.indexOfFirst { it.id == id }
             .takeIf { it >= 0 }
             ?: _queueCurrentIndex.value
+        val snapshot = _currentSong.value?.takeIf { it.id == id }
+            ?: queue.firstOrNull { it.id == id }
+            ?: songById(id.toString())
+            ?: songFromMediaItem(controller.currentMediaItem)
         prefs.savePlayback(
             songId = id,
             positionMs = position,
             playing = playing,
             queue = queueIds,
             queueIndex = queueIndex,
+            song = snapshot,
         )
     }
 
@@ -1599,10 +2373,19 @@ class MusicViewModel(
 
     /** Recalcula las canciones vecinas según la posición actual en el reproductor. */
     private fun refreshNeighbors() {
+        if (!suppressYoutubePrefetch) {
+            reconcileYoutubePrefetch(
+                mediaController,
+                allowPrefetch = _isPlaying.value &&
+                        mediaController?.playbackState == Player.STATE_READY,
+            )
+        }
         if (userQueue.isNotEmpty()) {
             val previous = when {
                 manualQueue.isNotEmpty() -> manualQueue.getOrNull(manualQueueIndex - 1)?.song
-                providerQueue.isNotEmpty() -> providerQueue.getOrNull(providerQueueIndex - 1)?.asSong()
+                providerQueue.isNotEmpty() -> providerQueue.getOrNull(providerQueueIndex - 1)
+                    ?.asSong()
+
                 else -> {
                     val controller = mediaController
                     val idx = controller?.currentMediaItemIndex ?: -1
@@ -1660,6 +2443,73 @@ class MusicViewModel(
         _neighbors.value = QueueNeighbors(previous = previous, next = next)
     }
 
+    /** Devuelve el ID de YouTube si el MediaItem es una pista reproducible de ytmusic. */
+    private fun prefetchableYoutubeIdOf(mediaItem: MediaItem?): String? {
+        if (mediaItem == null) return null
+        val provider = mediaItem.mediaMetadata.extras?.getString(EXTRA_PROVIDER_ID)
+        if (provider != "ytmusic") return null
+        val id = mediaItem.mediaId.trim()
+        return id.takeIf { YOUTUBE_VIDEO_ID_REGEX.matches(it) }
+    }
+
+    /**
+     * Mantiene el prefetch de audio de la siguiente pista de YouTube.
+     *
+     * Si la pista prefetcheada pasa a ser la actual, se deja de rastrear (su
+     * resolución ya pertenece a la reproducción). Si deja de ser la siguiente
+     * o la actual, se cancela. Con [allowPrefetch] en true lanza el prefetch
+     * de la siguiente pista si aún no se había pedido para la actual.
+     */
+    private fun reconcileYoutubePrefetch(controller: MediaController?, allowPrefetch: Boolean) {
+        val currentIndex = controller?.currentMediaItemIndex ?: -1
+        val currentItem = if (controller != null && currentIndex >= 0) {
+            runCatching { controller.getMediaItemAt(currentIndex) }.getOrNull()
+        } else {
+            null
+        }
+        val currentYtId = prefetchableYoutubeIdOf(currentItem)
+        val nextItem = if (controller != null && currentIndex >= 0 &&
+            currentIndex + 1 < controller.mediaItemCount
+        ) {
+            runCatching { controller.getMediaItemAt(currentIndex + 1) }.getOrNull()
+        } else {
+            null
+        }
+        val nextYtId = prefetchableYoutubeIdOf(nextItem)?.takeIf { it != currentYtId }
+
+        val previous = prefetchedYoutubeTrackId
+        if (previous != null) {
+            if (previous == currentYtId) {
+                prefetchedYoutubeTrackId = null
+            } else if (previous != nextYtId) {
+                extensions.youtube.cancelResolve(previous)
+                prefetchedYoutubeTrackId = null
+            }
+        }
+
+        if (!allowPrefetch) {
+            if (prefetchTriggeredForTrackId != currentYtId) {
+                prefetchTriggeredForTrackId = null
+            }
+            return
+        }
+        if (nextYtId == null) {
+            prefetchTriggeredForTrackId = currentYtId
+            return
+        }
+        if (prefetchedYoutubeTrackId == nextYtId &&
+            prefetchTriggeredForTrackId == currentYtId
+        ) {
+            return
+        }
+        prefetchedYoutubeTrackId = nextYtId
+        prefetchTriggeredForTrackId = currentYtId
+        com.liora.android.extensions.ExtLog.i(
+            "YT prefetch programado siguiente=$nextYtId actual=$currentYtId",
+        )
+        extensions.youtube.prefetchAudio(nextYtId)
+    }
+
     fun loadSongs() {
         if (songsLoadJob?.isActive == true) return
         songsLoadJob = viewModelScope.launch {
@@ -1687,7 +2537,11 @@ class MusicViewModel(
                         error.localizedMessage ?: "Error al cargar canciones",
                     )
                 } else {
-                    Log.w("LioraLibraryCache", "No se pudo actualizar MediaStore; se conserva la caché", error)
+                    Log.w(
+                        "LioraLibraryCache",
+                        "No se pudo actualizar MediaStore; se conserva la caché",
+                        error
+                    )
                 }
             }
         }
@@ -1729,9 +2583,38 @@ class MusicViewModel(
         _spatialAudio.value = enabled
     }
 
+    /**
+     * AutoMix y crossfade fijo son mutuamente excluyentes: activar AutoMix
+     * apaga el crossfade para que solo un efecto mande sobre el volumen.
+     */
     fun setAutoMix(enabled: Boolean) {
         prefs.autoMix = enabled
         _autoMix.value = enabled
+        if (enabled && prefs.crossfadeSeconds > 0) {
+            prefs.crossfadeSeconds = 0
+            _crossfadeSeconds.value = 0
+        }
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        val value = seconds.coerceIn(0, 12)
+        prefs.crossfadeSeconds = value
+        _crossfadeSeconds.value = value
+        // Encender crossfade apaga AutoMix: nunca deben coincidir.
+        if (value > 0 && prefs.autoMix) {
+            prefs.autoMix = false
+            _autoMix.value = false
+        }
+    }
+
+    /** Enciende o apaga el crossfade fijo usando una duración por defecto. */
+    fun toggleCrossfade() {
+        setCrossfadeSeconds(if (_crossfadeSeconds.value > 0) 0 else DEFAULT_CROSSFADE_SECONDS)
+    }
+
+    private companion object {
+        /** Duración del crossfade fijo al activarlo desde la cola (segundos). */
+        const val DEFAULT_CROSSFADE_SECONDS = 6
     }
 
     /** Deja que el analizador de AutoMix decida el timing y la longitud de la
@@ -1747,6 +2630,12 @@ class MusicViewModel(
     fun setSkipSilence(enabled: Boolean) {
         prefs.skipSilence = enabled
         _skipSilence.value = enabled
+    }
+
+    /** Pausa la reproducción cuando el volumen multimedia del teléfono llega a 0. */
+    fun setPauseOnZeroVolume(enabled: Boolean) {
+        prefs.pauseOnZeroVolume = enabled
+        _pauseOnZeroVolume.value = enabled
     }
 
     fun setCacheMaxMb(maxMb: Int) {
@@ -1808,7 +2697,8 @@ class MusicViewModel(
 
         val items = buildTimelineWithUserQueue(songs.map { it.toMediaItem() }, startIndex)
         mediaController?.let { controller ->
-            controller.shuffleModeEnabled = if (userQueue.isEmpty()) _shuffleEnabled.value else false
+            controller.shuffleModeEnabled =
+                if (userQueue.isEmpty()) _shuffleEnabled.value else false
             controller.setMediaItems(items, startIndex, 0L)
             controller.prepare()
             controller.play()
@@ -1838,7 +2728,8 @@ class MusicViewModel(
 
         val items = buildTimelineWithUserQueue(songs.map { it.toMediaItem() }, startIndex)
         mediaController?.let { controller ->
-            controller.shuffleModeEnabled = if (userQueue.isEmpty()) _shuffleEnabled.value else false
+            controller.shuffleModeEnabled =
+                if (userQueue.isEmpty()) _shuffleEnabled.value else false
             controller.setMediaItems(items, startIndex, 0L)
             controller.prepare()
             controller.play()
@@ -1894,7 +2785,7 @@ class MusicViewModel(
         }
     }
 
-    fun playProviderTrack(track: ProviderTrack) {
+    fun playProviderTrack(track: ProviderTrack, forceRemote: Boolean = false) {
         leaveUserQueueForContextSelection()
         providerQueue = emptyList()
         providerQueueIndex = -1
@@ -1903,7 +2794,7 @@ class MusicViewModel(
         clearManualQueue()
         rememberContextForPendingUserQueue(QueueResumePoint.SingleProvider(track))
         applyControllerRepeatMode()
-        playProviderTrackInternal(track)
+        playProviderTrackInternal(track, forceRemote = forceRemote)
     }
 
     /**
@@ -1975,28 +2866,42 @@ class MusicViewModel(
         refreshNeighbors()
     }
 
-    private fun playProviderTrackInternal(track: ProviderTrack) {
+    private fun playProviderTrackInternal(track: ProviderTrack, forceRemote: Boolean = false) {
         ++providerRequestId
-        val localUri = localUriFor(track)
-        if (localUri == null && providerQueue.isEmpty() && userQueue.isEmpty()) {
+        // Al buscar un videoclip no se debe sustituir por una descarga local
+        // con el mismo título: se perdería justamente el vídeo pedido.
+        val localUri = if (forceRemote) null else localUriFor(track)
+        if (!forceRemote && localUri == null && providerQueue.isEmpty() && userQueue.isEmpty()) {
             val localSong = allSongs.firstOrNull { song ->
                 song.title.equals(track.title, ignoreCase = true) &&
                         song.artist.equals(track.artist, ignoreCase = true)
             }
             if (localSong != null) {
+                abandonVideoForLocalPlayback()
                 playSong(localSong)
                 return
             }
         }
+        // Un archivo descargado no tiene stream de vídeo. Sin esto, el menú
+        // seguía diciendo "Ver versión en audio" y el vídeo nunca llegaba.
+        if (localUri != null) abandonVideoForLocalPlayback()
 
         val song = track.asSong().copy(contentUri = localUri?.let(Uri::parse) ?: Uri.EMPTY)
         ensureQueueForProvider(song)
         _providerTrack.value = track
+        if (track.album.isNotBlank()) {
+            _playbackContextTitle.value = track.album
+        } else if (_playbackContextTitle.value.isBlank()) {
+            _playbackContextTitle.value = "Selecciones rápidas"
+        }
         if (localUri != null) ProviderSourceRegistry.clear()
         ArtworkRepository.rememberArtwork(song, track.artworkUrl)
         publishSong(song)
 
-        val items = buildTimelineWithUserQueue(listOf(track.toResolvableMediaItem()), 0)
+        val items = buildTimelineWithUserQueue(
+            listOf(track.toResolvableMediaItem(forceRemote = forceRemote)),
+            0,
+        )
         mediaController?.let { controller ->
             controller.shuffleModeEnabled = false
             controller.repeatMode = controllerRepeatMode()
@@ -2005,6 +2910,16 @@ class MusicViewModel(
             controller.play()
         }
         refreshNeighbors()
+    }
+
+    /**
+     * Al reproducir un archivo local no hay vídeo que pedir. Deja el modo en
+     * audio para que el menú no anuncie una versión en vídeo que nunca llega.
+     */
+    private fun abandonVideoForLocalPlayback() {
+        if (!videoRequested) return
+        setVideoState(VideoModeState.AudioOnly, "pista local sin vídeo")
+        _downloadMessage.value = "Esta pista está descargada: se reproduce en audio"
     }
 
     private fun ensureQueueForProvider(song: Song) {
@@ -2032,6 +2947,12 @@ class MusicViewModel(
         extensions.sessions.avatarUrl("youtube"),
     )
     val accountAvatarUri: StateFlow<String?> = _accountAvatarUri.asStateFlow()
+
+    val activeYoutubeAccountName: StateFlow<String> = extensions.accounts.session
+        .map { session ->
+            session?.name?.takeIf { it.isNotBlank() } ?: "YouTube"
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "YouTube")
 
     private val _youtubeMusicLibrary = MutableStateFlow(YoutubeMusicLibraryState())
     val youtubeMusicLibrary: StateFlow<YoutubeMusicLibraryState> =
@@ -2130,7 +3051,11 @@ class MusicViewModel(
             } catch (error: Exception) {
                 if (extensions.accounts.session.value?.cacheKey == sessionKey) {
                     _youtubeMusicLibrary.update {
-                        it.copy(loading = false, error = error.message ?: "No se pudo cargar la biblioteca de YouTube Music")
+                        it.copy(
+                            loading = false,
+                            error = error.message
+                                ?: "No se pudo cargar la biblioteca de YouTube Music"
+                        )
                     }
                 }
             }
@@ -2141,8 +3066,12 @@ class MusicViewModel(
         _youtubeLoginError.value = null
         viewModelScope.launch {
             runCatching { extensions.accounts.prepareNewLogin() }
-                .onFailure { _youtubeLoginError.value = "No se pudo preparar el navegador: ${it.message}" }
-                .onSuccess { _youtubeLoginRequest.value = WebLoginRequest(mode = WebSessionMode.SIGN_IN) }
+                .onFailure {
+                    _youtubeLoginError.value = "No se pudo preparar el navegador: ${it.message}"
+                }
+                .onSuccess {
+                    _youtubeLoginRequest.value = WebLoginRequest(mode = WebSessionMode.SIGN_IN)
+                }
         }
     }
 
@@ -2301,6 +3230,157 @@ class MusicViewModel(
         }
     }
 
+    /**
+     * Alterna entre la versión en vídeo y el audio.
+     *
+     * Al pedir vídeo se busca la versión del tema en YouTube y se reproduce
+     * con su pista visual; al volver se resuelve el mismo tema solo como audio,
+     * sin mover la posición.
+     */
+    fun toggleVideoVersion() {
+        // La opción sigue al estado visible: "audio" solo si el vídeo está
+        // cargado o en camino. Si antes falló, volver a pulsar reintenta.
+        val videoActive = _videoModeState.value is VideoModeState.Loading ||
+                _videoModeState.value is VideoModeState.Active
+        if (videoActive) {
+            setVideoMode(false)
+            return
+        }
+        val song = _currentSong.value ?: return
+        // La intención es global desde este momento: cualquier pista de la
+        // cola que se reproduzca después también pedirá su vídeo.
+        VideoPlaybackIntent.clearSuppressions()
+        VideoPlaybackIntent.enable()
+        videoFallbackTrackId = null
+        videoFreshRetryTrackId = null
+        _videoModeState.value = VideoModeState.Loading
+        val audioSong = _currentSong.value
+        val audioTrack = _providerTrack.value
+        viewModelScope.launch {
+            _downloadMessage.value = "Buscando versión en vídeo..."
+            // Solo se descarta el recuerdo de un fallo anterior. Si ya hay una
+            // resolución de vídeo válida en caché se reutiliza al instante en
+            // vez de repetir toda la extracción.
+            audioTrack?.id?.takeIf { it.isNotBlank() }?.let {
+                extensions.youtube.invalidateVideoUnavailable(it)
+            }
+            Log.i("LioraTraduce", "toggleVideoVersion: '${song.title}' de '${song.artist}'")
+            val maxHeight = VideoTrackPolicy.limitsFor(appContext).maxHeight
+            val probeTimeoutMs = 35_000L
+            // Se prueban los candidatos en orden y solo se cambia de pista si
+            // alguno entrega un stream visual de verdad. Antes se cambiaba al
+            // primer resultado aunque no tuviera vídeo, y el reproductor acababa
+            // sonando el audio del videoclip sin imagen.
+            val videoTrack = withContext(Dispatchers.IO) {
+                val resolver = extensions.youtube
+                val providers = extensions.providers
+                val currentId = audioTrack?.id?.takeIf { it.isNotBlank() }
+
+                suspend fun probe(candidateId: String): Boolean {
+                    if (VideoPlaybackIntent.isSuppressed(candidateId)) return false
+                    resolver.invalidateVideoUnavailable(candidateId)
+                    val streams = withTimeoutOrNull(probeTimeoutMs) {
+                        providers.youtubePlaybackStreams(
+                            trackId = candidateId,
+                            preferVideo = true,
+                            maxVideoHeight = maxHeight,
+                            videoOnlyProbe = true,
+                        )
+                    }
+                    val video = streams?.video
+                    return video != null && !video.isExpired()
+                }
+
+                // Atajo: si el vídeo de la pista actual ya está guardado en el
+                // teléfono, no hace falta resolver ni buscar nada; la recarga
+                // solo pedirá el audio.
+                val storedVideo = currentId?.let { id ->
+                    runCatching {
+                        (appContext as LioraApplication).videoStore.existing(id)
+                    }.getOrNull()
+                }
+                if (storedVideo != null) {
+                    Log.i("LioraTraduce", "toggleVideoVersion: vídeo local para $currentId")
+                    return@withContext null
+                }
+
+                // La propia pista primero: suele ser el upload oficial y evita
+                // la búsqueda completa cuando ya trae pista visual.
+                if (currentId != null && probe(currentId)) {
+                    Log.i("LioraTraduce", "toggleVideoVersion: la pista actual tiene vídeo")
+                    return@withContext null
+                }
+
+                val candidates = resolver.resolveVideoCandidates(
+                    song.title,
+                    song.artist,
+                    limit = 5,
+                )
+                var picked: ProviderTrack? = null
+                // Secuencial y respetando la relevancia: el resolvedor de
+                // YouTube serializa las extracciones con un mutex, así que
+                // sondear en paralelo solo hace que las demás esperen y
+                // venzan por timeout mientras la primera sigue extrayendo.
+                for (candidate in candidates) {
+                    if (probe(candidate.id)) {
+                        picked = candidate
+                        break
+                    }
+                }
+                picked
+            }
+            if (!videoRequested) {
+                // El usuario volvió a audio mientras se buscaba.
+                _downloadMessage.value = null
+                return@launch
+            }
+            Log.i(
+                "LioraTraduce",
+                "toggleVideoVersion resultado: ${videoTrack?.title} (${videoTrack?.id})"
+            )
+            when {
+                videoTrack != null -> {
+                    _downloadMessage.value = null
+                    // El vídeo puede ser otro upload (título y carátula
+                    // distintos). La ficha visible sigue siendo la del tema
+                    // que sonaba: al volver a audio debe verse su portada, no
+                    // la miniatura del videoclip.
+                    val audioArtwork = audioSong
+                        ?.albumArtUri
+                        ?.takeIf { it != Uri.EMPTY }
+                        ?.toString()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: audioTrack?.artworkUrl?.takeIf { it.isNotBlank() }
+                    val playbackTrack = videoTrack.copy(
+                        title = audioSong?.title?.takeIf { it.isNotBlank() }
+                            ?: videoTrack.title,
+                        artist = audioSong?.artist?.takeIf { it.isNotBlank() }
+                            ?: videoTrack.artist,
+                        album = audioSong?.album?.takeIf { it.isNotBlank() }
+                            ?: videoTrack.album,
+                        artworkUrl = audioArtwork ?: videoTrack.artworkUrl,
+                    )
+                    // Recordamos el audio original para poder volver a él sin
+                    // quedarnos con el audio del propio videoclip si algo falla.
+                    videoAudioFallbackTrack = audioTrack
+                    videoSwitchedTrackId = playbackTrack.id
+                    playProviderTrack(playbackTrack, forceRemote = true)
+                }
+
+                // La pista actual puede tener ya su propio flujo de vídeo.
+                reloadCurrentTrackStreamForVideoMode() -> {
+                    _downloadMessage.value = null
+                }
+
+                else -> {
+                    VideoPlaybackIntent.disable()
+                    _videoModeState.value = VideoModeState.AudioOnly
+                    _downloadMessage.value = "Este tema no tiene vídeo disponible"
+                }
+            }
+        }
+    }
+
     fun createPlaylist(
         title: String,
         coverPath: String? = null,
@@ -2310,7 +3390,9 @@ class MusicViewModel(
         onComplete: (LioraPlaylist?) -> Unit = {},
     ) {
         val clean = title.trim()
-        if (clean.isBlank()) { onComplete(null); return }
+        if (clean.isBlank()) {
+            onComplete(null); return
+        }
         viewModelScope.launch {
             val session = extensions.accounts.session.value?.takeIf { it.isSignedIn }
             val remoteId = if (session != null) {
@@ -2319,7 +3401,8 @@ class MusicViewModel(
                         extensions.youtube.createRemotePlaylist(clean, description, privacyStatus)
                     }
                 }.getOrElse { error ->
-                    _downloadMessage.value = "No se pudo crear en YouTube Music: ${error.message ?: "error de red"}"
+                    _downloadMessage.value =
+                        "No se pudo crear en YouTube Music: ${error.message ?: "error de red"}"
                     onComplete(null)
                     return@launch
                 }
@@ -2399,7 +3482,8 @@ class MusicViewModel(
             var linked = current
             val activeSession = extensions.accounts.session.value?.takeIf { it.isSignedIn }
             if (current.remotePlaylistId != null && activeSession == null) {
-                _downloadMessage.value = "Conecta la cuenta propietaria para sincronizar los cambios de esta playlist."
+                _downloadMessage.value =
+                    "Conecta la cuenta propietaria para sincronizar los cambios de esta playlist."
                 return@launch
             }
             if (activeSession != null) {
@@ -2411,15 +3495,22 @@ class MusicViewModel(
                 if (remoteId != null) {
                     val session = extensions.accounts.session.value
                     if (linked.remoteAccountId != null && linked.remoteAccountId != session?.accountId) {
-                        _downloadMessage.value = "Cambia a la cuenta propietaria para editar esta playlist."
+                        _downloadMessage.value =
+                            "Cambia a la cuenta propietaria para editar esta playlist."
                         return@launch
                     }
                     runCatching {
                         withContext(Dispatchers.IO) {
-                            extensions.youtube.editRemotePlaylist(remoteId, clean, description, privacyStatus)
+                            extensions.youtube.editRemotePlaylist(
+                                remoteId,
+                                clean,
+                                description,
+                                privacyStatus
+                            )
                         }
                     }.onFailure { error ->
-                        _downloadMessage.value = "YouTube Music rechazó los cambios: ${error.message}"
+                        _downloadMessage.value =
+                            "YouTube Music rechazó los cambios: ${error.message}"
                         return@launch
                     }
                 }
@@ -2444,27 +3535,114 @@ class MusicViewModel(
 
     fun deletePlaylist(playlistId: String) {
         viewModelScope.launch {
-            val current = prefs.playlists().firstOrNull { it.id == playlistId } ?: return@launch
-            val remoteId = current.remotePlaylistId
+            val current = prefs.playlists()
+                .firstOrNull { it.id == playlistId || it.remotePlaylistId == playlistId }
+            val remoteId = current?.remotePlaylistId
+                ?: playlistId.takeIf { it.startsWith("VL") || it.startsWith("PL") || it.length >= 10 }
             val session = extensions.accounts.session.value
             if (remoteId != null) {
                 if (session?.isSignedIn != true ||
-                    (current.remoteAccountId != null && current.remoteAccountId != session.accountId)
+                    (current?.remoteAccountId != null && current.remoteAccountId != session.accountId)
                 ) {
-                    _downloadMessage.value = "Conecta la cuenta propietaria para eliminar esta playlist de YouTube Music."
+                    _downloadMessage.value =
+                        "Conecta la cuenta propietaria para eliminar esta playlist de YouTube Music."
                     return@launch
                 }
-                runCatching {
+                val success = runCatching {
                     withContext(Dispatchers.IO) { extensions.youtube.deleteRemotePlaylist(remoteId) }
                 }.onFailure { error ->
-                    _downloadMessage.value = "No se pudo eliminar en YouTube Music: ${error.message}"
-                    return@launch
+                    _downloadMessage.value =
+                        "No se pudo eliminar en YouTube Music: ${error.message}"
+                }.isSuccess
+
+                if (!success) return@launch
+                runCatching {
+                    providerCollectionDiskCache.invalidate(
+                        ProviderCollection(id = remoteId, title = "", providerId = "ytmusic")
+                    )
                 }
             }
-            prefs.deletePlaylist(playlistId)
-            PlaylistCoverStore.delete(current.coverPath)
+            if (current != null) {
+                prefs.deletePlaylist(current.id)
+                PlaylistCoverStore.delete(current.coverPath)
+            }
             reloadPlaylists()
-            _downloadMessage.value = if (remoteId != null) "Playlist eliminada de YouTube Music y Liora" else "Playlist eliminada"
+            closeProviderCollection()
+            _downloadMessage.value =
+                if (remoteId != null) "Playlist eliminada de YouTube Music" else "Playlist eliminada"
+        }
+    }
+
+    /**
+     * Elimina una playlist remota (por ejemplo una de YouTube Music que quedó
+     * en la biblioteca después de borrarla). Si el borrado remoto falla porque
+     * ya no existe, igualmente se limpian las cachés y los espejos locales para
+     * que no vuelva a aparecer.
+     */
+    fun deleteProviderCollection(collection: ProviderCollection) {
+        viewModelScope.launch {
+            if (!collection.providerId.equals("ytmusic", ignoreCase = true)) {
+                _downloadMessage.value = "Esta playlist no se puede eliminar desde Liora."
+                return@launch
+            }
+            val targetId = collection.id.removePrefix("VL")
+            val session = extensions.accounts.session.value?.takeIf { it.isSignedIn }
+            var remoteDeleted = false
+            var remoteError: String? = null
+            if (session != null) {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        extensions.youtube.deleteRemotePlaylist(collection.id)
+                    }
+                }.onSuccess {
+                    remoteDeleted = true
+                }.onFailure { error ->
+                    remoteError = error.message
+                }
+            }
+
+            // Purga local: caché de pistas, espejo de playlist y biblioteca en memoria.
+            runCatching {
+                providerCollectionDiskCache.invalidate(collection)
+                providerCollectionDiskCache.invalidate(
+                    collection.copy(id = "VL$targetId"),
+                )
+                providerCollectionDiskCache.invalidate(
+                    collection.copy(id = targetId),
+                )
+            }
+            prefs.playlists()
+                .filter { playlist ->
+                    playlist.remotePlaylistId?.removePrefix("VL") == targetId
+                }
+                .forEach { linked ->
+                    prefs.deletePlaylist(linked.id)
+                    PlaylistCoverStore.delete(linked.coverPath)
+                }
+            _youtubeMusicLibrary.update { state ->
+                state.copy(
+                    playlists = state.playlists.filterNot {
+                        it.id.removePrefix("VL") == targetId
+                    },
+                )
+            }
+            reloadPlaylists()
+            closeProviderCollection()
+            _downloadMessage.value = when {
+                remoteDeleted -> {
+                    refreshYoutubeMusicLibrary()
+                    "Playlist eliminada de YouTube Music"
+                }
+
+                session == null ->
+                    "Quitada de Liora. Conecta YouTube Music para eliminarla también allí."
+
+                else -> {
+                    refreshYoutubeMusicLibrary()
+                    "Playlist quitada de Liora" +
+                            (remoteError?.let { " (YouTube: $it)" } ?: "")
+                }
+            }
         }
     }
 
@@ -2475,11 +3653,14 @@ class MusicViewModel(
             var localOnly = 0
             var alreadyPresent = 0
             for (playlist in prefs.playlists().filter { it.id in playlistIds }) {
-                if (playlist.contains(track)) { alreadyPresent++; continue }
+                if (playlist.contains(track)) {
+                    alreadyPresent++; continue
+                }
                 var updatedPlaylist = playlist
                 val activeSession = extensions.accounts.session.value?.takeIf { it.isSignedIn }
                 if (playlist.remotePlaylistId != null && activeSession == null && track.providerId == "ytmusic") {
-                    _downloadMessage.value = "Conecta la cuenta propietaria para añadir canciones a esta playlist sincronizada."
+                    _downloadMessage.value =
+                        "Conecta la cuenta propietaria para añadir canciones a esta playlist sincronizada."
                     continue
                 }
                 var storedTrack = track
@@ -2487,7 +3668,8 @@ class MusicViewModel(
                     updatedPlaylist = try {
                         ensureRemotePlaylist(playlist)
                     } catch (error: Exception) {
-                        _downloadMessage.value = "No se pudo sincronizar ${playlist.title}: ${error.message}"
+                        _downloadMessage.value =
+                            "No se pudo sincronizar ${playlist.title}: ${error.message}"
                         continue
                     }
                     val remoteId = updatedPlaylist.remotePlaylistId
@@ -2498,7 +3680,8 @@ class MusicViewModel(
                             }
                             storedTrack = track.copy(remoteSynced = true)
                         } catch (error: Exception) {
-                            _downloadMessage.value = "YouTube Music no pudo añadir ${track.title}: ${error.message}"
+                            _downloadMessage.value =
+                                "YouTube Music no pudo añadir ${track.title}: ${error.message}"
                             continue
                         }
                     } else localOnly++
@@ -2541,15 +3724,21 @@ class MusicViewModel(
                 if (session?.isSignedIn != true ||
                     (playlist.remoteAccountId != null && playlist.remoteAccountId != session.accountId)
                 ) {
-                    _downloadMessage.value = "Conecta la cuenta propietaria para modificar esta playlist remota."
+                    _downloadMessage.value =
+                        "Conecta la cuenta propietaria para modificar esta playlist remota."
                     return@launch
                 }
                 runCatching {
                     withContext(Dispatchers.IO) {
-                        extensions.youtube.removeRemotePlaylistTrack(remoteId, track.trackId, track.remoteSetVideoId)
+                        extensions.youtube.removeRemotePlaylistTrack(
+                            remoteId,
+                            track.trackId,
+                            track.remoteSetVideoId
+                        )
                     }
                 }.onFailure { error ->
-                    _downloadMessage.value = "YouTube Music no pudo quitar la canción: ${error.message}"
+                    _downloadMessage.value =
+                        "YouTube Music no pudo quitar la canción: ${error.message}"
                     return@launch
                 }
             }
@@ -2587,7 +3776,11 @@ class MusicViewModel(
         return playlists.firstOrNull { it.id == LIORA_LIKED_PLAYLIST_ID }
             ?: playlists.firstOrNull { playlist ->
                 playlist.remotePlaylistId == null && playlist.title.trim().lowercase()
-                    .replace(Regex("\\s+"), " ") in setOf("me gusta", "me gusta de liora", "liked songs")
+                    .replace(Regex("\\s+"), " ") in setOf(
+                    "me gusta",
+                    "me gusta de liora",
+                    "liked songs"
+                )
             }
     }
 
@@ -2595,8 +3788,11 @@ class MusicViewModel(
         lioraLikedPlaylist()?.tracks?.any { it.providerId == "ytmusic" && it.trackId == trackId } == true
 
     private fun updateLioraLikedPlaylist(track: ProviderTrack, liked: Boolean) {
+        saveLikedEntry(PlaylistTrack.from(track, localUriFor(track)), liked)
+    }
+
+    private fun saveLikedEntry(entry: PlaylistTrack, liked: Boolean) {
         val current = lioraLikedPlaylist()
-        val entry = PlaylistTrack.from(track, localUriFor(track))
         if (liked) {
             val base = current ?: LioraPlaylist(
                 id = LIORA_LIKED_PLAYLIST_ID,
@@ -2668,11 +3864,12 @@ class MusicViewModel(
                 updateLioraLikedPlaylist(track, shouldLike)
                 if (_providerTrack.value?.id == track.id) _currentYoutubeLiked.value = shouldLike
 
-                val opened = _providerCollection.value?.collection
+                val openedPage = _providerCollection.value
+                val opened = openedPage?.collection
                 if (opened != null && opened.providerId == "ytmusic" &&
                     opened.kind == ProviderCollectionKind.PLAYLIST && opened.id.removePrefix("VL") == "LM"
                 ) {
-                    openProviderCollection(opened)
+                    openProviderCollection(opened, openedPage.origin)
                 }
                 _downloadMessage.value = if (shouldLike) {
                     "Añadida a Me gusta en YouTube Music y Liora"
@@ -2680,7 +3877,8 @@ class MusicViewModel(
                     "Quitada de Me gusta en YouTube Music y Liora"
                 }
             } catch (error: Exception) {
-                _downloadMessage.value = "No se pudo actualizar Me gusta: ${error.message ?: "error desconocido"}"
+                _downloadMessage.value =
+                    "No se pudo actualizar Me gusta: ${error.message ?: "error desconocido"}"
             } finally {
                 _youtubeLikeBusy.value = false
             }
@@ -2706,13 +3904,14 @@ class MusicViewModel(
                 ) {
                     _currentYoutubeLiked.value = shouldLike
                 }
-                val opened = _providerCollection.value?.collection
+                val openedPage = _providerCollection.value
+                val opened = openedPage?.collection
                 if (track.providerId == "ytmusic" && opened != null &&
                     opened.providerId == "ytmusic" &&
                     opened.kind == ProviderCollectionKind.PLAYLIST &&
                     opened.id.removePrefix("VL") == "LM"
                 ) {
-                    openProviderCollection(opened)
+                    openProviderCollection(opened, openedPage.origin)
                 }
                 _downloadMessage.value = when {
                     shouldLike && track.providerId == "ytmusic" -> "Añadida a Me gusta en YouTube Music y Liora"
@@ -2721,10 +3920,66 @@ class MusicViewModel(
                     else -> "Quitada de Me gusta"
                 }
             } catch (error: Exception) {
-                _downloadMessage.value = "No se pudo actualizar Me gusta: ${error.message ?: "error desconocido"}"
+                _downloadMessage.value =
+                    "No se pudo actualizar Me gusta: ${error.message ?: "error desconocido"}"
             } finally {
                 _youtubeLikeBusy.value = false
             }
+        }
+    }
+
+    /** Indica si una canción de la cola ya está en "Me gusta". */
+    fun isSongLiked(song: Song): Boolean {
+        val likedKeys = lioraLikedPlaylist()
+            ?.tracks
+            ?.mapTo(mutableSetOf()) { it.key }
+            ?: return false
+        val provider = providerQueue.firstOrNull { it.asSong().id == song.id }
+            ?: manualQueue.firstOrNull { it.song.id == song.id }?.track
+        val key = provider?.let { "${it.providerId}:${it.id}" }
+            ?: PlaylistTrack.from(song).key
+        return key in likedKeys
+    }
+
+    /** Marca o desmarca como "Me gusta" una canción cualquiera de la cola. */
+    fun toggleSongLiked(song: Song) {
+        val liked = isSongLiked(song)
+        val provider = providerQueue.firstOrNull { it.asSong().id == song.id }
+            ?: manualQueue.firstOrNull { it.song.id == song.id }?.track
+        if (provider != null) {
+            toggleProviderTrackLiked(provider, liked)
+        } else {
+            saveLikedEntry(PlaylistTrack.from(song), !liked)
+        }
+    }
+
+    /** Suma una pista de proveedor a "Me gusta" desde un gesto (siempre añade). */
+    fun likeProviderTrack(track: ProviderTrack) {
+        if (track.providerId.isBlank() || track.id.isBlank()) return
+        if (_youtubeLikeBusy.value) return
+        toggleProviderTrackLiked(track, currentlyLiked = false)
+    }
+
+    /** Suma una pista de proveedor concreta a "Me gusta" (siempre añade). */
+    fun likePlaylistTrack(track: PlaylistTrack) {
+        val provider = track.asProviderTrack()
+        if (provider != null) {
+            likeProviderTrack(provider)
+        } else {
+            saveLikedEntry(track, liked = true)
+            _downloadMessage.value = "Añadida a Me gusta"
+        }
+    }
+
+    /** Suma una canción local (o de proveedor de la cola) a "Me gusta". */
+    fun likeSong(song: Song) {
+        val provider = providerQueue.firstOrNull { it.asSong().id == song.id }
+            ?: manualQueue.firstOrNull { it.song.id == song.id }?.track
+        if (provider != null) {
+            likeProviderTrack(provider)
+        } else {
+            saveLikedEntry(PlaylistTrack.from(song), liked = true)
+            _downloadMessage.value = "Añadida a Me gusta"
         }
     }
 
@@ -2736,11 +3991,13 @@ class MusicViewModel(
             trackedYoutubeVideoId = track.id
             trackedYoutubeSessionKey = session.cacheKey
             trackedYoutubeCpn = extensions.youtube.newPlaybackCpn()
-            trackedYoutubeLastReportedPositionMs = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
+            trackedYoutubeLastReportedPositionMs =
+                mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
             youtubePlaybackStartSent = false
         }
         val sessionKey = session.cacheKey
-        val cpn = trackedYoutubeCpn ?: extensions.youtube.newPlaybackCpn().also { trackedYoutubeCpn = it }
+        val cpn =
+            trackedYoutubeCpn ?: extensions.youtube.newPlaybackCpn().also { trackedYoutubeCpn = it }
         if (!youtubePlaybackStartSent) {
             youtubePlaybackStartSent = true
             viewModelScope.launch(Dispatchers.IO) {
@@ -2788,7 +4045,8 @@ class MusicViewModel(
         val videoId = trackedYoutubeVideoId ?: return
         val sessionKey = trackedYoutubeSessionKey ?: return
         val cpn = trackedYoutubeCpn ?: return
-        val track = _providerTrack.value?.takeIf { it.providerId == "ytmusic" && it.id == videoId } ?: return
+        val track = _providerTrack.value?.takeIf { it.providerId == "ytmusic" && it.id == videoId }
+            ?: return
         val controller = mediaController ?: return
         val position = controller.currentPosition.coerceAtLeast(0L)
         val duration = controller.duration.takeIf { it > 0L } ?: track.durationMs
@@ -2809,8 +4067,1319 @@ class MusicViewModel(
         _playlists.value = prefs.playlists().sortedByDescending { it.updatedAt }
     }
 
+    /** Carga las playlists de la cuenta de Spotify conectada. */
+    fun loadSpotifyPlaylists(force: Boolean = false) {
+        val current = _spotifyPlaylists.value
+        Log.d(
+            "LioraSpotify",
+            "VM.loadSpotifyPlaylists(force=$force, cookieLen=${prefs.spotifySessionCookie.length})"
+        )
+        if (!force && (current.loading || current.loaded)) return
+        spotifyPlaylistsJob?.cancel()
+        spotifyPlaylistsJob = viewModelScope.launch {
+            _spotifyPlaylists.update {
+                it.copy(loading = true, error = null, importMessage = null)
+            }
+            val outcome = extensions.spotifyPlaylists.playlists()
+            outcome.onSuccess { list ->
+                Log.d(
+                    "LioraSpotify",
+                    "VM.playlists OK: ${list.size} listas -> ${list.map { it.title }}"
+                )
+            }.onFailure { err ->
+                Log.e("LioraSpotify", "VM.playlists ERROR: ${err.message}", err)
+            }
+            _spotifyPlaylists.update { state ->
+                // ... tu código actual sin cambios ...
+                outcome.fold(
+                    onSuccess = { playlists ->
+                        state.copy(
+                            loading = false,
+                            loaded = true,
+                            playlists = playlists,
+                            error = null
+                        )
+                    },
+                    onFailure = { error ->
+                        state.copy(
+                            loading = false,
+                            loaded = true,
+                            error = error.message
+                                ?: "No se pudieron leer tus playlists de Spotify.",
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    /**
+     * Importa una playlist de Spotify a Liora.
+     *
+     * Cada pista se busca primero en el teléfono y, si no está, en los
+     * proveedores (YouTube Music). La playlist guardada solo contiene pistas
+     * que se pueden reproducir, para que no aparezca llena de entradas muertas.
+     */
+    fun importSpotifyPlaylist(idOrLink: String) {
+        if (_spotifyPlaylists.value.importing) return
+        viewModelScope.launch {
+            _spotifyPlaylists.update {
+                it.copy(
+                    importing = true,
+                    imported = 0,
+                    total = 0,
+                    importMessage = null,
+                    importedPlaylistId = null,
+                )
+            }
+
+            val cacheKey = spotifyCacheKey(idOrLink)
+            val cachedPage = spotifyPlaylistMemoryCache[cacheKey] ?: withContext(Dispatchers.IO) {
+                readSpotifyDiskCache(cacheKey)
+            }?.also { spotifyPlaylistMemoryCache[cacheKey] = it }
+
+            val detail = if (cachedPage == null) {
+                extensions.spotifyPlaylists.playlist(idOrLink).getOrElse { error ->
+                    _spotifyPlaylists.update {
+                        it.copy(
+                            importing = false,
+                            importMessage = error.message
+                                ?: "No se pudo leer la playlist de Spotify.",
+                        )
+                    }
+                    return@launch
+                }
+            } else {
+                null
+            }
+
+            val playlistTitle = (cachedPage?.collection?.title ?: detail?.title)
+                ?.ifBlank { "Playlist de Spotify" } ?: "Playlist de Spotify"
+            val playlistDescription = (cachedPage?.collection?.subtitle ?: detail?.description)
+                ?.ifBlank { "Importada de Spotify" } ?: "Importada de Spotify"
+            val coverUrl = cachedPage?.collection?.artworkUrl ?: detail?.artworkUrl
+
+            val tracks: List<PlaylistTrack>
+            val total: Int
+
+            if (cachedPage != null) {
+                // Si ya estaba en caché, la importación es instantánea sin volver a buscar
+                total = cachedPage.tracks.size
+                _spotifyPlaylists.update { it.copy(total = total, imported = total) }
+                tracks = cachedPage.tracks.map { track ->
+                    PlaylistTrack.from(track, localUriFor(track))
+                }
+            } else {
+                val spotifyTracks = detail!!.tracks
+                total = spotifyTracks.size
+                _spotifyPlaylists.update { it.copy(total = total) }
+
+                val localSongs = (_uiState.value as? UiState.Success)?.songs.orEmpty()
+                val completed = java.util.concurrent.atomic.AtomicInteger(0)
+                val semaphore = kotlinx.coroutines.sync.Semaphore(6)
+
+                val resolved = coroutineScope {
+                    spotifyTracks.map { spotifyTrack ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                val local =
+                                    localSongs.firstOrNull { localSongMatches(it, spotifyTrack) }
+                                val imported = if (local != null) {
+                                    PlaylistTrack.from(local)
+                                } else {
+                                    val candidates = runCatching {
+                                        extensions.providers.searchTracks(
+                                            "${spotifyTrack.title} ${spotifyTrack.artist}".trim(),
+                                            8,
+                                        )
+                                    }.getOrDefault(emptyList())
+                                    extensions.providers.bestMatch(
+                                        title = spotifyTrack.title,
+                                        artist = spotifyTrack.artist,
+                                        durationMs = spotifyTrack.durationMs,
+                                        candidates = candidates,
+                                    )?.let { match ->
+                                        val art = match.artworkUrl?.takeIf(String::isNotBlank)
+                                            ?: spotifyTrack.artworkUrl?.takeIf(String::isNotBlank)
+                                        val withArt = match.copy(artworkUrl = art)
+                                        PlaylistTrack.from(withArt, localUriFor(withArt))
+                                    }
+                                }
+                                val done = completed.incrementAndGet()
+                                _spotifyPlaylists.update { it.copy(imported = done) }
+                                imported
+                            }
+                        }
+                    }.awaitAll()
+                }
+
+                val used = HashSet<String>()
+                tracks = resolved.filterNotNull().filter { used.add(it.key) }
+            }
+
+            val isLikedPlaylist = idOrLink.trim().equals("liked", ignoreCase = true) ||
+                    playlistTitle.equals("Liked Songs", ignoreCase = true) ||
+                    playlistTitle.equals("Tus me gusta", ignoreCase = true)
+
+            val savedCoverPath = withContext(Dispatchers.IO) {
+                val dir = File(appContext.filesDir, "playlist_covers").apply { mkdirs() }
+                val file = File(dir, "spotify_${UUID.randomUUID()}.jpg")
+
+                if (!coverUrl.isNullOrBlank()) {
+                    runCatching {
+                        val bitmap = com.liora.android.ui.components.SmartArtworkLoader.load(
+                            appContext,
+                            coverUrl,
+                            1024
+                        )
+                            ?: return@runCatching null
+                        file.outputStream().use { out ->
+                            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+                        }
+                        file.absolutePath
+                    }.getOrNull()
+                } else if (isLikedPlaylist) {
+                    runCatching {
+                        val size = 1024
+                        val bmp = android.graphics.Bitmap.createBitmap(
+                            size,
+                            size,
+                            android.graphics.Bitmap.Config.ARGB_8888,
+                        )
+                        val canvas = android.graphics.Canvas(bmp)
+                        val bgPaint =
+                            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                shader = android.graphics.LinearGradient(
+                                    0f, 0f, size.toFloat(), size.toFloat(),
+                                    intArrayOf(
+                                        android.graphics.Color.parseColor("#450AF5"),
+                                        android.graphics.Color.parseColor("#8E8EE5"),
+                                        android.graphics.Color.parseColor("#C4EFD9"),
+                                    ),
+                                    floatArrayOf(0f, 0.50f, 1f),
+                                    android.graphics.Shader.TileMode.CLAMP,
+                                )
+                            }
+                        canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), bgPaint)
+
+                        val heartPaint =
+                            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                color = android.graphics.Color.WHITE
+                                style = android.graphics.Paint.Style.FILL
+                            }
+                        // Corazón centrado (aprox. 36% del lienzo) con proporciones estándar
+                        val cx = size * 0.5f
+                        val top = size * 0.36f
+                        val w = size * 0.19f
+                        val h = size * 0.31f
+
+                        val path = android.graphics.Path().apply {
+                            moveTo(cx, top + h * 0.24f)
+                            cubicTo(
+                                cx - w * 0.35f, top - h * 0.12f,
+                                cx - w * 1.15f, top + h * 0.05f,
+                                cx - w * 0.95f, top + h * 0.52f,
+                            )
+                            cubicTo(
+                                cx - w * 0.78f, top + h * 0.82f,
+                                cx - w * 0.22f, top + h * 0.96f,
+                                cx, top + h * 1.12f,
+                            )
+                            cubicTo(
+                                cx + w * 0.22f, top + h * 0.96f,
+                                cx + w * 0.78f, top + h * 0.82f,
+                                cx + w * 0.95f, top + h * 0.52f,
+                            )
+                            cubicTo(
+                                cx + w * 1.15f, top + h * 0.05f,
+                                cx + w * 0.35f, top - h * 0.12f,
+                                cx, top + h * 0.24f,
+                            )
+                            close()
+                        }
+                        canvas.drawPath(path, heartPaint)
+
+                        file.outputStream().use { out ->
+                            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+                        }
+                        bmp.recycle()
+                        file.absolutePath
+                    }.getOrNull()
+                } else {
+                    null
+                }
+            }
+            val playlistId = UUID.randomUUID().toString()
+            val now = System.currentTimeMillis()
+            val importedPlaylist = LioraPlaylist(
+                id = playlistId,
+                title = playlistTitle,
+                description = playlistDescription,
+                coverPath = savedCoverPath,
+                tracks = tracks,
+                createdAt = now,
+                updatedAt = now,
+            )
+            prefs.savePlaylist(importedPlaylist)
+            reloadPlaylists()
+
+            _spotifyPlaylists.update {
+                it.copy(
+                    importing = false,
+                    imported = tracks.size,
+                    total = total.coerceAtLeast(tracks.size),
+                    importMessage = if (tracks.isEmpty()) {
+                        "No se encontraron canciones reproducibles en «$playlistTitle»."
+                    } else {
+                        "Se importaron ${tracks.size} canciones a «$playlistTitle»."
+                    },
+                    importedPlaylistId = importedPlaylist.id,
+                )
+            }
+        }
+    }
+
+
+    @kotlinx.serialization.Serializable
+    private data class CachedSpotifyPlaylist(
+        val id: String,
+        val title: String,
+        val subtitle: String,
+        val artworkUrl: String?,
+        val savedAt: Long,
+        val tracks: List<CachedProviderTrack>,
+    )
+
+    @kotlinx.serialization.Serializable
+    private data class CachedProviderTrack(
+        val id: String,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val durationMs: Long,
+        val artworkUrl: String?,
+        val providerId: String,
+    )
+
+    private val spotifyPlaylistMemoryCache =
+        java.util.concurrent.ConcurrentHashMap<String, ProviderCollectionPage>()
+    private val spotifyCacheJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+    private fun spotifyCacheKey(idOrLink: String): String =
+        if (idOrLink.trim().equals("liked", ignoreCase = true)) {
+            "liked"
+        } else {
+            com.liora.android.data.spotify.SpotifyPlaylistRepository.parsePlaylistId(idOrLink)
+                ?: idOrLink.trim().hashCode().toString()
+        }
+
+    private fun spotifyCacheFile(cacheKey: String): java.io.File {
+        val dir = java.io.File(appContext.cacheDir, "spotify_playlists")
+        if (!dir.exists()) dir.mkdirs()
+        return java.io.File(dir, "$cacheKey.json")
+    }
+
+    private fun readSpotifyDiskCache(cacheKey: String): ProviderCollectionPage? = runCatching {
+        val file = spotifyCacheFile(cacheKey)
+        if (!file.exists()) return null
+        val cached = spotifyCacheJson.decodeFromString<CachedSpotifyPlaylist>(file.readText())
+        if (cached.tracks.isEmpty()) return null
+        ProviderCollectionPage(
+            collection = ProviderCollection(
+                id = cached.id,
+                title = cached.title,
+                subtitle = cached.subtitle,
+                artworkUrl = cached.artworkUrl,
+                kind = ProviderCollectionKind.PLAYLIST,
+                providerId = "spotify",
+            ),
+            tracks = cached.tracks.map {
+                ProviderTrack(
+                    id = it.id,
+                    title = it.title,
+                    artist = it.artist,
+                    album = it.album,
+                    durationMs = it.durationMs,
+                    artworkUrl = it.artworkUrl,
+                    providerId = it.providerId,
+                )
+            },
+            loading = false,
+            origin = ProviderOrigin.LIBRARY,
+        )
+    }.getOrNull()
+
+    private fun writeSpotifyDiskCache(cacheKey: String, page: ProviderCollectionPage) {
+        if (page.tracks.isEmpty()) return
+        runCatching {
+            val payload = CachedSpotifyPlaylist(
+                id = page.collection.id,
+                title = page.collection.title,
+                subtitle = page.collection.subtitle,
+                artworkUrl = page.collection.artworkUrl,
+                savedAt = System.currentTimeMillis(),
+                tracks = page.tracks.map {
+                    CachedProviderTrack(
+                        id = it.id,
+                        title = it.title,
+                        artist = it.artist,
+                        album = it.album,
+                        durationMs = it.durationMs,
+                        artworkUrl = it.artworkUrl,
+                        providerId = it.providerId,
+                    )
+                },
+            )
+            spotifyCacheFile(cacheKey).writeText(spotifyCacheJson.encodeToString(payload))
+        }
+    }
+
+    fun openSpotifyPlaylist(
+        idOrLink: String,
+        summary: SpotifyPlaylistSummary? = null,
+        forceRefresh: Boolean = false,
+    ) {
+        closeHomeBrowse()
+        providerCollectionJob?.cancel()
+        val cacheKey = spotifyCacheKey(idOrLink)
+
+        if (!forceRefresh) {
+            val cached =
+                spotifyPlaylistMemoryCache[cacheKey] ?: readSpotifyDiskCache(cacheKey)?.also {
+                    spotifyPlaylistMemoryCache[cacheKey] = it
+                }
+            if (cached != null) {
+                _playbackContextTitle.value = cached.collection.title
+                _providerCollection.value = cached.copy(origin = ProviderOrigin.LIBRARY)
+                return
+            }
+        }
+
+        val initialCollection = ProviderCollection(
+            id = summary?.id ?: idOrLink,
+            title = summary?.title?.ifBlank { "Playlist de Spotify" } ?: "Playlist de Spotify",
+            subtitle = summary?.owner?.takeIf { it.isNotBlank() }?.let { "De $it" } ?: "Spotify",
+            artworkUrl = summary?.artworkUrl,
+            kind = ProviderCollectionKind.PLAYLIST,
+            providerId = "spotify",
+        )
+        _playbackContextTitle.value = initialCollection.title
+        _providerCollection.value = ProviderCollectionPage(
+            collection = initialCollection,
+            loading = true,
+            origin = ProviderOrigin.LIBRARY,
+        )
+
+        providerCollectionJob = viewModelScope.launch {
+            val detail = extensions.spotifyPlaylists.playlist(idOrLink).getOrElse { error ->
+                if (isActive) {
+                    _providerCollection.value = ProviderCollectionPage(
+                        collection = initialCollection,
+                        loading = false,
+                        origin = ProviderOrigin.LIBRARY,
+                        error = error.message ?: "No se pudo abrir la playlist de Spotify",
+                    )
+                }
+                return@launch
+            }
+            if (!isActive) return@launch
+
+            val resolvedCollection = initialCollection.copy(
+                id = detail.id,
+                title = detail.title.ifBlank { initialCollection.title },
+                subtitle = detail.description.ifBlank { initialCollection.subtitle },
+                artworkUrl = detail.artworkUrl ?: initialCollection.artworkUrl,
+            )
+            _playbackContextTitle.value = resolvedCollection.title
+            _providerCollection.value = ProviderCollectionPage(
+                collection = resolvedCollection,
+                tracks = emptyList(),
+                loading = detail.tracks.isNotEmpty(),
+                origin = ProviderOrigin.LIBRARY,
+            )
+
+            val localSongs = (_uiState.value as? UiState.Success)?.songs.orEmpty()
+            val resolvedTracks =
+                java.util.Collections.synchronizedList(mutableListOf<ProviderTrack>())
+            val seen = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+            val semaphore = kotlinx.coroutines.sync.Semaphore(6)
+
+            coroutineScope {
+                detail.tracks.map { spotifyTrack ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            if (!isActive) return@withPermit
+                            val local =
+                                localSongs.firstOrNull { localSongMatches(it, spotifyTrack) }
+                            val candidate = if (local != null) {
+                                ProviderTrack(
+                                    id = local.id.toString(),
+                                    title = local.title,
+                                    artist = local.artist,
+                                    album = local.album,
+                                    durationMs = local.duration,
+                                    artworkUrl = local.albumArtUri?.toString()
+                                        ?: spotifyTrack.artworkUrl,
+                                    providerId = "local",
+                                )
+                            } else {
+                                val matches = runCatching {
+                                    extensions.providers.searchTracks(
+                                        "${spotifyTrack.title} ${spotifyTrack.artist}".trim(),
+                                        5,
+                                    )
+                                }.getOrDefault(emptyList())
+                                extensions.providers.bestMatch(
+                                    title = spotifyTrack.title,
+                                    artist = spotifyTrack.artist,
+                                    durationMs = spotifyTrack.durationMs,
+                                    candidates = matches,
+                                )?.let { match ->
+                                    if (match.artworkUrl.isNullOrBlank() && !spotifyTrack.artworkUrl.isNullOrBlank()) {
+                                        match.copy(artworkUrl = spotifyTrack.artworkUrl)
+                                    } else {
+                                        match
+                                    }
+                                }
+                            }
+
+                            if (candidate != null && seen.add("${candidate.providerId}:${candidate.id}")) {
+                                resolvedTracks += candidate
+                                if (resolvedTracks.size == 1 || resolvedTracks.size % 5 == 0) {
+                                    _providerCollection.value = ProviderCollectionPage(
+                                        collection = resolvedCollection,
+                                        tracks = resolvedTracks.toList(),
+                                        loading = false,
+                                        origin = ProviderOrigin.LIBRARY,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            if (isActive) {
+                val finalPage = ProviderCollectionPage(
+                    collection = resolvedCollection,
+                    tracks = resolvedTracks.toList(),
+                    loading = false,
+                    origin = ProviderOrigin.LIBRARY,
+                    error = if (resolvedTracks.isEmpty()) {
+                        "No se encontraron canciones reproducibles en esta playlist"
+                    } else {
+                        null
+                    },
+                )
+                _providerCollection.value = finalPage
+                if (resolvedTracks.isNotEmpty()) {
+                    spotifyPlaylistMemoryCache[cacheKey] = finalPage
+                    withContext(Dispatchers.IO) {
+                        writeSpotifyDiskCache(cacheKey, finalPage)
+                    }
+                }
+            }
+        }
+    }
+
+    private val appleMusicCollectionCache =
+        java.util.concurrent.ConcurrentHashMap<String, ProviderCollectionPage>()
+
+    private suspend fun fetchAppleMusicDetail(
+        idOrLink: String,
+        summary: AppleMusicPlaylistSummary? = null,
+    ): Result<AppleMusicPlaylistDetail> {
+        val clean = idOrLink.trim()
+        return if (AppleMusicPlaylistRepository.isPlaylistLink(clean)) {
+            extensions.appleMusicPlaylists.playlist(clean)
+        } else {
+            extensions.appleMusicPlaylists.accountPlaylist(clean, summary)
+        }
+    }
+
+    private fun DownloadedCollection.toProviderCollectionPage(): ProviderCollectionPage =
+        ProviderCollectionPage(
+            collection = asProviderCollection(),
+            tracks = tracks,
+            loading = false,
+            origin = ProviderOrigin.LIBRARY,
+        )
+
+    /**
+     * Abre una playlist o un álbum público de Apple Music como colección de
+     * Liora: primero se muestran sus datos y luego se resuelven las pistas
+     * locales o en los proveedores, igual que con Spotify.
+     */
+    fun openAppleMusicPlaylist(
+        link: String,
+        summary: AppleMusicPlaylistSummary? = null,
+        forceRefresh: Boolean = false,
+    ) {
+        closeHomeBrowse()
+        providerCollectionJob?.cancel()
+        val cacheKey = link.trim()
+
+        val cachedPage = if (!forceRefresh) {
+            appleMusicCollectionCache[cacheKey]
+                ?: readAppleMusicDiskCache(cacheKey)
+                ?: prefs.downloadedCollections()
+                    .firstOrNull {
+                        it.providerId.equals("appleMusic", ignoreCase = true) &&
+                            (it.id == cacheKey || it.id.equals(summary?.id, ignoreCase = true))
+                    }?.toProviderCollectionPage()
+        } else null
+
+        if (cachedPage != null) {
+            appleMusicCollectionCache[cacheKey] = cachedPage
+            _playbackContextTitle.value = cachedPage.collection.title
+            _providerCollection.value = cachedPage.copy(origin = ProviderOrigin.LIBRARY)
+            if (!_isOnline.value) return
+        }
+
+        val initialCollection = ProviderCollection(
+            id = summary?.id ?: cacheKey,
+            title = summary?.title ?: "Apple Music",
+            subtitle = summary?.owner ?: "Apple Music",
+            artworkUrl = summary?.artworkUrl,
+            kind = ProviderCollectionKind.PLAYLIST,
+            providerId = "appleMusic",
+        )
+        if (cachedPage == null) {
+            _playbackContextTitle.value = initialCollection.title
+            _providerCollection.value = ProviderCollectionPage(
+                collection = initialCollection,
+                loading = true,
+                origin = ProviderOrigin.LIBRARY,
+            )
+        }
+
+        providerCollectionJob = viewModelScope.launch {
+            val fallbackCached = cachedPage ?: withContext(Dispatchers.IO) {
+                readAppleMusicDiskCache(cacheKey)
+            } ?: prefs.downloadedCollections()
+                .firstOrNull {
+                    it.providerId.equals("appleMusic", ignoreCase = true) &&
+                        (it.id == cacheKey || it.id.equals(summary?.id, ignoreCase = true))
+                }?.toProviderCollectionPage()
+
+            val detailResult = fetchAppleMusicDetail(cacheKey, summary)
+            val detail = detailResult.getOrElse { error ->
+                if (isActive) {
+                    if (fallbackCached != null && fallbackCached.tracks.isNotEmpty()) {
+                        appleMusicCollectionCache[cacheKey] = fallbackCached
+                        _playbackContextTitle.value = fallbackCached.collection.title
+                        _providerCollection.value = fallbackCached.copy(origin = ProviderOrigin.LIBRARY)
+                    } else {
+                        _providerCollection.value = ProviderCollectionPage(
+                            collection = initialCollection,
+                            loading = false,
+                            origin = ProviderOrigin.LIBRARY,
+                            error = error.message ?: "No se pudo abrir la lista de Apple Music.",
+                        )
+                    }
+                }
+                return@launch
+            }
+            if (!isActive) return@launch
+
+            Log.d(
+                "AppleMusicVM",
+                "open idOrLink=$cacheKey detailTracks=${detail.tracks.size} isLink=${
+                    AppleMusicPlaylistRepository.isPlaylistLink(
+                        cacheKey
+                    )
+                }",
+            )
+
+            val kind = if (detail.kind == "album") {
+                ProviderCollectionKind.ALBUM
+            } else {
+                ProviderCollectionKind.PLAYLIST
+            }
+            val resolvedCollection = initialCollection.copy(
+                id = initialCollection.id,
+                title = detail.title.ifBlank { "Apple Music" },
+                subtitle = when {
+                    detail.owner.isNotBlank() -> "De ${detail.owner}"
+                    detail.kind == "album" -> "Álbum · Apple Music"
+                    else -> "Apple Music"
+                },
+                artworkUrl = detail.artworkUrl ?: initialCollection.artworkUrl,
+                kind = kind,
+            )
+            _playbackContextTitle.value = resolvedCollection.title
+            _providerCollection.value = ProviderCollectionPage(
+                collection = resolvedCollection,
+                tracks = emptyList(),
+                loading = true,
+                origin = ProviderOrigin.LIBRARY,
+            )
+
+            val localSongs = (_uiState.value as? UiState.Success)?.songs.orEmpty()
+            val orderedSlots = arrayOfNulls<ProviderTrack>(detail.tracks.size)
+            val seen = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+            val completed = java.util.concurrent.atomic.AtomicInteger(0)
+            val semaphore = kotlinx.coroutines.sync.Semaphore(6)
+
+            fun snapshotOrdered(): List<ProviderTrack> {
+                val result = ArrayList<ProviderTrack>(detail.tracks.size)
+                val used = HashSet<String>()
+                for (track in orderedSlots) {
+                    if (track != null && used.add("${track.providerId}:${track.id}")) {
+                        result.add(track)
+                    }
+                }
+                return result
+            }
+
+            coroutineScope {
+                detail.tracks.mapIndexed { index, appleTrack ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            if (!isActive) return@withPermit
+                            val local = localSongs.firstOrNull { localSongMatches(it, appleTrack) }
+                            val candidate = if (local != null) {
+                                ProviderTrack(
+                                    id = local.id.toString(),
+                                    title = local.title,
+                                    artist = local.artist,
+                                    album = local.album,
+                                    durationMs = local.duration,
+                                    artworkUrl = local.albumArtUri?.toString()
+                                        ?: appleTrack.artworkUrl,
+                                    providerId = "local",
+                                )
+                            } else {
+                                val matches = runCatching {
+                                    extensions.providers.searchTracks(
+                                        "${appleTrack.title} ${appleTrack.artist}".trim(),
+                                        5,
+                                    )
+                                }.getOrDefault(emptyList())
+                                extensions.providers.bestMatch(
+                                    title = appleTrack.title,
+                                    artist = appleTrack.artist,
+                                    durationMs = appleTrack.durationMs,
+                                    candidates = matches,
+                                )?.let { match ->
+                                    if (match.artworkUrl.isNullOrBlank() && !appleTrack.artworkUrl.isNullOrBlank()) {
+                                        match.copy(artworkUrl = appleTrack.artworkUrl)
+                                    } else {
+                                        match
+                                    }
+                                }
+                            }
+
+                            if (candidate != null && seen.add("${candidate.providerId}:${candidate.id}")) {
+                                orderedSlots[index] = candidate
+                                val done = completed.incrementAndGet()
+                                if (done == 1 || done % 5 == 0) {
+                                    _providerCollection.value = ProviderCollectionPage(
+                                        collection = resolvedCollection,
+                                        tracks = snapshotOrdered(),
+                                        loading = false,
+                                        origin = ProviderOrigin.LIBRARY,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            val finalTracks = snapshotOrdered()
+            val finalPage = ProviderCollectionPage(
+                collection = resolvedCollection,
+                tracks = finalTracks,
+                loading = false,
+                origin = ProviderOrigin.LIBRARY,
+                error = if (finalTracks.isEmpty()) {
+                    "No se encontraron canciones reproducibles en esta playlist"
+                } else {
+                    null
+                },
+            )
+            _providerCollection.value = finalPage
+            if (finalTracks.isNotEmpty()) {
+                appleMusicCollectionCache[cacheKey] = finalPage
+                withContext(Dispatchers.IO) {
+                    writeAppleMusicDiskCache(cacheKey, finalPage)
+                }
+            }
+        }
+    }
+
+    /**
+     * Importa una playlist o un álbum público de Apple Music a Liora.
+     *
+     * Cada pista se busca primero en el teléfono y, si no está, en los
+     * proveedores; la playlist guardada solo contiene pistas reproducibles.
+     */
+    fun importAppleMusicPlaylist(link: String) {
+        if (_appleMusicPlaylists.value.importing) return
+        appleMusicImportJob = viewModelScope.launch {
+            _appleMusicPlaylists.update {
+                it.copy(
+                    importing = true,
+                    imported = 0,
+                    total = 0,
+                    importMessage = null,
+                    importedPlaylistId = null,
+                    error = null,
+                )
+            }
+
+            val cacheKey = link.trim()
+            val cachedPage = appleMusicCollectionCache[cacheKey] ?: withContext(Dispatchers.IO) {
+                readAppleMusicDiskCache(cacheKey)
+            }?.also { appleMusicCollectionCache[cacheKey] = it }
+
+            val detail = if (cachedPage == null) {
+                fetchAppleMusicDetail(cacheKey).getOrElse { error ->
+                    _appleMusicPlaylists.update {
+                        it.copy(
+                            importing = false,
+                            importMessage = error.message
+                                ?: "No se pudo leer la lista de Apple Music.",
+                        )
+                    }
+                    return@launch
+                }
+            } else {
+                null
+            }
+
+            val fallbackTitle = if (detail?.kind == "album") {
+                "Álbum de Apple Music"
+            } else {
+                "Playlist de Apple Music"
+            }
+            val playlistTitle = (cachedPage?.collection?.title ?: detail?.title)
+                ?.ifBlank { fallbackTitle } ?: fallbackTitle
+            val playlistDescription = (cachedPage?.collection?.subtitle ?: detail?.description)
+                ?.ifBlank { "Importada de Apple Music" } ?: "Importada de Apple Music"
+            val coverUrl = cachedPage?.collection?.artworkUrl ?: detail?.artworkUrl
+
+            val tracks: List<PlaylistTrack>
+            val total: Int
+
+            if (cachedPage != null) {
+                total = cachedPage.tracks.size
+                _appleMusicPlaylists.update { it.copy(total = total, imported = total) }
+                tracks = cachedPage.tracks.map { track ->
+                    PlaylistTrack.from(track, localUriFor(track))
+                }
+            } else {
+                val appleTracks = detail!!.tracks
+                total = appleTracks.size
+                _appleMusicPlaylists.update { it.copy(total = total) }
+
+                val localSongs = (_uiState.value as? UiState.Success)?.songs.orEmpty()
+                val completed = java.util.concurrent.atomic.AtomicInteger(0)
+                val semaphore = kotlinx.coroutines.sync.Semaphore(6)
+
+                val resolved = coroutineScope {
+                    appleTracks.map { appleTrack ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                val local =
+                                    localSongs.firstOrNull { localSongMatches(it, appleTrack) }
+                                val imported = if (local != null) {
+                                    PlaylistTrack.from(local)
+                                } else {
+                                    val candidates = runCatching {
+                                        extensions.providers.searchTracks(
+                                            "${appleTrack.title} ${appleTrack.artist}".trim(),
+                                            8,
+                                        )
+                                    }.getOrDefault(emptyList())
+                                    extensions.providers.bestMatch(
+                                        title = appleTrack.title,
+                                        artist = appleTrack.artist,
+                                        durationMs = appleTrack.durationMs,
+                                        candidates = candidates,
+                                    )?.let { match ->
+                                        val art = match.artworkUrl?.takeIf(String::isNotBlank)
+                                            ?: appleTrack.artworkUrl?.takeIf(String::isNotBlank)
+                                        val withArt = match.copy(artworkUrl = art)
+                                        PlaylistTrack.from(withArt, localUriFor(withArt))
+                                    }
+                                }
+                                val done = completed.incrementAndGet()
+                                _appleMusicPlaylists.update { it.copy(imported = done) }
+                                imported
+                            }
+                        }
+                    }.awaitAll()
+                }
+
+                val used = HashSet<String>()
+                tracks = resolved.filterNotNull().filter { used.add(it.key) }
+            }
+
+            if (tracks.isEmpty()) {
+                _appleMusicPlaylists.update {
+                    it.copy(
+                        importing = false,
+                        imported = 0,
+                        importMessage = "No se encontraron canciones reproducibles en «$playlistTitle».",
+                        importedPlaylistId = null,
+                    )
+                }
+                return@launch
+            }
+
+            val savedCoverPath = withContext(Dispatchers.IO) {
+                if (coverUrl.isNullOrBlank()) return@withContext null
+                runCatching {
+                    val dir = File(appContext.filesDir, "playlist_covers").apply { mkdirs() }
+                    val file = File(dir, "apple_${UUID.randomUUID()}.jpg")
+                    val bitmap = com.liora.android.ui.components.SmartArtworkLoader.load(
+                        appContext,
+                        coverUrl,
+                        1024,
+                    ) ?: return@runCatching null
+                    file.outputStream().use { out ->
+                        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+                    }
+                    file.absolutePath
+                }.getOrNull()
+            }
+
+            val playlistId = UUID.randomUUID().toString()
+            val now = System.currentTimeMillis()
+            val importedPlaylist = LioraPlaylist(
+                id = playlistId,
+                title = playlistTitle,
+                description = playlistDescription,
+                coverPath = savedCoverPath,
+                tracks = tracks,
+                createdAt = now,
+                updatedAt = now,
+            )
+            prefs.savePlaylist(importedPlaylist)
+            reloadPlaylists()
+
+            _appleMusicPlaylists.update {
+                it.copy(
+                    importing = false,
+                    imported = tracks.size,
+                    total = total.coerceAtLeast(tracks.size),
+                    importMessage = "Se importaron ${tracks.size} canciones a «$playlistTitle».",
+                    importedPlaylistId = importedPlaylist.id,
+                )
+            }
+        }
+    }
+
+    fun clearAppleMusicImportResult() {
+        _appleMusicPlaylists.update {
+            it.copy(importMessage = null, importedPlaylistId = null, error = null)
+        }
+    }
+
+    val isAppleMusicConnected: Boolean
+        get() = extensions.sessions.appleMusicSession() != null
+
+    /** Carga las playlists de la cuenta de Apple Music conectada. */
+    fun loadAppleMusicPlaylists(force: Boolean = false) {
+        val current = _appleMusicPlaylists.value
+        if (!current.connected) return
+        if (!force && (current.loading || current.loaded)) return
+
+        if (!current.loaded && current.playlists.isEmpty()) {
+            val cached = readAppleMusicPlaylistsDiskCache()
+            if (cached.isNotEmpty()) {
+                _appleMusicPlaylists.update {
+                    it.copy(playlists = cached, loaded = true)
+                }
+            }
+        }
+
+        appleMusicPlaylistsJob?.cancel()
+        appleMusicPlaylistsJob = viewModelScope.launch {
+            _appleMusicPlaylists.update {
+                it.copy(loading = true, error = null)
+            }
+            extensions.appleMusicPlaylists.libraryPlaylists()
+                .onSuccess { playlists ->
+                    if (!isActive) return@onSuccess
+                    if (playlists.isNotEmpty()) {
+                        writeAppleMusicPlaylistsDiskCache(playlists)
+                    }
+                    _appleMusicPlaylists.update {
+                        it.copy(
+                            loading = false,
+                            loaded = true,
+                            playlists = if (playlists.isNotEmpty()) playlists else it.playlists,
+                            error = null,
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    if (!isActive) return@onFailure
+                    _appleMusicPlaylists.update {
+                        it.copy(
+                            loading = false,
+                            loaded = true,
+                            error = error.message
+                                ?: "No se pudieron cargar tus playlists de Apple Music.",
+                        )
+                    }
+                }
+        }
+    }
+
+    /**
+     * Valida los tokens capturados en el WebView de Apple y solo los guarda si
+     * la API de cuenta los acepta. Nunca se registran los valores completos.
+     */
+    fun connectAppleMusic(developerToken: String, userToken: String) {
+        val session = AppleMusicSession(
+            developerToken = developerToken.trim(),
+            userToken = userToken.trim(),
+        )
+        if (session.developerToken.length < 20 || session.userToken.length < 20) {
+            _appleMusicPlaylists.update {
+                it.copy(
+                    connecting = false,
+                    connectError = "No se pudieron leer los datos de la sesión de Apple Music.",
+                )
+            }
+            return
+        }
+        if (_appleMusicPlaylists.value.connecting) return
+
+        appleMusicConnectJob?.cancel()
+        appleMusicConnectJob = viewModelScope.launch {
+            _appleMusicPlaylists.update { it.copy(connecting = true, connectError = null) }
+            Log.d(
+                "LioraApple",
+                "Conectando cuenta: dev=${session.developerToken.length} chars, user=${session.userToken.length} chars",
+            )
+            extensions.appleMusicPlaylists.validateSession(
+                developerToken = session.developerToken,
+                userToken = session.userToken,
+            )
+                .onSuccess {
+                    if (!isActive) return@onSuccess
+                    extensions.sessions.saveAppleMusicSession(session)
+                    _appleMusicPlaylists.update {
+                        it.copy(connected = true, connecting = false, connectError = null)
+                    }
+                    loadAppleMusicPlaylists(force = true)
+                    Log.d("LioraApple", "Cuenta Apple Music conectada")
+                }
+                .onFailure { error ->
+                    if (!isActive) return@onFailure
+                    _appleMusicPlaylists.update {
+                        it.copy(
+                            connecting = false,
+                            connectError = error.message
+                                ?: "No se pudo conectar la cuenta de Apple Music.",
+                        )
+                    }
+                    Log.w("LioraApple", "No se pudo conectar la cuenta: ${error.message}")
+                }
+        }
+    }
+
+    fun disconnectAppleMusic() {
+        appleMusicConnectJob?.cancel()
+        appleMusicConnectJob = null
+        appleMusicPlaylistsJob?.cancel()
+        appleMusicPlaylistsJob = null
+        appleMusicAccountCacheFile.delete()
+        extensions.sessions.clearAppleMusicSession()
+        _appleMusicPlaylists.update {
+            it.copy(connected = false, connecting = false, loaded = false, playlists = emptyList(), connectError = null)
+        }
+        Log.d("LioraApple", "Cuenta Apple Music desconectada")
+    }
+
+    fun clearAppleMusicConnectError() {
+        _appleMusicPlaylists.update { it.copy(connectError = null) }
+    }
+
+    @kotlinx.serialization.Serializable
+    private data class CachedAppleMusicPlaylist(
+        val id: String,
+        val title: String,
+        val subtitle: String,
+        val artworkUrl: String?,
+        val savedAt: Long,
+        val tracks: List<CachedAppleMusicTrack>,
+    )
+
+    @kotlinx.serialization.Serializable
+    private data class CachedAppleMusicTrack(
+        val id: String,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val durationMs: Long,
+        val artworkUrl: String?,
+        val providerId: String,
+    )
+
+    private val appleMusicCacheJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+    private fun appleMusicCacheFile(link: String): File {
+        val dir = File(appContext.cacheDir, "apple_music_playlists")
+        if (!dir.exists()) dir.mkdirs()
+        return File(dir, "${link.trim().hashCode()}.json")
+    }
+
+    private fun readAppleMusicDiskCache(link: String): ProviderCollectionPage? = runCatching {
+        val file = appleMusicCacheFile(link)
+        if (!file.exists()) return null
+        val cached = appleMusicCacheJson.decodeFromString<CachedAppleMusicPlaylist>(file.readText())
+        if (cached.tracks.isEmpty()) return null
+        ProviderCollectionPage(
+            collection = ProviderCollection(
+                id = cached.id,
+                title = cached.title,
+                subtitle = cached.subtitle,
+                artworkUrl = cached.artworkUrl,
+                kind = ProviderCollectionKind.PLAYLIST,
+                providerId = "appleMusic",
+            ),
+            tracks = cached.tracks.map {
+                ProviderTrack(
+                    id = it.id,
+                    title = it.title,
+                    artist = it.artist,
+                    album = it.album,
+                    durationMs = it.durationMs,
+                    artworkUrl = it.artworkUrl,
+                    providerId = it.providerId,
+                )
+            },
+            loading = false,
+            origin = ProviderOrigin.LIBRARY,
+        )
+    }.getOrNull()
+
+    private fun writeAppleMusicDiskCache(link: String, page: ProviderCollectionPage) {
+        if (page.tracks.isEmpty()) return
+        runCatching {
+            val payload = CachedAppleMusicPlaylist(
+                id = page.collection.id,
+                title = page.collection.title,
+                subtitle = page.collection.subtitle,
+                artworkUrl = page.collection.artworkUrl,
+                savedAt = System.currentTimeMillis(),
+                tracks = page.tracks.map {
+                    CachedAppleMusicTrack(
+                        id = it.id,
+                        title = it.title,
+                        artist = it.artist,
+                        album = it.album,
+                        durationMs = it.durationMs,
+                        artworkUrl = it.artworkUrl,
+                        providerId = it.providerId,
+                    )
+                },
+            )
+            appleMusicCacheFile(link).writeText(appleMusicCacheJson.encodeToString(payload))
+        }
+    }
+
+    private val appleMusicAccountCacheFile: File
+        get() = File(appContext.cacheDir, "apple_music_account_playlists.json")
+
+    private fun readAppleMusicPlaylistsDiskCache(): List<AppleMusicPlaylistSummary> =
+        runCatching {
+            val file = appleMusicAccountCacheFile
+            if (!file.exists()) return@runCatching emptyList()
+            val array = org.json.JSONArray(file.readText())
+            buildList(array.length()) {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    if (id.isBlank()) continue
+                    add(
+                        AppleMusicPlaylistSummary(
+                            id = id,
+                            title = obj.optString("title").ifBlank { "Playlist sin nombre" },
+                            owner = obj.optString("owner"),
+                            trackCount = obj.optInt("trackCount", 0),
+                            artworkUrl = if (obj.isNull("artworkUrl")) {
+                                null
+                            } else {
+                                obj.optString("artworkUrl").takeIf { it.isNotBlank() }
+                            },
+                            kind = obj.optString("kind").ifBlank { "playlist" },
+                            canEdit = obj.optBoolean("canEdit", true),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+
+    private fun writeAppleMusicPlaylistsDiskCache(playlists: List<AppleMusicPlaylistSummary>) {
+        runCatching {
+            val array = org.json.JSONArray()
+            playlists.forEach { playlist ->
+                array.put(
+                    org.json.JSONObject()
+                        .put("id", playlist.id)
+                        .put("title", playlist.title)
+                        .put("owner", playlist.owner)
+                        .put("trackCount", playlist.trackCount)
+                        .put("artworkUrl", playlist.artworkUrl ?: org.json.JSONObject.NULL)
+                        .put("kind", playlist.kind)
+                        .put("canEdit", playlist.canEdit),
+                )
+            }
+            appleMusicAccountCacheFile.writeText(array.toString())
+        }
+    }
+
+    fun clearSpotifyImportResult() {
+        _spotifyPlaylists.update {
+            it.copy(importMessage = null, importedPlaylistId = null)
+        }
+    }
+    val isSpotifyConnected: Boolean
+        get() = prefs.spotifySessionCookie.isNotBlank()
+
+    fun connectSpotify(cookie: String) {
+        Log.d("LioraSpotify", "VM.connectSpotify(${cookie.length} chars)")
+        prefs.spotifySessionCookie = cookie
+        Log.d("LioraSpotify", "VM prefs guardada=${prefs.spotifySessionCookie.isNotBlank()}")
+        refreshAnimatedArtwork()
+        loadSpotifyPlaylists(force = true)
+    }
+
+    private fun localSongMatches(song: Song, spotify: SpotifyPlaylistTrack): Boolean =
+        localSongMatches(song, spotify.title, spotify.artist, spotify.durationMs)
+
+    private fun localSongMatches(song: Song, apple: AppleMusicPlaylistTrack): Boolean =
+        localSongMatches(song, apple.title, apple.artist, apple.durationMs)
+
+    private fun localSongMatches(song: Song, title: String, artist: String, durationMs: Long): Boolean {
+        val spotifyTitle = normalizePlayerLookup(title)
+        val songTitle = normalizePlayerLookup(song.title)
+        if (spotifyTitle.isBlank() || songTitle.isBlank()) return false
+        val sameTitle = spotifyTitle == songTitle ||
+            spotifyTitle.contains(songTitle) ||
+            songTitle.contains(spotifyTitle)
+        if (!sameTitle) return false
+
+        val spotifyArtist = normalizePlayerLookup(artist)
+        val songArtist = normalizePlayerLookup(song.artist)
+        val sameArtist = spotifyArtist.isBlank() ||
+            songArtist.isBlank() ||
+            spotifyArtist.contains(songArtist) ||
+            songArtist.contains(spotifyArtist)
+        if (!sameArtist) return false
+
+        // La duración evita confundir una versión con otra cuando el nombre
+        // coincide. Si falta en algún lado, no se descarta la coincidencia.
+        if (durationMs > 0L && song.duration > 0L) {
+            val difference = kotlin.math.abs(durationMs - song.duration)
+            val longest = maxOf(durationMs, song.duration)
+            if (difference.toDouble() / longest > 0.15) return false
+        }
+        return true
+    }
+
+    /**
+     * Guarda de una vez todo lo que produce el editor de playlists: nombre,
+     * descripción, portada, orden de las canciones y las que se quitaron.
+     *
+     * El orden y las canciones se guardan siempre en Liora. Si la lista está
+     * vinculada a YouTube Music y la cuenta propietaria sigue conectada, se
+     * intenta reflejar también allí; si no, el cambio queda solo en Liora en
+     * vez de bloquear la edición.
+     */
+    fun applyPlaylistEdit(
+        playlistId: String,
+        title: String,
+        coverPath: String?,
+        description: String,
+        privacyStatus: String,
+        tracks: List<PlaylistTrack>,
+    ) {
+        viewModelScope.launch {
+            val current = prefs.playlists().firstOrNull { it.id == playlistId } ?: return@launch
+            val clean = title.trim().ifBlank { current.title }
+            val cleanDescription = description.trim()
+            val session = extensions.accounts.session.value?.takeIf { it.isSignedIn }
+            val remoteId = current.remotePlaylistId
+            val ownerMatches = current.remoteAccountId == null ||
+                    current.remoteAccountId == session?.accountId
+            val canSyncRemote = remoteId != null && session != null && ownerMatches
+
+            val detailsChanged = clean != current.title ||
+                    cleanDescription != current.description ||
+                    privacyStatus != current.privacyStatus
+
+            var remoteSynced = remoteId == null
+            if (detailsChanged && canSyncRemote) {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        extensions.youtube.editRemotePlaylist(
+                            remoteId!!,
+                            clean,
+                            cleanDescription,
+                            privacyStatus,
+                        )
+                    }
+                }.onSuccess {
+                    remoteSynced = true
+                }.onFailure { error ->
+                    _downloadMessage.value =
+                        "YouTube Music rechazó los cambios: ${error.message}"
+                }
+            }
+
+            val removedKeys = current.tracks.map { it.key }.toSet() -
+                    tracks.map { it.key }.toSet()
+            if (removedKeys.isNotEmpty() && canSyncRemote) {
+                current.tracks
+                    .filter { it.key in removedKeys && it.providerId == "ytmusic" }
+                    .forEach { track ->
+                        runCatching {
+                            withContext(Dispatchers.IO) {
+                                extensions.youtube.removeRemotePlaylistTrack(
+                                    remoteId!!,
+                                    track.trackId,
+                                    track.remoteSetVideoId,
+                                )
+                            }
+                        }.onFailure { error ->
+                            _downloadMessage.value =
+                                "YouTube Music no pudo quitar «${track.title}»: ${error.message}"
+                        }
+                    }
+            }
+
+            val updated = current.copy(
+                title = clean,
+                coverPath = coverPath,
+                description = cleanDescription,
+                privacyStatus = privacyStatus,
+                tracks = tracks,
+                updatedAt = System.currentTimeMillis(),
+            )
+            prefs.savePlaylist(updated)
+            if (current.coverPath != null && current.coverPath != coverPath) {
+                PlaylistCoverStore.delete(current.coverPath)
+            }
+            reloadPlaylists()
+            _downloadMessage.value = when {
+                remoteId != null && remoteSynced -> "Playlist actualizada en YouTube Music y Liora"
+                remoteId != null -> "Playlist actualizada en Liora; conecta YouTube Music para sincronizarla"
+                else -> "Playlist actualizada en Liora"
+            }
+        }
+    }
+
     fun playPlaylist(playlist: LioraPlaylist, startIndex: Int = 0) {
         if (playlist.tracks.isEmpty()) return
+        _playbackContextTitle.value = playlist.title
         leaveUserQueueForContextSelection()
         val selected = playlist.tracks.getOrNull(startIndex) ?: playlist.tracks.first()
         val providerTracks = playlist.tracks.mapNotNull { it.asProviderTrack() }
@@ -3036,10 +5605,38 @@ class MusicViewModel(
         refreshNeighbors()
     }
 
-    private fun localUriFor(track: ProviderTrack): String? =
-        prefs.downloadedTracks().firstOrNull { file ->
-            file.keys().any { it in track.keys() }
+    private fun localUriFor(track: ProviderTrack): String? {
+        if (track.providerId == "local") {
+            val localId = track.id.toLongOrNull()
+            val match = if (localId != null) {
+                allSongs.firstOrNull { it.id == localId }
+            } else {
+                allSongs.firstOrNull {
+                    normalizePlayerLookup(it.title) == normalizePlayerLookup(track.title) &&
+                            normalizePlayerLookup(it.artist) == normalizePlayerLookup(track.artist)
+                }
+            }
+            return match?.contentUri?.takeIf { it != Uri.EMPTY }?.toString()
+        }
+
+        val trackKeys = track.keys()
+        val downloaded = prefs.downloadedTracks()
+
+        downloaded.firstOrNull { file ->
+            file.keys().any { it in trackKeys }
+        }?.let { return it.playbackUri()?.toString() }
+
+        val wantedTitle = normalizePlayerLookup(track.title)
+        val wantedArtist = normalizePlayerLookup(track.artist)
+        if (wantedTitle.isBlank()) return null
+
+        return downloaded.firstOrNull { file ->
+            val fileTitle = normalizePlayerLookup(file.title)
+            val fileArtist = normalizePlayerLookup(file.artist)
+            fileTitle == wantedTitle &&
+                    (wantedArtist.isBlank() || fileArtist.isBlank() || fileArtist == wantedArtist)
         }?.playbackUri()?.toString()
+    }
 
     private fun playlistTrackAsSong(track: PlaylistTrack): Song? {
         val uri = track.localUri ?: track.asProviderTrack()?.let(::localUriFor)
@@ -3076,10 +5673,24 @@ class MusicViewModel(
      * Convierte una pista de proveedor en un MediaItem diferido que PlaybackService
      * resolverá justo antes de reproducirlo o pre-bufferearlo.
      */
-    private fun ProviderTrack.toResolvableMediaItem(userQueueId: String? = null): MediaItem {
-        val localUri = localUriFor(this)
+    private fun ProviderTrack.toResolvableMediaItem(
+        userQueueId: String? = null,
+        reloadToken: Int? = null,
+        forceRemote: Boolean = false,
+    ): MediaItem {
+        val localUri = if (forceRemote) null else localUriFor(this)
+        val baseUri = PlaybackService.buildResolveUri(providerId, id)
+        // El vídeo no viaja en el MediaItem: PlaybackService consulta
+        // VideoPlaybackIntent. `reloadToken` solo sirve para que una
+        // sustitución de la cola genere una URI distinta y force la recarga.
         val targetUri = localUri?.let(Uri::parse)
-            ?: PlaybackService.buildResolveUri(providerId, id)
+            ?: if (reloadToken != null) {
+                baseUri.buildUpon()
+                    .appendQueryParameter("vgen", reloadToken.toString())
+                    .build()
+            } else {
+                baseUri
+            }
         val extras = Bundle().apply {
             putString(EXTRA_PROVIDER_ID, providerId)
             if (userQueueId != null) putString(EXTRA_USER_QUEUE_ID, userQueueId)
@@ -3123,6 +5734,42 @@ class MusicViewModel(
 
     private val _playlists = MutableStateFlow(prefs.playlists().sortedByDescending { it.updatedAt })
     val playlists: StateFlow<List<LioraPlaylist>> = _playlists.asStateFlow()
+
+    /**
+     * IDs de las canciones de la cola actual que ya están en "Me gusta".
+     * Se recalcula al cambiar la cola o las playlists para que el corazón de
+     * cada fila refleje el estado real.
+     */
+    val likedQueueSongIds: StateFlow<Set<Long>> =
+        combine(_queueSongs, _playlists) { songs, playlists ->
+            val likedKeys = playlists.firstOrNull { it.id == LIORA_LIKED_PLAYLIST_ID }
+                ?.tracks
+                ?.mapTo(mutableSetOf()) { it.key }
+                ?: return@combine emptySet()
+            if (likedKeys.isEmpty()) return@combine emptySet()
+            val providerById = providerQueue.associateBy { it.asSong().id }
+            val manualById = manualQueue.associateBy { it.song.id }
+            songs.mapNotNullTo(mutableSetOf()) { song ->
+                val provider = providerById[song.id] ?: manualById[song.id]?.track
+                val key = provider?.let { "${it.providerId}:${it.id}" }
+                    ?: PlaylistTrack.from(song).key
+                song.id.takeIf { key in likedKeys }
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    private val _spotifyPlaylists = MutableStateFlow(SpotifyPlaylistsUiState())
+    val spotifyPlaylists: StateFlow<SpotifyPlaylistsUiState> = _spotifyPlaylists.asStateFlow()
+    private var spotifyPlaylistsJob: Job? = null
+
+    private val _appleMusicPlaylists = MutableStateFlow(
+        AppleMusicPlaylistsUiState(
+            connected = extensions.sessions.appleMusicSession() != null,
+        ),
+    )
+    val appleMusicPlaylists: StateFlow<AppleMusicPlaylistsUiState> = _appleMusicPlaylists.asStateFlow()
+    private var appleMusicImportJob: Job? = null
+    private var appleMusicConnectJob: Job? = null
+    private var appleMusicPlaylistsJob: Job? = null
 
     private val _downloadedKeys = MutableStateFlow(
         prefs.downloadedTracks().flatMap { it.keys() }.toSet(),
@@ -3288,7 +5935,7 @@ class MusicViewModel(
                 }
             } else {
                 closeHomeBrowse()
-                openProviderCollection(matched)
+                openProviderCollection(matched, _providerCollection.value?.origin ?: ProviderOrigin.SEARCH)
             }
         }
     }
@@ -3467,6 +6114,41 @@ class MusicViewModel(
         )
     }
 
+    /**
+     * Descarga todas las canciones de una playlist local que existan en el
+     * catálogo. Las pistas que ya son archivos del teléfono no se tocan.
+     */
+    fun downloadPlaylist(playlist: LioraPlaylist) {
+        val providerTracks = playlist.tracks.mapNotNull { it.asProviderTrack() }
+        if (providerTracks.isEmpty()) {
+            _downloadMessage.value = "Esta playlist no tiene canciones de YouTube Music para descargar"
+            return
+        }
+        val missing = providerTracks.filterNot { it.isMarkedDownloaded(_downloadedKeys.value) }
+        if (missing.isEmpty()) {
+            _downloadMessage.value = "Ya están descargadas todas las canciones"
+            return
+        }
+        requestNotificationPermission()
+        DownloadService.enqueue(
+            appContext,
+            DownloadJob(
+                id = "playlist:${playlist.id}",
+                album = playlist.title,
+                artist = playlist.tracks.firstOrNull { it.artist.isNotBlank() }?.artist.orEmpty(),
+                kind = DownloadKind.PLAYLIST,
+                isCollection = true,
+                tracks = missing,
+            ),
+        )
+        _downloadMessage.value =
+            if (missing.size == 1) {
+                "Descargando 1 canción de la playlist"
+            } else {
+                "Descargando ${missing.size} canciones de la playlist"
+            }
+    }
+
     private fun downloadKind(subtitle: String): DownloadKind {
         val text = subtitle.lowercase()
         return when {
@@ -3476,22 +6158,18 @@ class MusicViewModel(
         }
     }
 
-    private fun ProviderTrack.asSong(): Song = Song(
-        id = -kotlin.math.abs(this.id.hashCode().toLong()) - 1L,
-        title = title,
-        artist = artist,
-        album = album,
-        duration = durationMs,
-        contentUri = Uri.EMPTY,
-        albumArtUri = artworkUrl?.takeIf { it.isNotBlank() }?.let(Uri::parse),
-        folder = "",
-        systemSound = false,
-    )
-
-    fun searchProviders(query: String) {
+    fun searchProviders(query: String, force: Boolean = false) {
         val needle = query.trim()
+        // La misma consulta con resultados ya pintados no se vuelve a pedir:
+        // la caché aguanta hasta que el usuario escribe algo nuevo o cambia el
+        // filtro (que llama con force = true).
+        if (!force && needle == providerQuery && needle.length >= 2 && !_providerResults.value.isEmpty) {
+            _providerSearching.value = false
+            return
+        }
         providerQuery = needle
         providerSearchJob?.cancel()
+        val generation = ++providerSearchGeneration
         searchContinuation = null
         if (needle.length < 2) {
             _providerResults.value = ProviderSearchResult()
@@ -3499,36 +6177,54 @@ class MusicViewModel(
             return
         }
         val filter = _searchFilter.value
+        _providerSearching.value = true
+        _providerResults.value = ProviderSearchResult()
         providerSearchJob = viewModelScope.launch {
-            _providerSearching.value = true
-            _providerResults.value = ProviderSearchResult()
             try {
                 delay(SEARCH_DEBOUNCE_MS)
                 if (filter == YoutubeResolver.SearchFilter.ALL) {
-                    val results = runCatching {
+                    val results = withTimeoutOrNull(SEARCH_OVERALL_TIMEOUT_MS) {
                         extensions.providers.searchCatalog(
                             query = needle,
                             limit = 20,
                             collectionLimit = 12,
                             onPartial = { partial ->
-                                if (isActive && partial.tracks.isNotEmpty()) {
+                                if (
+                                    generation == providerSearchGeneration &&
+                                    partial.tracks.isNotEmpty()
+                                ) {
                                     _providerResults.value = partial
                                 }
                             },
                         )
-                    }.getOrDefault(ProviderSearchResult())
-                    if (isActive) _providerResults.value = results
+                    }
+                    if (generation == providerSearchGeneration) {
+                        if (results != null) {
+                            _providerResults.value = results
+                        } else if (_providerResults.value.isEmpty) {
+                            // Plazo agotado sin resultados parciales: se cierra
+                            // la carga en vez de dejar el esqueleto eterno.
+                            _providerResults.value = ProviderSearchResult()
+                        }
+                    }
                 } else {
-                    val page = runCatching {
+                    val page = withTimeoutOrNull(SEARCH_OVERALL_TIMEOUT_MS) {
                         extensions.providers.searchFiltered(needle, filter)
-                    }.getOrNull()
-                    if (isActive && page != null) {
+                    }
+                    if (generation == providerSearchGeneration && page != null) {
                         _providerResults.value = page.result
                         searchContinuation = page.continuation
                     }
                 }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // Los resultados parciales (si los hay) se conservan; el estado
+                // de carga siempre se limpia en finally.
             } finally {
-                if (isActive) _providerSearching.value = false
+                if (generation == providerSearchGeneration) {
+                    _providerSearching.value = false
+                }
             }
         }
     }
@@ -3538,7 +6234,7 @@ class MusicViewModel(
         _searchFilter.value = filter
         searchContinuation = null
         if (providerQuery.length >= 2) {
-            searchProviders(providerQuery)
+            searchProviders(providerQuery, force = true)
         } else {
             _providerResults.value = ProviderSearchResult()
         }
@@ -3610,10 +6306,14 @@ class MusicViewModel(
     private val _playerArtistOptions = MutableStateFlow<List<PlayerArtistOption>>(emptyList())
     val playerArtistOptions: StateFlow<List<PlayerArtistOption>> = _playerArtistOptions.asStateFlow()
 
-    fun openProviderCollection(collection: ProviderCollection) {
+    fun openProviderCollection(
+        collection: ProviderCollection,
+        origin: ProviderOrigin = ProviderOrigin.SEARCH,
+    ) {
         closeHomeBrowse()
         providerCollectionJob?.cancel()
-        _providerCollection.value = ProviderCollectionPage(collection)
+        _playbackContextTitle.value = collection.title
+        _providerCollection.value = ProviderCollectionPage(collection, origin = origin)
         providerCollectionJob = viewModelScope.launch {
             fun withCollectionArtwork(tracks: List<ProviderTrack>): List<ProviderTrack> =
                 tracks.map { track ->
@@ -3635,6 +6335,7 @@ class MusicViewModel(
                     collection = collection,
                     tracks = cached.tracks,
                     loading = false,
+                    origin = origin,
                 )
                 if (cached.isFresh) return@launch
             }
@@ -3649,6 +6350,7 @@ class MusicViewModel(
                             collection = collection,
                             tracks = cached.tracks,
                             loading = false,
+                            origin = origin,
                         )
                     } else {
                         if (tracks.isNotEmpty()) {
@@ -3660,6 +6362,7 @@ class MusicViewModel(
                             collection = collection,
                             tracks = tracks,
                             loading = false,
+                            origin = origin,
                             error = if (tracks.isEmpty()) {
                                 "Este álbum no tiene canciones disponibles"
                             } else {
@@ -3673,6 +6376,7 @@ class MusicViewModel(
                         _providerCollection.value = ProviderCollectionPage(
                             collection = collection,
                             loading = false,
+                            origin = origin,
                             error = error.message ?: "No se pudo abrir la colección",
                         )
                     }
@@ -3687,11 +6391,188 @@ class MusicViewModel(
         _providerCollection.value = null
     }
 
+    /** Abre la ficha del artista guardada desde la búsqueda. */
+    fun openArtistPage(data: ArtistPageData) {
+        _openArtistPage.value = data
+        _artistDiscography.value = false
+    }
+
+    /** Cierra la ficha del artista y su discografía. */
+    fun closeArtistPage() {
+        _openArtistPage.value = null
+        _artistDiscography.value = false
+    }
+
+    /** Enseña u oculta la discografía completa del artista abierto. */
+    fun setArtistDiscography(enabled: Boolean) {
+        _artistDiscography.value = enabled
+    }
+
     private var providerSearchJob: Job? = null
     private var providerCollectionJob: Job? = null
     private var playerRelatedLookupJob: Job? = null
     private var playerRadioJob: Job? = null
     private var playerArtistOptionsJob: Job? = null
+
+    fun setVideoMode(enabled: Boolean) {
+        if (!enabled) {
+            val wasEnabled = VideoPlaybackIntent.isEnabled()
+            VideoPlaybackIntent.disable()
+            _videoModeState.value = VideoModeState.AudioOnly
+            if (wasEnabled && !restoreAudioTrackAfterVideo()) {
+                reloadCurrentTrackStreamForVideoMode()
+            }
+            return
+        }
+        if (videoRequested) return
+        val track = _providerTrack.value
+        if (track == null || track.providerId != "ytmusic") {
+            _downloadMessage.value = "Solo YouTube Music tiene versión en vídeo"
+            return
+        }
+        VideoPlaybackIntent.enable()
+        // Loading cubre desde que se pide el vídeo hasta que ExoPlayer tiene
+        // una pista de vídeo soportada (entonces pasa a Active).
+        _videoModeState.value = VideoModeState.Loading
+        if (!reloadCurrentTrackStreamForVideoMode()) {
+            VideoPlaybackIntent.disable()
+            _videoModeState.value = VideoModeState.AudioOnly
+            _downloadMessage.value = "Este tema no tiene vídeo disponible"
+        }
+    }
+
+    /**
+     * El servicio avisa de que una pista no tiene flujo de vídeo aprovechable.
+     * Se suprime solo esa pista; la intención global sigue activa para que la
+     * siguiente canción de la cola pueda mostrar su vídeo.
+     */
+    fun onVideoStreamUnavailable(trackId: String? = null) {
+        val failedId = trackId?.takeIf { it.isNotBlank() } ?: _providerTrack.value?.id
+        if (failedId != null) VideoPlaybackIntent.suppress(failedId)
+        if (!videoRequested) return
+        // Un fallo al precargar una pista futura no debe cortar la actual.
+        val currentId = _providerTrack.value?.id
+        if (!failedId.isNullOrBlank() && currentId != null && failedId != currentId) return
+        _videoModeState.value = VideoModeState.AudioOnly
+        _downloadMessage.value = "Este tema no tiene vídeo disponible; se sigue en audio"
+        // El cambio real a audio lo completa onPlayerError al recibir el fallo
+        // de la fuente; así no se prepara dos veces la misma pista.
+    }
+
+    private var videoReloadGeneration = 0
+    private var pendingVideoSeekTrackId: String? = null
+    private var pendingVideoSeekPositionMs: Long = 0L
+
+    /**
+     * Repone la posición tras reconstruir la fuente de vídeo.
+     *
+     * Al activar el vídeo con una copia guardada, la fuente fusionada tarda un
+     * instante en prepararse y ExoPlayer puede arrancar en 0 aunque se le haya
+     * pedido una posición con `setMediaItems`. En cuanto la pista está lista se
+     * recoloca en la posición que tenía el audio, sin reiniciar la canción.
+     */
+    private fun applyPendingVideoSeek(controller: MediaController) {
+        val trackId = pendingVideoSeekTrackId ?: return
+        if (controller.currentMediaItem?.mediaId != trackId) {
+            pendingVideoSeekTrackId = null
+            return
+        }
+        if (controller.playbackState != Player.STATE_READY) return
+        val target = pendingVideoSeekPositionMs
+        pendingVideoSeekTrackId = null
+        if (kotlin.math.abs(controller.currentPosition - target) > 2_000L) {
+            controller.seekTo(target)
+        }
+    }
+
+    /**
+     * Vuelve a la canción original cuando el vídeo se apaga o falla.
+     *
+     * Sin esto, al fallar el vídeo se recargaba en audio el propio videoclip y
+     * sonaba su audio (distinto al de la canción) aunque no hubiera imagen.
+     * Devuelve true si se restauró la pista original.
+     */
+    private fun restoreAudioTrackAfterVideo(): Boolean {
+        val original = videoAudioFallbackTrack ?: return false
+        val switchedId = videoSwitchedTrackId
+        val currentId = _providerTrack.value?.id
+        if (switchedId != null && currentId != null && currentId != switchedId) {
+            // Ya no estamos en el videoclip: la reserva quedó obsoleta.
+            videoAudioFallbackTrack = null
+            videoSwitchedTrackId = null
+            return false
+        }
+        val positionMs = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        videoAudioFallbackTrack = null
+        videoSwitchedTrackId = null
+        // Marca la pista restaurada para no reentrar en la recuperación si su
+        // audio también fallara.
+        videoFallbackTrackId = original.id
+        VideoPlaybackIntent.suppress(original.id)
+        setVideoState(VideoModeState.AudioOnly, "audio restaurado tras fallo de video")
+        pendingVideoSeekTrackId = original.id
+        pendingVideoSeekPositionMs = positionMs
+        playProviderTrack(original, forceRemote = false)
+        mediaController?.seekTo(positionMs)
+        return true
+    }
+
+    /** Devuelve true si la pista actual se pudo volver a preparar. */
+    private fun reloadCurrentTrackStreamForVideoMode(): Boolean {
+        val controller = mediaController ?: return false
+        val currentIndex = controller.currentMediaItemIndex
+        if (currentIndex !in 0 until controller.mediaItemCount) return false
+
+        val currentItem = controller.getMediaItemAt(currentIndex)
+        val track = providerTrackFor(currentItem) ?: _providerTrack.value
+        if (track == null || track.providerId != "ytmusic") return false
+
+        val currentPosMs = controller.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = controller.playWhenReady
+        Log.i(
+            "LioraTraduce",
+            "reloadVideo: idx=$currentIndex count=${controller.mediaItemCount} " +
+                "id=${currentItem.mediaId} track=${track.id} pos=$currentPosMs",
+        )
+        // Cambiar la URI fuerza a ExoPlayer a reconstruir la fuente, que es
+        // donde PlaybackService consulta la intención de vídeo.
+        val token = ++videoReloadGeneration
+        // Con la intención activa se fuerza el stream remoto incluso si hay
+        // una descarga local: el archivo local nunca trae pista de vídeo.
+        val forceRemote = videoRequested
+        pendingVideoSeekTrackId = track.id
+        pendingVideoSeekPositionMs = currentPosMs
+
+        // Se reconstruye la cola entera en una sola operación y se pide la
+        // posición actual como punto de partida. Antes se reemplazaba el item
+        // con `replaceMediaItem` y se hacía `seekTo` justo después; cuando el
+        // timeline todavía no existía ese seek se perdía y el vídeo volvía a
+        // empezar desde 0.
+        val rebuilt = ArrayList<MediaItem>(controller.mediaItemCount)
+        for (i in 0 until controller.mediaItemCount) {
+            val item = controller.getMediaItemAt(i)
+            val itemTrack = providerTrackFor(item)
+            if (itemTrack != null && itemTrack.providerId == "ytmusic") {
+                val itemUserQueueId =
+                    item.mediaMetadata.extras?.getString(EXTRA_USER_QUEUE_ID)
+                rebuilt += itemTrack.toResolvableMediaItem(
+                    itemUserQueueId,
+                    reloadToken = token,
+                    forceRemote = forceRemote,
+                )
+            } else {
+                rebuilt += item
+            }
+        }
+        if (rebuilt.isEmpty()) return false
+
+        controller.setMediaItems(rebuilt, currentIndex, currentPosMs)
+        controller.playWhenReady = shouldPlay
+        controller.prepare()
+        if (shouldPlay) controller.play()
+        refreshProgress()
+        return true
+    }
 
     fun togglePlayPause() {
         mediaController?.let { controller ->
@@ -3848,17 +6729,33 @@ class MusicViewModel(
         manualEntryFor(track)?.let { enqueueUserTrack(it, playNext = true) }
     }
 
+    /** Encola una playlist completa, en el orden en que se está viendo. */
+    fun addPlaylistTracksToQueue(tracks: List<PlaylistTrack>) {
+        enqueueUserTracks(tracks.mapNotNull(::manualEntryFor), playNext = false)
+    }
+
+    /** Mete una playlist completa justo después de la canción actual. */
+    fun playPlaylistTracksNext(tracks: List<PlaylistTrack>) {
+        enqueueUserTracks(tracks.mapNotNull(::manualEntryFor), playNext = true)
+    }
+
     private fun enqueueUserTrack(entry: ManualEntry, playNext: Boolean) {
+        enqueueUserTracks(listOf(entry), playNext)
+    }
+
+    private fun enqueueUserTracks(entries: List<ManualEntry>, playNext: Boolean) {
+        if (entries.isEmpty()) return
         if (userQueue.isEmpty() && !playingUserQueueEntry) {
             queueResumePoint = captureQueueResumePoint()
         }
-        val item = UserQueueEntry(entry = entry)
-        userQueue = if (playNext) listOf(item) + userQueue else userQueue + item
+        val previousSize = userQueue.size
+        val items = entries.map { UserQueueEntry(entry = it) }
+        userQueue = if (playNext) items + userQueue else userQueue + items
 
         mediaController?.let { controller ->
             if (controller.mediaItemCount == 0) {
                 controller.shuffleModeEnabled = false
-                controller.setMediaItem(item.toMediaItem())
+                controller.setMediaItems(items.map { it.toMediaItem() })
                 controller.prepare()
             } else {
                 // Si el controlador tenía shuffle nativo en una lista local,
@@ -3871,9 +6768,9 @@ class MusicViewModel(
                 val insertPos = if (playNext) {
                     (currentIdx + 1).coerceAtMost(controller.mediaItemCount)
                 } else {
-                    (currentIdx + userQueue.size).coerceAtMost(controller.mediaItemCount)
+                    (currentIdx + previousSize + 1).coerceAtMost(controller.mediaItemCount)
                 }
-                controller.addMediaItem(insertPos, item.toMediaItem())
+                controller.addMediaItems(insertPos, items.map { it.toMediaItem() })
             }
         }
 
@@ -3925,6 +6822,113 @@ class MusicViewModel(
         val fromIndex = userQueue.indexOfFirst { it.id == id }
         if (fromIndex < 0) return
         moveUserQueueItem(id, (fromIndex + delta).coerceIn(userQueue.indices))
+    }
+
+    private fun <T> List<T>.moved(from: Int, to: Int): List<T> =
+        toMutableList().apply { add(to, removeAt(from)) }
+
+    private fun ManualEntry.mediaId(): String = track?.id ?: song.id.toString()
+
+    private fun moveControllerMediaItem(fromMediaId: String, toMediaId: String) {
+        val controller = mediaController ?: return
+        if (fromMediaId == toMediaId) return
+        val from = (0 until controller.mediaItemCount)
+            .firstOrNull { controller.getMediaItemAt(it).mediaId == fromMediaId } ?: return
+        val to = (0 until controller.mediaItemCount)
+            .firstOrNull { controller.getMediaItemAt(it).mediaId == toMediaId } ?: return
+        if (from != to) controller.moveMediaItem(from, to)
+    }
+
+    /**
+     * Reordena una canción del contexto "A continuación" y mueve también su
+     * elemento en el timeline de ExoPlayer para que suene en el nuevo orden.
+     */
+    fun moveContextQueueItem(songId: Long, targetIndex: Int) {
+        when {
+            manualQueue.isNotEmpty() -> {
+                val from = manualQueue.indexOfFirst { it.song.id == songId }
+                if (from < 0) return
+                val to = targetIndex.coerceIn(manualQueue.indices)
+                if (from == to) return
+                val currentSongId = manualQueue.getOrNull(manualQueueIndex)?.song?.id
+                val moving = manualQueue[from]
+                val updated = manualQueue.moved(from, to)
+                manualQueue = updated
+                manualQueueIndex = currentSongId
+                    ?.let { id -> updated.indexOfFirst { it.song.id == id } }
+                    ?.takeIf { it >= 0 }
+                    ?: manualQueueIndex
+                manualQueueOriginalOrder = manualQueueOriginalOrder?.let { original ->
+                    val originalFrom = original.indexOfFirst { it.song.id == moving.song.id }
+                    val originalTo = original.indexOfFirst { it.song.id == updated[to].song.id }
+                    if (originalFrom >= 0 && originalTo >= 0) {
+                        original.moved(originalFrom, originalTo)
+                    } else {
+                        original
+                    }
+                }
+                queue = updated.map { it.song }
+                _queueSongs.value = queue
+                _queueCurrentIndex.value = manualQueueIndex
+                moveControllerMediaItem(moving.mediaId(), updated[to].mediaId())
+                refreshNeighbors()
+            }
+
+            providerQueue.isNotEmpty() -> {
+                val from = providerQueue.indexOfFirst { it.asSong().id == songId }
+                if (from < 0) return
+                val to = targetIndex.coerceIn(providerQueue.indices)
+                if (from == to) return
+                val currentSongId = providerQueue.getOrNull(providerQueueIndex)?.asSong()?.id
+                val moving = providerQueue[from]
+                val updated = providerQueue.moved(from, to)
+                providerQueue = updated
+                providerQueueIndex = currentSongId
+                    ?.let { id -> updated.indexOfFirst { it.asSong().id == id } }
+                    ?.takeIf { it >= 0 }
+                    ?: providerQueueIndex
+                providerQueueOriginalOrder = providerQueueOriginalOrder?.let { original ->
+                    val originalFrom = original.indexOfFirst { it.key() == moving.key() }
+                    val originalTo = original.indexOfFirst { it.key() == updated[to].key() }
+                    if (originalFrom >= 0 && originalTo >= 0) {
+                        original.moved(originalFrom, originalTo)
+                    } else {
+                        original
+                    }
+                }
+                queue = updated.map { it.asSong() }
+                _queueSongs.value = queue
+                _queueCurrentIndex.value = providerQueueIndex
+                moveControllerMediaItem(moving.id, updated[to].id)
+                refreshNeighbors()
+            }
+
+            else -> {
+                val from = queue.indexOfFirst { it.id == songId }
+                if (from < 0) return
+                val to = targetIndex.coerceIn(queue.indices)
+                if (from == to) return
+                val currentSongId = queue.getOrNull(_queueCurrentIndex.value)?.id
+                val updated = queue.moved(from, to)
+                queue = updated
+                _queueSongs.value = queue
+                _queueCurrentIndex.value = currentSongId
+                    ?.let { id -> updated.indexOfFirst { it.id == id } }
+                    ?.takeIf { it >= 0 }
+                    ?: _queueCurrentIndex.value
+                localQueueOriginalOrder = localQueueOriginalOrder?.let { original ->
+                    val originalFrom = original.indexOfFirst { it.id == songId }
+                    val originalTo = original.indexOfFirst { it.id == updated[to].id }
+                    if (originalFrom >= 0 && originalTo >= 0) {
+                        original.moved(originalFrom, originalTo)
+                    } else {
+                        original
+                    }
+                }
+                moveControllerMediaItem(songId.toString(), updated[to].id.toString())
+                refreshNeighbors()
+            }
+        }
     }
 
     fun clearUserQueue() {
@@ -4244,6 +7248,37 @@ class MusicViewModel(
         if (_currentSong.value?.id == playing.id) return
         publishSong(playing)
         refreshNeighbors()
+    }
+
+    /**
+     * Ajusta el estado de vídeo al entrar en una pista.
+     *
+     * Mantiene la pantalla completa entre canciones: si la intención sigue
+     * activa y la nueva pista puede tener vídeo, el estado pasa a `Loading`
+     * (la UI no sale) y ExoPlayer lo sube a `Active` cuando llega el flujo.
+     */
+    private fun syncVideoStateFor(mediaItem: MediaItem?) {
+        if (!videoRequested) {
+            _videoModeState.value = VideoModeState.AudioOnly
+            return
+        }
+        val track = providerTrackFor(mediaItem) ?: _providerTrack.value
+        val itemUri = mediaItem?.localConfiguration?.uri
+        val isLocalPlayback = itemUri != null &&
+                itemUri.scheme != PlaybackService.RESOLVE_SCHEME
+        // Con el vídeo pedido la reproducción siempre va al stream remoto (incluso
+        // si la canción está descargada), así que tener una copia local no impide
+        // el vídeo: era justo lo que dejaba el estado en AudioOnly mientras
+        // ExoPlayer ya decodificaba la pista visual.
+        val canHaveVideo = track != null &&
+                track.providerId == "ytmusic" &&
+                !isLocalPlayback &&
+                !VideoPlaybackIntent.isSuppressed(track.id)
+        _videoModeState.value = if (canHaveVideo) {
+            VideoModeState.Loading
+        } else {
+            VideoModeState.AudioOnly
+        }
     }
 
     private fun reconcileProviderFor(mediaItem: MediaItem?) {

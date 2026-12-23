@@ -40,7 +40,21 @@ data class SongIdentification(
  * también, con una caducidad de tres días, para no repetir la misma búsqueda en
  * cada reproducción. Nunca lanza: si algo falla, devuelve lo que haya.
  */
-class SongIdentificationRepository(context: Context) {
+class SongIdentificationRepository(
+    context: Context,
+    /**
+     * Token de la sesión de Spotify del usuario, si la hay. Se usa como último
+     * recurso para buscar el id de Spotify de una pista que los catálogos no
+     * conocen (por ejemplo, ediciones nuevas o de artistas pequeños).
+     */
+    private val spotifyToken: (suspend () -> String?)? = null,
+    /**
+     * Buscador real de Spotify (Pathfinder, el mismo del reproductor web). A
+     * diferencia de la API REST, no necesita permisos de la app y reconoce
+     * pistas nuevas o de artistas pequeños que los catálogos no indexan.
+     */
+    private val spotifySearch: (suspend (title: String, artist: String, album: String) -> String?)? = null,
+) {
 
     private val cacheFile = File(context.filesDir, "letras/identifications.json")
     private val cacheMutex = Mutex()
@@ -51,12 +65,22 @@ class SongIdentificationRepository(context: Context) {
      * Devuelve la identificación de [song], reutilizando la copia local cuando
      * sigue vigente. Es seguro llamarla desde cualquier hilo.
      */
-    suspend fun identify(song: Song): SongIdentification = withContext(Dispatchers.IO) {
+    suspend fun identify(
+        song: Song,
+        /**
+         * Ignora la copia guardada y vuelve a preguntar a los catálogos. Lo usa
+         * la verificación en segundo plano para dar otra oportunidad a las
+         * pistas cuyo último intento no encontró id de Spotify.
+         */
+        refresh: Boolean = false,
+    ): SongIdentification = withContext(Dispatchers.IO) {
         val fingerprint = fingerprint(song)
         val now = System.currentTimeMillis()
         val cached = cacheMutex.withLock {
+            // La caché se carga siempre para no perder las demás entradas al
+            // volver a guardar, aunque en un refresh no se use el resultado.
             loadCacheLocked()
-            cache[song.id.toString()]?.takeIf { it.isFresh(fingerprint, now) }
+            if (refresh) null else cache[song.id.toString()]?.takeIf { it.isFresh(fingerprint, now) }
         }
         if (cached != null) return@withContext cached.identification
 
@@ -76,9 +100,13 @@ class SongIdentificationRepository(context: Context) {
 
     // --------------------------------------------------------------- consulta
 
-    private fun identifyUncached(song: Song): Attempt<SongIdentification> {
-        val cleanedTitle = cleanTitle(song.title).ifBlank { song.title.trim() }
+    private suspend fun identifyUncached(song: Song): Attempt<SongIdentification> {
         val localArtist = cleanArtist(song.artist)
+        val cleanedTitle = cleanTitle(song.title)
+            .ifBlank { song.title.trim() }
+            // Muchas pistas descargadas llegan como "Artista - Título": el
+            // prefijo del artista impide que iTunes/Spotify la reconozcan.
+            .let { stripArtistPrefix(it, localArtist) }
 
         val itunes = findItunesMatch(cleanedTitle, localArtist)
         val officialTitle = itunes.value?.title ?: cleanedTitle
@@ -87,6 +115,7 @@ class SongIdentificationRepository(context: Context) {
         val spotify = findSpotifyTrackIds(
             title = officialTitle,
             artist = officialArtist,
+            album = itunes.value?.album.orEmpty(),
             preferWeb = itunes.value == null,
         )
 
@@ -157,9 +186,10 @@ class SongIdentificationRepository(context: Context) {
      * recomienda Spicy), y si no hay resultados, la búsqueda de grabaciones de
      * MusicBrainz seguida de su mapeo a Spotify.
      */
-    private fun findSpotifyTrackIds(
+    private suspend fun findSpotifyTrackIds(
         title: String,
         artist: String,
+        album: String,
         preferWeb: Boolean,
     ): Attempt<List<String>> {
         if (title.isBlank()) return Attempt(emptyList(), reachable = false)
@@ -187,10 +217,121 @@ class SongIdentificationRepository(context: Context) {
             )
         }
 
+        // El buscador real de Spotify (Pathfinder) es lo más fiable para
+        // artistas/ediciones que no están en iTunes ni en ListenBrainz, y no
+        // depende de los permisos de la API REST.
+        val byPathfinder = spotifyIdsFromPathfinder(title, artist, album)
+        if (byPathfinder.value.isNotEmpty()) {
+            return Attempt(
+                value = byPathfinder.value,
+                reachable = true,
+            )
+        }
+
+        // Con la sesión de Spotify del usuario también se puede preguntar a la
+        // API REST, como respaldo del buscador web.
+        val bySession = spotifyIdsFromSession(title, artist)
+        if (bySession.value.isNotEmpty()) {
+            return Attempt(
+                value = bySession.value,
+                reachable = true,
+            )
+        }
+
         val byWebSearch = earlyWeb ?: spotifyIdsFromWebSearch(title, artist)
         return Attempt(
             value = byWebSearch.value,
-            reachable = direct.reachable || byRecording.reachable || byWebSearch.reachable,
+            reachable = direct.reachable ||
+                byRecording.reachable ||
+                byPathfinder.reachable ||
+                bySession.reachable ||
+                byWebSearch.reachable,
+        )
+    }
+
+    /** Pregunta al buscador Pathfinder de Spotify que usa el reproductor web. */
+    private suspend fun spotifyIdsFromPathfinder(
+        title: String,
+        artist: String,
+        album: String,
+    ): Attempt<List<String>> {
+        val provider = spotifySearch ?: return Attempt(emptyList(), reachable = false)
+        if (title.isBlank()) return Attempt(emptyList(), reachable = false)
+        val id = runCatching { provider(title, artist, album) }.getOrNull()
+            ?.trim()
+            ?.takeIf { SpotifyIdPattern.matches(it) }
+            ?: return Attempt(emptyList(), reachable = false)
+        return Attempt(value = listOf(id), reachable = true)
+    }
+
+    /**
+     * Busca la pista en el buscador de Spotify usando el token de la sesión.
+     * Devuelve solo candidatas que superan el umbral de título y artista.
+     */
+    private suspend fun spotifyIdsFromSession(
+        title: String,
+        artist: String,
+    ): Attempt<List<String>> {
+        val provider = spotifyToken ?: return Attempt(emptyList(), reachable = false)
+        if (title.isBlank()) return Attempt(emptyList(), reachable = false)
+        val token = runCatching { provider() }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: return Attempt(emptyList(), reachable = false)
+
+        val query = listOf(title, artist)
+            .filter(String::isNotBlank)
+            .joinToString(" ")
+        val payload = requestJson(
+            url = "https://api.spotify.com/v1/search" +
+                "?type=track&limit=10&q=${encode(query)}",
+            bearer = token,
+        ) ?: return Attempt(emptyList(), reachable = false)
+
+        val items = runCatching {
+            JSONObject(payload).optJSONObject("tracks")?.optJSONArray("items")
+        }.getOrNull()
+
+        if (items == null) {
+            // El catálogo respondió (aunque fuera un error de permisos).
+            return Attempt(emptyList(), reachable = true)
+        }
+
+        val scored = mutableListOf<Pair<Double, String>>()
+        for (index in 0 until items.length()) {
+            val item = items.optJSONObject(index) ?: continue
+            val id = item.optString("id").trim()
+            if (!SpotifyIdPattern.matches(id)) continue
+            val candidateTitle = item.optString("name")
+            val artists = item.optJSONArray("artists")
+            val candidateArtist = buildString {
+                if (artists != null) {
+                    for (artistIndex in 0 until artists.length()) {
+                        val name = artists.optJSONObject(artistIndex)?.optString("name").orEmpty()
+                        if (name.isNotBlank()) {
+                            if (isNotEmpty()) append(", ")
+                            append(name)
+                        }
+                    }
+                }
+            }
+            if (candidateTitle.isBlank() || candidateArtist.isBlank()) continue
+            val score = SearchNameSimilarity.score(
+                title = title,
+                artist = artist,
+                candidateTitle = candidateTitle,
+                candidateArtist = candidateArtist,
+            )
+            if (score >= SearchNameSimilarity.MatchThreshold) {
+                scored += score to id
+            }
+        }
+
+        return Attempt(
+            value = scored.sortedByDescending { it.first }
+                .map { it.second }
+                .distinct()
+                .take(MaxSpotifyCandidates),
+            reachable = true,
         )
     }
 
@@ -431,13 +572,18 @@ class SongIdentificationRepository(context: Context) {
 
     // ---------------------------------------------------------------- HTTP
 
-    private fun requestJson(url: String, body: String? = null): String? {
+    private fun requestJson(
+        url: String,
+        body: String? = null,
+        bearer: String? = null,
+    ): String? {
         val endpoint = URI.create(url).toURL()
         val connection = (endpoint.openConnection() as HttpURLConnection).apply {
             requestMethod = if (body == null) "GET" else "POST"
             connectTimeout = ConnectTimeoutMs
             readTimeout = ReadTimeoutMs
             setRequestProperty("Accept", "application/json")
+            if (bearer != null) setRequestProperty("Authorization", "Bearer $bearer")
             if (body != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -504,6 +650,27 @@ class SongIdentificationRepository(context: Context) {
     private fun cleanArtist(raw: String): String {
         val value = raw.trim()
         return if (value.isBlank() || value.equals("<unknown>", ignoreCase = true)) "" else value
+    }
+
+    /**
+     * Si el título llega como "Artista - Título" y el prefijo coincide con el
+     * artista, deja solo el título. Es lo habitual en descargas de YouTube y
+     * hacía que iTunes, ListenBrainz y Spotify no encontrasen la pista.
+     */
+    private fun stripArtistPrefix(title: String, artist: String): String {
+        if (artist.isBlank()) return title
+        val match = TitleWithArtistPrefix.find(title.trim()) ?: return title
+        val prefix = match.groupValues[1]
+        val rest = match.groupValues[2].trim()
+        if (rest.isEmpty()) return title
+
+        val normPrefix = SearchNameSimilarity.normalize(prefix)
+        val normArtist = SearchNameSimilarity.normalize(artist)
+        val sameArtist = normPrefix == normArtist ||
+            normPrefix.startsWith("$normArtist ") ||
+            normArtist.startsWith("$normPrefix ") ||
+            (normArtist.isNotEmpty() && normPrefix.contains(normArtist))
+        return if (sameArtist) rest else title
     }
 
     private fun fingerprint(song: Song): String =
@@ -614,7 +781,10 @@ class SongIdentificationRepository(context: Context) {
         const val MaxSpotifyCandidates = 4
         const val MaxWebCandidates = 8
         const val EmptyMatchTtlMs = 72 * 60 * 60 * 1_000L
-        const val CacheVersion = 4
+        // v5: el buscador Pathfinder de Spotify y el recorte del prefijo de
+        // artista cambian los resultados; las entradas viejas (incluidos los
+        // fallos guardados) se vuelven a resolver.
+        const val CacheVersion = 5
         const val CacheVersionKey = "cacheVersion"
         const val BrowserUserAgent =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
@@ -634,6 +804,7 @@ class SongIdentificationRepository(context: Context) {
             RegexOption.IGNORE_CASE,
         )
         val ExtraSpaces = Regex("\\s+")
+        val TitleWithArtistPrefix = Regex("""^(.{1,160}?)\s*[-–—:]\s+(.+)$""")
         val JunkBrackets = Regex(
             """[\[(]\s*[^)\]]*(?:spotisaver|y2meta|spotdown(?:\.org)?|ytmp3|ssyoutube)[^)\]]*[)\]]""",
             RegexOption.IGNORE_CASE,

@@ -101,6 +101,10 @@ data class TrackTransition(
             listOf(TransitionPoint(0.0, 0.0), TransitionPoint(1.0, 1.0)),
         ),
     ),
+    val echoBpmA: Double? = null,
+    val loopStartAUs: Long? = null,
+    val loopEndAUs: Long? = null,
+    val loopRepeatsA: Int = 0,
 ) {
     init {
         require(fromTrackId.isNotBlank() && toTrackId.isNotBlank() && fromTrackId != toTrackId)
@@ -201,12 +205,24 @@ data class TrackTransition(
         val eqB = lanes.any {
             it.parameter in listOf(MixParameter.B_LOW, MixParameter.B_MID, MixParameter.B_HIGH)
         }
+        val hasEchoA = lanes.any { it.parameter == MixParameter.A_ECHO_SEND }
+        val hasLoopA = loopStartAUs != null && loopEndAUs != null && loopRepeatsA > 0
+        val sourceA = if (hasLoopA) {
+            MixDeckSource(
+                cueFrame = cueA - lead,
+                loopStartFrame = frames(loopStartAUs!!),
+                loopEndFrame = frames(loopEndAUs!!),
+                loopRepeats = loopRepeatsA,
+            )
+        } else {
+            MixDeckSource(cueA - lead)
+        }
         return TransitionPreview(
             timeline = timeline,
-            a = MixDeckSource(cueA - lead),
+            a = sourceA,
             b = MixDeckSource(cueB),
             dsp = MixDspPlan(
-                DeckDspConfiguration(if (eqA) EqConfiguration() else null),
+                DeckDspConfiguration(if (eqA) EqConfiguration() else null, echoBpm = if (hasEchoA) echoBpmA else null),
                 DeckDspConfiguration(if (eqB) EqConfiguration() else null),
                 compiled,
             ),

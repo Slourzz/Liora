@@ -256,30 +256,32 @@ class DownloadManager(
         val temp = File(tempDir, "${safeName}_${trackId.hashCode()}.partial")
         temp.delete()
         try {
-            val source = sourceResolver(trackId, quality)
+            var source = sourceResolver(trackId, quality)
                 ?: throw ExtensionException.ProviderFailure(providerId, "No se pudo resolver la fuente de audio")
-            if (!source.url.startsWith("https://", ignoreCase = true)) {
-                throw ExtensionException.ProviderFailure(providerId, "La fuente no utiliza HTTPS")
-            }
-            val domain = hostOf(source.url)
-            val allowed = allowedDomains.any { rule ->
-                val normalized = rule.trim().lowercase()
-                normalized == domain || (normalized.startsWith("*.") && domain.endsWith(normalized.substring(1)))
-            }
-            if (!allowed) {
-                throw ExtensionException.ProviderFailure(providerId, "La fuente apunta a un dominio no permitido: $domain")
-            }
+            validateNativeSource(providerId, source, allowedDomains)
 
             val job = currentCoroutineContext()[Job]
-            val outcome = temp.outputStream().use { output ->
-                appHttp.download(
-                    url = source.url,
-                    target = output,
-                    headers = source.headers,
-                    policy = NetworkPolicy(allowedDomains = allowedDomains, requireHttps = true),
-                    onProgress = onProgress,
-                    shouldCancel = { job?.isActive == false },
-                )
+            var attempt = 0
+            var outcome: com.liora.android.extensions.net.DownloadOutcome? = null
+            while (outcome == null) {
+                temp.delete()
+                try {
+                    outcome = temp.outputStream().use { output ->
+                        appHttp.download(
+                            url = source.url,
+                            target = output,
+                            headers = source.headers,
+                            policy = NetworkPolicy(allowedDomains = allowedDomains, requireHttps = true),
+                            onProgress = onProgress,
+                            shouldCancel = { job?.isActive == false },
+                        )
+                    }
+                } catch (error: java.io.IOException) {
+                    if (attempt++ >= 3 || job?.isActive == false) throw error
+                    kotlinx.coroutines.delay(400L * attempt)
+                    source = sourceResolver(trackId, quality) ?: throw error
+                    validateNativeSource(providerId, source, allowedDomains)
+                }
             }
             if (outcome.bytesWritten <= 0L || !temp.exists() || temp.length() <= 0L) {
                 throw ExtensionException.ProviderFailure(providerId, "La descarga no devolvió audio")
@@ -331,36 +333,60 @@ class DownloadManager(
     ): DownloadResult {
         val appHttp = http
         if (appHttp != null) {
-            val source = sourceResolver?.invoke(provider, trackId, quality)
-                ?: runCatching { provider.runtime.getDownloadUrl(trackId, quality) }.getOrNull()
+            val resolve: suspend () -> AudioSource? = {
+                sourceResolver?.invoke(provider, trackId, quality)
+                    ?: runCatching { provider.runtime.getDownloadUrl(trackId, quality) }.getOrNull()
+            }
+
+            var source = resolve()
             if (source != null) {
-                if (!source.url.startsWith("https://", ignoreCase = true)) {
-                    throw ExtensionException.ProviderFailure(
-                        provider.extensionId,
-                        "La descarga no apunta a una dirección https válida",
-                    )
+                fun validate(candidate: AudioSource) {
+                    if (!candidate.url.startsWith("https://", ignoreCase = true)) {
+                        throw ExtensionException.ProviderFailure(
+                            provider.extensionId,
+                            "La descarga no apunta a una dirección https válida",
+                        )
+                    }
+                    val domain = hostOf(candidate.url)
+                    if (!provider.allowsDomain(domain)) {
+                        throw ExtensionException.ProviderFailure(
+                            provider.extensionId,
+                            "La extensión no tiene permiso para descargar de '$domain'",
+                        )
+                    }
                 }
-                val domain = hostOf(source.url)
-                if (!provider.allowsDomain(domain)) {
-                    throw ExtensionException.ProviderFailure(
-                        provider.extensionId,
-                        "La extensión no tiene permiso para descargar de '$domain'",
-                    )
-                }
+                validate(source)
                 val job = currentCoroutineContext()[Job]
-                val outcome = target.outputStream().use { output ->
-                    appHttp.download(
-                        url = source.url,
-                        target = output,
-                        headers = source.headers,
-                        policy = NetworkPolicy(
-                            allowedDomains = provider.allowedDomains,
-                            requireHttps = true,
-                        ),
-                        onProgress = onProgress,
-                        shouldCancel = { cancelFlag.get() || job?.isActive == false },
-                    )
+                var attempt = 0
+                var outcome: com.liora.android.extensions.net.DownloadOutcome? = null
+                while (outcome == null) {
+                    val active = source!!
+                    try {
+                        outcome = target.outputStream().use { output ->
+                            appHttp.download(
+                                url = active.url,
+                                target = output,
+                                headers = active.headers,
+                                policy = NetworkPolicy(
+                                    allowedDomains = provider.allowedDomains,
+                                    requireHttps = true,
+                                ),
+                                onProgress = onProgress,
+                                shouldCancel = {
+                                    cancelFlag.get() || job?.isActive == false
+                                },
+                            )
+                        }
+                    } catch (error: java.io.IOException) {
+                        if (attempt++ >= 3 || cancelFlag.get() || job?.isActive == false) {
+                            throw error
+                        }
+                        kotlinx.coroutines.delay(400L * attempt)
+                        source = resolve() ?: throw error
+                        validate(source!!)
+                    }
                 }
+                val finalSource = source!!
                 if (outcome.bytesWritten <= 0L) {
                     throw ExtensionException.ProviderFailure(
                         provider.extensionId,
@@ -378,11 +404,34 @@ class DownloadManager(
                     success = true,
                     filePath = target.absolutePath,
                     bytesWritten = outcome.bytesWritten,
-                    mimeType = source.mimeType ?: outcome.contentType,
+                    mimeType = finalSource.mimeType ?: outcome.contentType,
                 )
             }
         }
         return provider.runtime.download(trackId, quality, target.absolutePath, onProgress)
+    }
+
+    /** Comprueba que la URL de una fuente nativa es https y está permitida. */
+    private fun validateNativeSource(
+        providerId: String,
+        source: AudioSource,
+        allowedDomains: List<String>,
+    ) {
+        if (!source.url.startsWith("https://", ignoreCase = true)) {
+            throw ExtensionException.ProviderFailure(providerId, "La fuente no utiliza HTTPS")
+        }
+        val domain = hostOf(source.url)
+        val allowed = allowedDomains.any { rule ->
+            val normalized = rule.trim().lowercase()
+            normalized == domain ||
+                (normalized.startsWith("*.") && domain.endsWith(normalized.substring(1)))
+        }
+        if (!allowed) {
+            throw ExtensionException.ProviderFailure(
+                providerId,
+                "La fuente apunta a un dominio no permitido: $domain",
+            )
+        }
     }
 
     /** Cancela la descarga en curso de un proveedor. */

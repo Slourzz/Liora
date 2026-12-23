@@ -13,6 +13,9 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0"
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -60,11 +63,22 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.androidx.material.icons.extended)
 
+    // Traduccion de IA e inferencia de modelos ONNX
+    implementation(libs.mlkit.language.id)
+    implementation(libs.mlkit.translate)
+    implementation(libs.mediapipe.tasks.genai)
+    implementation(libs.litertlm.android)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.2")
+
     // Jetpack Media3
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.session)
+    implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.browser)
+    implementation("androidx.media3:media3-exoplayer-hls:${libs.versions.media3.get()}")
+    implementation("androidx.media3:media3-transformer:${libs.versions.media3.get()}")
+    implementation("androidx.media3:media3-effect:${libs.versions.media3.get()}")
 
     // Haze: alternativa de desenfoque para el modo simple y para API 24.
     implementation(libs.haze)
@@ -92,6 +106,9 @@ dependencies {
     implementation(libs.ktor.client.okhttp)
     implementation(libs.ktor.client.content.negotiation)
     implementation(libs.ktor.serialization.kotlinx.json)
+    implementation(libs.okhttp)
+    // Solo para raspar la letra de Genius (proveedor sin sincronizar).
+    implementation(libs.jsoup)
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 
     testImplementation(libs.junit)

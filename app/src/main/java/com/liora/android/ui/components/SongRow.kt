@@ -15,9 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -53,46 +50,31 @@ fun SongRow(
     subtitle: String? = null,
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
+    showDownloaded: Boolean = true,
     trailingContent: (@Composable () -> Unit)? = null,
     /** Deslizar hacia la derecha añade la canción a la cola manual. */
     onSwipeToQueue: (() -> Unit)? = null,
+    /** Deslizar hacia la izquierda la suma a "Me gusta". */
+    onSwipeToLike: (() -> Unit)? = null,
 ) {
-    val density = LocalDensity.current
-    val haptics = LocalHapticFeedback.current
-    val currentSwipeAction by rememberUpdatedState(onSwipeToQueue)
-    val swipeThresholdPx = with(density) { 82.dp.toPx() }
-    var dragOffset by remember(song.id) { mutableFloatStateOf(0f) }
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .fillMaxWidth()
-            .graphicsLayer { translationX = dragOffset }
-            .pointerInput(song.id) {
-                if (currentSwipeAction != null) {
-                    detectHorizontalDragGestures(
-                        onHorizontalDrag = { _, amount ->
-                            dragOffset = (dragOffset + amount).coerceIn(0f, swipeThresholdPx * 1.3f)
-                        },
-                        onDragEnd = {
-                            if (dragOffset >= swipeThresholdPx) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                currentSwipeAction?.invoke()
-                            }
-                            dragOffset = 0f
-                        },
-                        onDragCancel = { dragOffset = 0f },
-                    )
-                }
-            }
-            .clickable(onClick = onClick)
-            .padding(
-                start = 16.dp,
-                end = if (trailingContent != null) 4.dp else 16.dp,
-                top = 8.dp,
-                bottom = 8.dp,
-            ),
-    ) {
+    QueueSwipeBox(
+        key = song.id,
+        onAddToQueue = onSwipeToQueue ?: {},
+        enabled = onSwipeToQueue != null,
+        onSwipeToLike = onSwipeToLike?.takeIf { onSwipeToQueue != null },
+        modifier = modifier,
+    ) { swipeModifier ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = swipeModifier
+                .clickable(onClick = onClick)
+                .padding(
+                    start = 16.dp,
+                    end = if (trailingContent != null) 4.dp else 16.dp,
+                    top = 8.dp,
+                    bottom = 8.dp,
+                ),
+        ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -139,9 +121,17 @@ fun SongRow(
             )
         }
 
+        if (showDownloaded) {
+            DownloadedCheck(
+                size = 18.dp,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+        }
+
         if (isCurrent && isPlaying) {
             Icon(
-                imageVector = Icons.Default.GraphicEq,
+                imageVector = LioraIcons.Default.GraphicEq,
                 contentDescription = "Reproduciendo",
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(20.dp),
@@ -149,5 +139,6 @@ fun SongRow(
         }
 
         trailingContent?.invoke()
+        }
     }
 }

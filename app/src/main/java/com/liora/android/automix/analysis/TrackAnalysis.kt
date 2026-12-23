@@ -43,6 +43,10 @@ data class TrackAnalysis(
     val beatSource: BeatSource = BeatSource.CLASSIC,
     /** Versión del análisis, para invalidar cachés. */
     val analysisVersion: Int = 1,
+    /** Instantes en microsegundos correspondientes al tiempo 1 (downbeat) de cada compás. */
+    val downbeatsUs: LongArray = longArrayOf(),
+    /** Probabilidad de presencia vocal [0.0..1.0] alineada con [energyEnvelope]. */
+    val vocalProbability: FloatArray = FloatArray(0),
 )
 
 /** Estimación de clave musical con confianza y afinación. */

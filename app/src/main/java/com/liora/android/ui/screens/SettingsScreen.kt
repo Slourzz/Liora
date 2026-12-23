@@ -7,11 +7,15 @@ import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -20,15 +24,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -50,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,48 +62,71 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.liora.android.R
 import com.liora.android.data.model.AudioFolder
 import com.liora.android.data.prefs.AppStyle
 import com.liora.android.data.prefs.AppThemeMode
+import com.liora.android.data.prefs.CoverProvider
+import com.liora.android.data.prefs.CoverTransitionStyle
+import com.liora.android.data.prefs.CoverVisualStyle
 import com.liora.android.data.prefs.LioraPrefs
 import com.liora.android.data.prefs.LyricAnimationLevel
 import com.liora.android.data.prefs.PlayerBackground
 import com.liora.android.extensions.ExtensionsService
+import com.liora.android.extensions.session.GoogleAccountSession
+import com.liora.android.extensions.session.YoutubeSession
 import com.liora.android.ui.components.GlassSwitch
 import com.liora.android.ui.components.GlassTopBar
 import com.liora.android.ui.components.LioraGlassSlider
+import com.liora.android.ui.components.LioraIcons
 import com.liora.android.ui.components.LioraSnackbarHost
+import com.liora.android.ui.components.SpotifyLoginDialog
+import com.liora.android.ui.components.SpotifyLogo
 import com.liora.android.ui.components.TopFadeBlur
+import com.liora.android.ui.components.clearSpotifyWebSession
 import com.liora.android.ui.components.glassSource
+import com.liora.android.ui.theme.isDark
+import com.liora.android.ui.haptics.Haptics
 import com.liora.android.ui.icons.IconStyle
 import com.liora.android.ui.icons.LauncherIconManager
+import com.liora.android.ui.icons.LioraSettingsTabIcons
 import com.liora.android.ui.viewmodel.MusicViewModel
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import com.styropyr0.prismal.sources.prismalGlassLayer
 import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-
 
 private const val REPOSITORY_URL = "https://github.com/Slourzz/Liora"
 
-// Redondeado
+// Redondeado clásico (Glass / Haze)
 private val SectionShape = RoundedCornerShape(12.dp)
+
+// Activa el diseño Pixel / Material 3 Expressive solo cuando `themesEnabled == true`
+private val LocalPixelSettingsStyle = compositionLocalOf { false }
+
+private fun pixelCardShape(isFirst: Boolean, isLast: Boolean): Shape = when {
+    isFirst && isLast -> RoundedCornerShape(24.dp)
+    isFirst -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
+    isLast -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
+    else -> RoundedCornerShape(6.dp)
+}
 
 @Composable
 fun SettingsScreen(
@@ -108,11 +135,18 @@ fun SettingsScreen(
     onOpenExtensions: () -> Unit,
     liquidGlass: Boolean,
     appStyle: AppStyle,
+    themesEnabled: Boolean,
+    liquidGlassEnabled: Boolean,
     themeMode: AppThemeMode,
     onAppStyleChange: (AppStyle) -> Unit,
+    onThemesEnabledChange: (Boolean) -> Unit,
+    onLiquidGlassChange: (Boolean) -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
     backgroundStyle: PlayerBackground,
     onBackgroundStyleChange: (PlayerBackground) -> Unit,
+    /** Animacion de la portada. */
+    coverTransitionStyle: CoverTransitionStyle = CoverTransitionStyle.Simple,
+    onCoverTransitionStyleChange: (CoverTransitionStyle) -> Unit = {},
     /** Nivel de animación de las letras: Simple, Normal o Exagerada. */
     lyricsAnimationLevel: LyricAnimationLevel,
     onLyricsAnimationLevelChange: (LyricAnimationLevel) -> Unit,
@@ -123,24 +157,30 @@ fun SettingsScreen(
     /** AutoMix: mezcla el final de A con la entrada de B sin pausa. */
     autoMix: Boolean,
     onAutoMixChange: (Boolean) -> Unit,
+    crossfadeSeconds: Int,
+    onCrossfadeSecondsChange: (Int) -> Unit,
     /** SmartFade: el analizador decide el timing y la longitud de la transición. */
     smartFadeEnabled: Boolean,
     onSmartFadeEnabledChange: (Boolean) -> Unit,
     /** Omitir silencios: recorta partes de la canción con pausas de más de un segundo. */
     skipSilence: Boolean,
     onSkipSilenceChange: (Boolean) -> Unit,
+    /** Pausa la reproducción cuando el volumen multimedia del teléfono llega a 0. */
+    pauseOnZeroVolume: Boolean,
+    onPauseOnZeroVolumeChange: (Boolean) -> Unit,
+    /** Vuelve a mostrar el tutorial del reproductor. */
+    onShowTutorial: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var showCoverTransitionScreen by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val prefs = remember(context) { LioraPrefs(context) }
 
-    // Los interruptores y el slider de cristal viven dentro del contenido que
-    // se registra en `backdrop`. Si muestrearan esa misma capa se dibujarían a
-    // sí mismos y el RenderThread desbordaría la pila (SIGSEGV al abrir
-    // Ajustes). Se les da una capa pasiva propia, con el color de las
-    // secciones, que no contiene ningún control.
+    val columnScrollState = rememberScrollState()
     val controlSurfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh
     val controlBackdrop = rememberPrismalGlassLayer(
+        captureScale = 0.10f,
         onDraw = remember(controlSurfaceColor) {
             { drawRect(controlSurfaceColor) }
         },
@@ -151,6 +191,12 @@ fun SettingsScreen(
     var showStoredLyricsDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showBackgroundDialog by remember { mutableStateOf(false) }
+    var showCoverProviderPicker by remember { mutableStateOf(false) }
+    var coverProvider by remember { mutableStateOf(prefs.coverProvider) }
+    var spotifyCanvasEnabled by remember { mutableStateOf(prefs.spotifyCanvasEnabled) }
+    var spotifyConnected by remember { mutableStateOf(prefs.spotifySessionCookie.isNotBlank()) }
+    var showSpotifyLogin by remember { mutableStateOf(false) }
+    var showAccountsMenu by remember { mutableStateOf(false) }
 
     val folders by viewModel.folders.collectAsState()
     val excludedFolders by viewModel.excludedFolders.collectAsState()
@@ -161,7 +207,8 @@ fun SettingsScreen(
     val filterSystemSounds by viewModel.filterSystemSounds.collectAsState()
     val spatialAudio by viewModel.spatialAudio.collectAsState()
     val smartFade by viewModel.smartFadeEnabled.collectAsState()
-    val skipSilence by viewModel.skipSilence.collectAsState()
+    val skipSilenceState by viewModel.skipSilence.collectAsState()
+    val pauseOnZeroVolumeState by viewModel.pauseOnZeroVolume.collectAsState()
     val youtubeAccounts by extensions.accounts.accounts.collectAsState()
     val activeYoutubeSession by extensions.accounts.session.collectAsState()
     val youtubeAccountBusy by viewModel.youtubeAccountActionBusy.collectAsState()
@@ -173,6 +220,13 @@ fun SettingsScreen(
         viewModel.dismissYoutubeAccountMessage()
     }
 
+    val youtubeAccountSummary = listOfNotNull(
+        activeYoutubeSession?.name?.takeIf(String::isNotBlank),
+        activeYoutubeSession?.email?.takeIf(String::isNotBlank),
+    ).distinct().joinToString(" · ").ifBlank {
+        if (youtubeAccounts.isEmpty()) "Sin conectar" else "${youtubeAccounts.size} cuentas guardadas"
+    }
+
     val versionName = remember {
         runCatching {
             @Suppress("DEPRECATION")
@@ -181,9 +235,12 @@ fun SettingsScreen(
     }
 
     BackHandler(
-        enabled = showFolderPicker || showCacheDialog || showThemeDialog || showBackgroundDialog,
+        enabled = showFolderPicker || showCacheDialog || showThemeDialog ||
+                showBackgroundDialog || showCoverProviderPicker || showAccountsMenu,
     ) {
         when {
+            showAccountsMenu -> showAccountsMenu = false
+            showCoverProviderPicker -> showCoverProviderPicker = false
             showThemeDialog -> showThemeDialog = false
             showBackgroundDialog -> showBackgroundDialog = false
             showCacheDialog -> showCacheDialog = false
@@ -191,36 +248,82 @@ fun SettingsScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // Fondo pasivo que muestrean los controles de cristal. Es hermano del
-        // contenido, no parte de él: así la capa registrada nunca se contiene.
+    if (showCoverTransitionScreen) {
+        CoverTransitionScreen(
+            viewModel = viewModel,
+            selectedStyle = coverTransitionStyle,
+            onSelectStyle = onCoverTransitionStyleChange,
+            themesEnabled = themesEnabled,
+            liquidGlass = liquidGlass,
+            backdrop = backdrop,
+            hazeState = hazeState,
+            bottomPadding = bottomPadding,
+            onBack = { showCoverTransitionScreen = false },
+        )
+        return
+    }
+
+    CompositionLocalProvider(LocalPixelSettingsStyle provides themesEnabled) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .prismalGlassLayer(controlBackdrop),
-        )
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState)
-                .nestedScroll(collapseConnection)
-                .verticalScroll(rememberScrollState())
-                .padding(top = 92.dp, bottom = bottomPadding + 8.dp),
+                .then(
+                    if (themesEnabled) {
+                        Modifier
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .hazeSource(hazeState)
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
-            // Encabezado de página, siguiendo el estilo grande del Inicio.
-            // Los subapartados conservan su barra superior con botón Atrás.
-            if (!showFolderPicker) {
-                Text(
-                    text = "Ajustes",
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = 29.sp,
-                    lineHeight = 32.sp,
-                    fontWeight = FontWeight.Black,
+            if (!themesEnabled) {
+                Box(
                     modifier = Modifier
-                        .padding(horizontal = 12.dp)
-                        .padding(bottom = 18.dp),
+                        .fillMaxSize()
+                        .prismalGlassLayer(controlBackdrop),
                 )
             }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (themesEnabled) {
+                            Modifier
+                        } else {
+                            Modifier.glassSource(
+                                liquidGlass = liquidGlass,
+                                backdrop = backdrop,
+                                hazeState = hazeState,
+                                scrollableState = columnScrollState,
+                            )
+                        },
+                    )
+                    .nestedScroll(collapseConnection)
+                    .verticalScroll(columnScrollState)
+                    .padding(
+                        top = if (themesEnabled) 76.dp else 92.dp,
+                        bottom = bottomPadding + 12.dp,
+                    ),
+            ) {
+                if (!showFolderPicker && !showCoverProviderPicker && !showAccountsMenu) {
+                    if (themesEnabled) {
+                        PixelSettingsHeader(appStyle = appStyle)
+                    } else {
+                        Text(
+                            text = "Ajustes",
+                            color = MaterialTheme.colorScheme.onBackground,
+                            fontSize = 29.sp,
+                            lineHeight = 32.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .padding(bottom = 18.dp),
+                        )
+                    }
+                }
+
                 if (showFolderPicker) {
                     FolderPicker(
                         folders = folders,
@@ -231,233 +334,454 @@ fun SettingsScreen(
                         liquidGlass = liquidGlass,
                         backdrop = controlBackdrop,
                     )
-                } else {
-                // La gestión de la cuenta queda al principio para que cambiar
-                // de Google/canal y cerrar sesión sean acciones fáciles de encontrar.
-                YoutubeAccountsSettings(
-                    accounts = youtubeAccounts,
-                    activeSession = activeYoutubeSession,
-                    busy = youtubeAccountBusy,
-                    onAddAccount = viewModel::startYoutubeSignIn,
-                    onSelectProfile = viewModel::selectYoutubeProfile,
-                    onRefreshProfiles = viewModel::refreshYoutubeProfiles,
-                    onManageChannels = viewModel::startYoutubeChannelSwitcher,
-                    onRemoveAccount = viewModel::removeYoutubeAccount,
-                )
-
-                PersonalizationSection(
-                    iconStyle = selectedStyle,
-                    onSelectStyle = { style ->
-                        if (style == selectedStyle) return@PersonalizationSection
-                        val result = runCatching {
-                            LauncherIconManager.setStyle(context, style)
-                        }
-                        if (result.isSuccess) {
-                            selectedStyle = style
-                            scope.launch {
-                                snackbarHostState.showSnackbar("Logo: ${style.label}")
-                            }
-                        } else {
-                            scope.launch {
-                                snackbarHostState.showSnackbar("No se pudo cambiar el logo")
-                            }
-                        }
-                    },
-                )
-
-                DesignSection(
-                    appStyle = appStyle,
-                    themeMode = themeMode,
-                    onAppStyleChange = { style ->
-                        onAppStyleChange(style)
-                        scope.launch {
-                            snackbarHostState.showSnackbar("Estilo: ${styleTitle(style)}")
-                        }
-                    },
-                    onOpenThemePicker = { showThemeDialog = true },
-                )
-
-                PlayerDesignSection(
-                    backgroundStyle = backgroundStyle,
-                    onOpenBackgroundPicker = { showBackgroundDialog = true },
-                )
-
-                PlaybackSettingsSection(
-                    liquidGlass = liquidGlass,
-                    backdrop = controlBackdrop,
-                    spatialAudio = spatialAudio,
-                    onSpatialAudioChange = viewModel::setSpatialAudio,
-                    autoMix = autoMix,
-                    onAutoMixChange = viewModel::setAutoMix,
-                    smartFadeEnabled = smartFade,
-                    onSmartFadeEnabledChange = viewModel::setSmartFadeEnabled,
-                    skipSilence = skipSilence,
-                    onSkipSilenceChange = viewModel::setSkipSilence,
-                )
-
-                ExtensionsEntry(
-                    installedCount = extensions.installedEntries().size,
-                    repositoryCount = extensions.repositories().size,
-                    onOpen = onOpenExtensions,
-                )
-
-                LyricsSection(
-                    animationLevel = lyricsAnimationLevel,
-                    liquidGlass = liquidGlass,
-                    backdrop = controlBackdrop,
-                    onLevelChange = onLyricsAnimationLevelChange,
-                )
-
-                StorageSection(
-                    activeFolders = folders.count { it.path !in excludedFolders },
-                    totalFolders = folders.size,
-                    filterSystemSounds = filterSystemSounds,
-                    cacheUsageLabel = Formatter.formatShortFileSize(context, cacheBytes),
-                    cacheMaxMb = cacheMaxMb,
-                    storedLyricsCount = storedLyricsCount,
-                    isScanning = isScanning,
-                    liquidGlass = liquidGlass,
-                    backdrop = controlBackdrop,
-                    onOpenFolderPicker = { showFolderPicker = true },
-                    onFilterSystemSoundsChange = viewModel::setFilterSystemSounds,
-                    onRescan = {
-                        viewModel.rescanSongs { folderCount, songCount ->
-                            scope.launch {
-                                snackbarHostState.showSnackbar(
-                                    if (folderCount < 0) {
-                                        "No se pudieron leer las carpetas"
-                                    } else {
-                                        "$folderCount carpetas · $songCount canciones"
-                                    },
-                                )
-                            }
-                        }
-                    },
-                    onOpenCachePicker = { showCacheDialog = true },
-                    onOpenStoredLyrics = { showStoredLyricsDialog = true },
-                )
-
-                AboutSection(
-                    versionName = versionName,
-                    onOpenRepository = { openUrl(context, REPOSITORY_URL) },
-                )
-            }
-        }
-
-        // La pantalla de Ajustes monta su propio TopFadeBlur como capa hermana
-        // del contenido desplazable: captura la lista y queda detrás de la barra.
-        // TopFadeBlur se activa internamente solo cuando Glass está seleccionado.
-        TopFadeBlur(
-            hazeState = hazeState,
-            pageColor = MaterialTheme.colorScheme.background,
-            modifier = Modifier.align(Alignment.TopCenter),
-        )
-
-        if (showFolderPicker) {
-            GlassTopBar(
-                title = "Carpetas de audio",
-                liquidGlass = liquidGlass,
-                backdrop = backdrop,
-                hazeState = hazeState,
-                showTopFadeBlur = false,
-                navigationIcon = {
-                    IconButton(onClick = { showFolderPicker = false }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Volver",
-                        )
-                    }
-                },
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
-        }
-
-        LioraSnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = bottomPadding),
-        )
-
-        if (showCacheDialog) {
-            CacheSizeDialog(
-                currentMb = cacheMaxMb,
-                usageLabel = Formatter.formatShortFileSize(context, cacheBytes),
-                onSelect = { mb ->
-                    viewModel.setCacheMaxMb(mb)
-                    showCacheDialog = false
-                    scope.launch {
-                        snackbarHostState.showSnackbar("Caché: ${LioraPrefs.cacheSizeLabel(mb)}")
-                    }
-                },
-                onDismiss = { showCacheDialog = false },
-            )
-        }
-
-        if (showStoredLyricsDialog) {
-            AlertDialog(
-                onDismissRequest = { showStoredLyricsDialog = false },
-                title = { Text("Borrar las letras guardadas") },
-                text = {
-                    Text(
-                        "Se borrarán las letras de $storedLyricsCount canciones. " +
-                                "La próxima vez que suenen, se buscarán otra vez.",
-                    )
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            viewModel.clearStoredLyrics()
-                            showStoredLyricsDialog = false
-                            scope.launch {
-                                snackbarHostState.showSnackbar("Letras guardadas borradas")
+                } else if (showCoverProviderPicker) {
+                    CoverProviderPicker(
+                        current = coverProvider,
+                        onSelect = { provider ->
+                            if (provider != coverProvider) {
+                                prefs.coverProvider = provider
+                                coverProvider = provider
                             }
                         },
-                    ) {
-                        Text("Borrar")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showStoredLyricsDialog = false }) {
-                        Text("Cancelar")
-                    }
-                },
-            )
-        }
+                        liquidGlass = liquidGlass,
+                        backdrop = controlBackdrop,
+                    )
+                } else if (showAccountsMenu) {
+                    AccountsSettings(
+                        spotifyConnected = spotifyConnected,
+                        onSpotifyConnect = { showSpotifyLogin = true },
+                        onSpotifyDisconnect = {
+                            prefs.spotifySessionCookie = ""
+                            spotifyConnected = false
+                            clearSpotifyWebSession()
+                            viewModel.refreshAnimatedArtwork()
+                        },
+                        youtubeAccounts = youtubeAccounts,
+                        activeYoutubeSession = activeYoutubeSession,
+                        youtubeBusy = youtubeAccountBusy,
+                        onAddYoutubeAccount = viewModel::startYoutubeSignIn,
+                        onSelectYoutubeProfile = viewModel::selectYoutubeProfile,
+                        onRefreshYoutubeProfiles = viewModel::refreshYoutubeProfiles,
+                        onManageYoutubeChannels = viewModel::startYoutubeChannelSwitcher,
+                        onRemoveYoutubeAccount = viewModel::removeYoutubeAccount,
+                    )
+                } else {
+                    AccountsEntry(
+                        spotifyConnected = spotifyConnected,
+                        youtubeSummary = youtubeAccountSummary,
+                        onOpen = { showAccountsMenu = true },
+                    )
 
-        if (showThemeDialog) {
-            ThemeModeDialog(
-                current = themeMode,
-                onSelect = { mode ->
-                    onThemeModeChange(mode)
-                    showThemeDialog = false
-                    scope.launch {
-                        snackbarHostState.showSnackbar("Tema: ${themeModeLabel(mode)}")
-                    }
-                },
-                onDismiss = { showThemeDialog = false },
-            )
-        }
+                    PersonalizationSection(
+                        iconStyle = selectedStyle,
+                        onSelectStyle = { style ->
+                            if (style == selectedStyle) return@PersonalizationSection
+                            val result = runCatching {
+                                LauncherIconManager.setStyle(context, style)
+                            }
+                            if (result.isSuccess) {
+                                selectedStyle = style
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Logo: ${style.label}")
+                                }
+                            } else {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("No se pudo cambiar el logo")
+                                }
+                            }
+                        },
+                    )
 
-        if (showBackgroundDialog) {
-            BackgroundStyleDialog(
-                current = backgroundStyle,
-                onSelect = { style ->
-                    onBackgroundStyleChange(style)
-                    showBackgroundDialog = false
-                    scope.launch {
-                        snackbarHostState.showSnackbar("Fondo: ${backgroundStyleLabel(style)}")
+                    DesignSection(
+                        appStyle = appStyle,
+                        themeMode = themeMode,
+                        themesEnabled = themesEnabled,
+                        liquidGlassEnabled = liquidGlassEnabled,
+                        liquidGlass = liquidGlass,
+                        backdrop = controlBackdrop,
+                        onAppStyleChange = { style ->
+                            onAppStyleChange(style)
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Estilo: ${styleTitle(style)}")
+                            }
+                        },
+                        onThemesEnabledChange = { enabled ->
+                            onThemesEnabledChange(enabled)
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    if (enabled) "Temas activados" else "Tema simple activado",
+                                )
+                            }
+                        },
+                        onLiquidGlassChange = { enabled ->
+                            onLiquidGlassChange(enabled)
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    if (enabled) "Liquid Glass activado" else "Haze activado",
+                                )
+                            }
+                        },
+                        onOpenThemePicker = { showThemeDialog = true },
+                        onOpenBackgroundPicker = { showBackgroundDialog = true },
+                        backgroundStyle = backgroundStyle,
+                        coverTransitionStyle = coverTransitionStyle,
+                        onOpenCoverTransitionPicker = { showCoverTransitionScreen = true },
+                        lyricsAnimationLevel = lyricsAnimationLevel,
+                        onLyricsAnimationLevelChange = onLyricsAnimationLevelChange,
+                    )
+
+                    PlaybackSettingsSection(
+                        liquidGlass = liquidGlass,
+                        backdrop = controlBackdrop,
+                        spatialAudio = spatialAudio,
+                        onSpatialAudioChange = viewModel::setSpatialAudio,
+                        autoMix = autoMix,
+                        onAutoMixChange = viewModel::setAutoMix,
+                        crossfadeSeconds = crossfadeSeconds,
+                        onCrossfadeSecondsChange = onCrossfadeSecondsChange,
+                        smartFadeEnabled = smartFade,
+                        onSmartFadeEnabledChange = viewModel::setSmartFadeEnabled,
+                        skipSilence = skipSilenceState,
+                        onSkipSilenceChange = viewModel::setSkipSilence,
+                        pauseOnZeroVolume = pauseOnZeroVolumeState,
+                        onPauseOnZeroVolumeChange = viewModel::setPauseOnZeroVolume,
+                    )
+
+                    ArtworkProviderSection(
+                        provider = coverProvider,
+                        onOpenProviderPicker = { showCoverProviderPicker = true },
+                        canvasEnabled = spotifyCanvasEnabled,
+                        liquidGlass = liquidGlass,
+                        backdrop = controlBackdrop,
+                        onCanvasEnabledChange = { enabled ->
+                            spotifyCanvasEnabled = enabled
+                            prefs.spotifyCanvasEnabled = enabled
+                            viewModel.refreshAnimatedArtwork()
+                        },
+                    )
+
+                    ExtensionsEntry(
+                        installedCount = extensions.installedEntries().size,
+                        repositoryCount = extensions.repositories().size,
+                        onOpen = onOpenExtensions,
+                    )
+
+                    StorageSection(
+                        activeFolders = folders.count { it.path !in excludedFolders },
+                        totalFolders = folders.size,
+                        filterSystemSounds = filterSystemSounds,
+                        cacheUsageLabel = Formatter.formatShortFileSize(context, cacheBytes),
+                        cacheMaxMb = cacheMaxMb,
+                        storedLyricsCount = storedLyricsCount,
+                        isScanning = isScanning,
+                        liquidGlass = liquidGlass,
+                        backdrop = controlBackdrop,
+                        onOpenFolderPicker = { showFolderPicker = true },
+                        onFilterSystemSoundsChange = viewModel::setFilterSystemSounds,
+                        onRescan = {
+                            viewModel.rescanSongs { folderCount, songCount ->
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        if (folderCount < 0) {
+                                            "No se pudieron leer las carpetas"
+                                        } else {
+                                            "$folderCount carpetas · $songCount canciones"
+                                        },
+                                    )
+                                }
+                            }
+                        },
+                        onOpenCachePicker = { showCacheDialog = true },
+                        onOpenStoredLyrics = { showStoredLyricsDialog = true },
+                    )
+
+                    AboutSection(
+                        versionName = versionName,
+                        onOpenRepository = { openUrl(context, REPOSITORY_URL) },
+                        onShowTutorial = onShowTutorial,
+                    )
+                }
+            }
+
+            if (!themesEnabled) {
+                TopFadeBlur(
+                    hazeState = hazeState,
+                    pageColor = MaterialTheme.colorScheme.background,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+            }
+
+            if (showFolderPicker || showCoverProviderPicker || showAccountsMenu) {
+                val subPageTitle = when {
+                    showAccountsMenu -> "Cuentas"
+                    showFolderPicker -> "Carpetas de audio"
+                    else -> "Portadas"
+                }
+                val onNavigateBack = {
+                    when {
+                        showAccountsMenu -> showAccountsMenu = false
+                        showFolderPicker -> showFolderPicker = false
+                        else -> showCoverProviderPicker = false
                     }
-                },
-                onDismiss = { showBackgroundDialog = false },
+                }
+
+                if (themesEnabled) {
+                    PixelSubPageTopBar(
+                        title = subPageTitle,
+                        onBack = onNavigateBack,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                } else {
+                    GlassTopBar(
+                        title = subPageTitle,
+                        liquidGlass = liquidGlass,
+                        backdrop = backdrop,
+                        hazeState = hazeState,
+                        showTopFadeBlur = false,
+                        navigationIcon = {
+                            IconButton(onClick = onNavigateBack) {
+                                Icon(
+                                    imageVector = LioraIcons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Volver",
+                                )
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                }
+            }
+
+            LioraSnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = bottomPadding),
             )
+
+            if (showCacheDialog) {
+                CacheSizeDialog(
+                    currentMb = cacheMaxMb,
+                    usageLabel = Formatter.formatShortFileSize(context, cacheBytes),
+                    onSelect = { mb ->
+                        viewModel.setCacheMaxMb(mb)
+                        showCacheDialog = false
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Caché: ${LioraPrefs.cacheSizeLabel(mb)}")
+                        }
+                    },
+                    onDismiss = { showCacheDialog = false },
+                )
+            }
+
+            if (showSpotifyLogin) {
+                SpotifyLoginDialog(
+                    onConnected = { cookie ->
+                        prefs.spotifySessionCookie = cookie
+                        spotifyConnected = true
+                        showSpotifyLogin = false
+                        viewModel.refreshAnimatedArtwork()
+                    },
+                    onDismiss = { showSpotifyLogin = false },
+                )
+            }
+
+            if (showStoredLyricsDialog) {
+                AlertDialog(
+                    onDismissRequest = { showStoredLyricsDialog = false },
+                    shape = RoundedCornerShape(28.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    title = { Text("Borrar las letras guardadas") },
+                    text = {
+                        Text(
+                            "Se borrarán las letras de $storedLyricsCount canciones. " +
+                                    "La próxima vez que suenen, se buscarán otra vez.",
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                viewModel.clearStoredLyrics()
+                                showStoredLyricsDialog = false
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Letras guardadas borradas")
+                                }
+                            },
+                        ) {
+                            Text("Borrar")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showStoredLyricsDialog = false }) {
+                            Text("Cancelar")
+                        }
+                    },
+                )
+            }
+
+            if (showThemeDialog) {
+                ThemeModeDialog(
+                    current = themeMode,
+                    onSelect = { mode ->
+                        onThemeModeChange(mode)
+                        showThemeDialog = false
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Tema: ${themeModeLabel(mode)}")
+                        }
+                    },
+                    onDismiss = { showThemeDialog = false },
+                )
+            }
+
+            if (showBackgroundDialog) {
+                BackgroundStyleDialog(
+                    current = backgroundStyle,
+                    onSelect = { style ->
+                        onBackgroundStyleChange(style)
+                        showBackgroundDialog = false
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Fondo: ${backgroundStyleLabel(style)}")
+                        }
+                    },
+                    onDismiss = { showBackgroundDialog = false },
+                )
+            }
         }
     }
 }
 
+// ------------------------------------------------------------------ Cabeceras Material You / Pixel
+
+@Composable
+private fun PixelSettingsHeader(appStyle: AppStyle) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Ajustes",
+                color = scheme.onBackground,
+                fontSize = 32.sp,
+                lineHeight = 36.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.5).sp,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Personaliza Liora a tu manera",
+                color = scheme.onSurfaceVariant,
+                fontSize = 14.sp,
+            )
+        }
+        Text(
+            text = styleTitle(appStyle),
+            color = scheme.onSecondaryContainer,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(scheme.secondaryContainer)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun PixelSubPageTopBar(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(scheme.surfaceContainerLow.copy(alpha = 0.96f))
+            .statusBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(scheme.surfaceContainerHigh)
+                .clickable(onClick = onBack),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = LioraIcons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Volver",
+                tint = scheme.onSurface,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(14.dp))
+        Text(
+            text = title,
+            color = scheme.onSurface,
+            fontSize = 21.sp,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+@Composable
+private fun PixelValuePill(text: String) {
+    val scheme = MaterialTheme.colorScheme
+    Text(
+        text = text,
+        color = scheme.onSecondaryContainer,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(scheme.secondaryContainer)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    )
+}
+
+@Composable
+private fun SettingsGroupDivider() {
+    if (!LocalPixelSettingsStyle.current) {
+        HorizontalDivider(
+            modifier = Modifier.padding(start = 16.dp),
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+    }
+}
+
+@Composable
+private fun PixelSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        enabled = enabled,
+        thumbContent = {
+            Icon(
+                imageVector = if (checked) LioraIcons.Default.Check else LioraIcons.Default.Close,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+        },
+    )
+}
+
 /**
- * Fila base de Ajustes: centra verticalmente el icono izquierdo, el bloque de texto
- * y el control derecho sin importar cuántas líneas ocupe la descripción.
+ * Fila base de Ajustes:
+ * - En modo Material You (`themesEnabled == true`): tarjeta individual con esquinas
+ *   asimétricas (`isFirst` / `isLast`) sobre `surfaceContainerHigh`.
+ * - En modo simple / Glass: fila plana dentro del contenedor compartido.
  */
 @Composable
 private fun SettingsRow(
@@ -467,28 +791,43 @@ private fun SettingsRow(
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
+    isFirst: Boolean = true,
+    isLast: Boolean = true,
     onClick: (() -> Unit)? = null,
 ) {
-    val clickableModifier = if (onClick != null) {
+    val isPixel = LocalPixelSettingsStyle.current
+    val shape = if (isPixel) pixelCardShape(isFirst, isLast) else SectionShape
+    val contentAlpha = if (enabled) 1f else 0.45f
+
+    val containerModifier = if (isPixel) {
         Modifier
-            .clip(SectionShape)
-            .clickable(enabled = enabled, onClick = onClick)
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
     } else {
-        Modifier.clip(SectionShape)
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+    }
+
+    val clickableModifier = if (onClick != null) {
+        Modifier.clickable(enabled = enabled, onClick = onClick)
+    } else {
+        Modifier
     }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         modifier = modifier
-            .fillMaxWidth()
+            .then(containerModifier)
             .then(clickableModifier)
-            .defaultMinSize(minHeight = 64.dp)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .defaultMinSize(minHeight = if (isPixel) 68.dp else 64.dp)
+            .padding(horizontal = 16.dp, vertical = if (isPixel) 14.dp else 12.dp),
     ) {
         if (leading != null) {
             Box(
-                modifier = Modifier.width(44.dp),
+                modifier = Modifier.width(if (isPixel) 40.dp else 44.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 leading()
@@ -501,14 +840,20 @@ private fun SettingsRow(
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = if (isPixel) FontWeight.Medium else FontWeight.Normal,
+                ),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha),
             )
             if (subtitle != null) {
                 CompositionLocalProvider(
-                    LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant,
+                    LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                        alpha = contentAlpha,
+                    ),
                 ) {
-                    ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                    ProvideTextStyle(
+                        if (isPixel) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                    ) {
                         subtitle()
                     }
                 }
@@ -534,117 +879,231 @@ private fun PlaybackSettingsSection(
     onSpatialAudioChange: (Boolean) -> Unit,
     autoMix: Boolean,
     onAutoMixChange: (Boolean) -> Unit,
+    crossfadeSeconds: Int,
+    onCrossfadeSecondsChange: (Int) -> Unit,
     smartFadeEnabled: Boolean,
     onSmartFadeEnabledChange: (Boolean) -> Unit,
     skipSilence: Boolean,
     onSkipSilenceChange: (Boolean) -> Unit,
+    pauseOnZeroVolume: Boolean,
+    onPauseOnZeroVolumeChange: (Boolean) -> Unit,
 ) {
+    val isPixel = LocalPixelSettingsStyle.current
+
     SettingsSection(title = "Reproducción") {
         SettingsRow(
             title = "Audio Espacial",
             subtitle = {
                 Text("Ensancha el estéreo y añade profundidad; se nota más con auriculares")
             },
-            leading = { SettingsSolarIcon(R.drawable.solar_speaker_outline) },
+            leading = {
+                SettingsSolarIcon(
+                    LioraSettingsTabIcons.SpatialAudio.filled,
+                    highlighted = spatialAudio,
+                )
+            },
             trailing = {
-                if (liquidGlass) {
-                    GlassSwitch(
+                when {
+                    isPixel -> PixelSwitch(checked = spatialAudio, onCheckedChange = onSpatialAudioChange)
+                    liquidGlass -> GlassSwitch(
                         checked = spatialAudio,
                         onCheckedChange = onSpatialAudioChange,
                         backdrop = backdrop,
                     )
-                } else {
-                    Switch(
-                        checked = spatialAudio,
-                        onCheckedChange = onSpatialAudioChange,
-                    )
+                    else -> Switch(checked = spatialAudio, onCheckedChange = onSpatialAudioChange)
                 }
             },
+            isFirst = true,
+            isLast = false,
             onClick = { onSpatialAudioChange(!spatialAudio) },
         )
 
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 16.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
-        )
+        SettingsGroupDivider()
 
         SettingsRow(
             title = "AutoMix",
             subtitle = {
                 Text("Mezcla el final de una canción con el inicio de la siguiente sin pausa")
             },
-            leading = { SettingsSolarIcon(R.drawable.solar_play_next_bold) },
+            leading = {
+                SettingsSolarIcon(
+                    LioraSettingsTabIcons.AutoMix.filled,
+                    highlighted = autoMix,
+                )
+            },
             trailing = {
-                if (liquidGlass) {
-                    GlassSwitch(
+                when {
+                    isPixel -> PixelSwitch(checked = autoMix, onCheckedChange = onAutoMixChange)
+                    liquidGlass -> GlassSwitch(
                         checked = autoMix,
                         onCheckedChange = onAutoMixChange,
                         backdrop = backdrop,
                     )
-                } else {
-                    Switch(
-                        checked = autoMix,
-                        onCheckedChange = onAutoMixChange,
-                    )
+                    else -> Switch(checked = autoMix, onCheckedChange = onAutoMixChange)
                 }
             },
+            isFirst = false,
+            isLast = false,
             onClick = { onAutoMixChange(!autoMix) },
         )
 
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 16.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
-        )
+        SettingsGroupDivider()
+
+        val crossfadeCardModifier = if (isPixel) {
+            Modifier
+                .fillMaxWidth()
+                .clip(pixelCardShape(isFirst = false, isLast = false))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+        }
+
+        Column(modifier = crossfadeCardModifier) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (isPixel) {
+                        SettingsSolarIcon(
+                            LioraSettingsTabIcons.Crossfade.filled,
+                            highlighted = crossfadeSeconds > 0,
+                        )
+                        Spacer(Modifier.width(14.dp))
+                    }
+                    Text(
+                        text = "Fundido cruzado (Crossfade)",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (isPixel) FontWeight.Medium else FontWeight.SemiBold,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                val label = if (crossfadeSeconds == 0) "Desactivado" else "$crossfadeSeconds s"
+                if (isPixel) {
+                    PixelValuePill(label)
+                } else {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Duración del fundido cruzado entre pistas (0 a 12s). Es un efecto independiente y puede convivir con AutoMix.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            val context = LocalContext.current
+            Slider(
+                value = crossfadeSeconds.toFloat(),
+                onValueChange = { newValue ->
+                    val newInt = newValue.toInt()
+                    if (newInt != crossfadeSeconds) {
+                        Haptics.click(context)
+                        onCrossfadeSecondsChange(newInt)
+                    }
+                },
+                valueRange = 0f..12f,
+                steps = 11,
+            )
+        }
+
+        SettingsGroupDivider()
 
         SettingsRow(
             title = "SmartFade",
             subtitle = {
                 Text("El analizador decide el timing y la longitud de la transición a partir del tempo, energía y estructura de cada pista")
             },
-            leading = { SettingsSolarIcon(R.drawable.solar_refresh_bold) },
+            leading = {
+                SettingsSolarIcon(
+                    LioraSettingsTabIcons.SmartFade.filled,
+                    highlighted = smartFadeEnabled,
+                )
+            },
             trailing = {
-                if (liquidGlass) {
-                    GlassSwitch(
+                when {
+                    isPixel -> PixelSwitch(checked = smartFadeEnabled, onCheckedChange = onSmartFadeEnabledChange)
+                    liquidGlass -> GlassSwitch(
                         checked = smartFadeEnabled,
                         onCheckedChange = onSmartFadeEnabledChange,
                         backdrop = backdrop,
                     )
-                } else {
-                    Switch(
-                        checked = smartFadeEnabled,
-                        onCheckedChange = onSmartFadeEnabledChange,
-                    )
+                    else -> Switch(checked = smartFadeEnabled, onCheckedChange = onSmartFadeEnabledChange)
                 }
             },
+            isFirst = false,
+            isLast = false,
             onClick = { onSmartFadeEnabledChange(!smartFadeEnabled) },
         )
 
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 16.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
-        )
+        SettingsGroupDivider()
 
         SettingsRow(
             title = "Omitir silencios",
             subtitle = {
                 Text("Recorta partes de la canción con pausas de más de un segundo")
             },
-            leading = { SettingsSolarIcon(R.drawable.solar_volume_cross_bold) },
+            leading = {
+                SettingsSolarIcon(
+                    LioraSettingsTabIcons.SkipSilence.filled,
+                    highlighted = skipSilence,
+                )
+            },
             trailing = {
-                if (liquidGlass) {
-                    GlassSwitch(
+                when {
+                    isPixel -> PixelSwitch(checked = skipSilence, onCheckedChange = onSkipSilenceChange)
+                    liquidGlass -> GlassSwitch(
                         checked = skipSilence,
                         onCheckedChange = onSkipSilenceChange,
                         backdrop = backdrop,
                     )
-                } else {
-                    Switch(
-                        checked = skipSilence,
-                        onCheckedChange = onSkipSilenceChange,
-                    )
+                    else -> Switch(checked = skipSilence, onCheckedChange = onSkipSilenceChange)
                 }
             },
+            isFirst = false,
+            isLast = false,
             onClick = { onSkipSilenceChange(!skipSilence) },
+        )
+
+        SettingsGroupDivider()
+
+        SettingsRow(
+            title = "Pausar al volumen 0",
+            subtitle = {
+                Text("Pausa la música cuando el volumen multimedia del teléfono llega a 0")
+            },
+            leading = {
+                SettingsSolarIcon(
+                    LioraSettingsTabIcons.VolumeZeroPause.filled,
+                    highlighted = pauseOnZeroVolume,
+                )
+            },
+            trailing = {
+                when {
+                    isPixel -> PixelSwitch(checked = pauseOnZeroVolume, onCheckedChange = onPauseOnZeroVolumeChange)
+                    liquidGlass -> GlassSwitch(
+                        checked = pauseOnZeroVolume,
+                        onCheckedChange = onPauseOnZeroVolumeChange,
+                        backdrop = backdrop,
+                    )
+                    else -> Switch(checked = pauseOnZeroVolume, onCheckedChange = onPauseOnZeroVolumeChange)
+                }
+            },
+            isFirst = false,
+            isLast = true,
+            onClick = { onPauseOnZeroVolumeChange(!pauseOnZeroVolume) },
         )
     }
 }
@@ -654,21 +1113,35 @@ private fun PersonalizationSection(
     iconStyle: IconStyle,
     onSelectStyle: (IconStyle) -> Unit,
 ) {
+    val isPixel = LocalPixelSettingsStyle.current
     SettingsSection(title = "Logo") {
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth(),
+        Box(
+            modifier = if (isPixel) {
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            } else {
+                Modifier.fillMaxWidth()
+            },
         ) {
-            items(
-                items = IconStyle.entries,
-                key = { it.name },
-            ) { style ->
-                LogoOptionItem(
-                    style = style,
-                    selected = style == iconStyle,
-                    onClick = { onSelectStyle(style) },
-                )
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                items(
+                    items = IconStyle.entries.filter { it != IconStyle.Predeterminado },
+                    key = { it.name },
+                ) { style ->
+                    LogoOptionItem(
+                        style = style,
+                        selected = style == iconStyle || (style == IconStyle.Monochromatic && iconStyle == IconStyle.Predeterminado),
+                        iconStyle = iconStyle,
+                        onClick = { onSelectStyle(style) },
+                        onSelectStyle = onSelectStyle,
+                    )
+                }
             }
         }
     }
@@ -678,16 +1151,39 @@ private fun PersonalizationSection(
 private fun LogoOptionItem(
     style: IconStyle,
     selected: Boolean,
+    iconStyle: IconStyle,
     onClick: () -> Unit,
+    onSelectStyle: (IconStyle) -> Unit,
 ) {
+    val isPixel = LocalPixelSettingsStyle.current
+    val haptics = LocalHapticFeedback.current
+    var isPredeterminadoMode by remember(iconStyle) {
+        mutableStateOf(style == IconStyle.Monochromatic && iconStyle == IconStyle.Predeterminado)
+    }
+
     val borderModifier = if (selected) {
-        Modifier.border(
-            width = 2.dp,
-            color = MaterialTheme.colorScheme.primary,
-            shape = RoundedCornerShape(18.dp),
-        )
+        Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .then(
+                if (isPixel) {
+                    Modifier.background(MaterialTheme.colorScheme.secondaryContainer)
+                } else {
+                    Modifier
+                },
+            )
+            .border(
+                width = 2.dp,
+                color = MaterialTheme.colorScheme.primary,
+                shape = RoundedCornerShape(18.dp),
+            )
     } else {
         Modifier
+    }
+
+    val previewRes = if (style == IconStyle.Monochromatic && isPredeterminadoMode) {
+        LioraIcons.Res.StylePredeterminado
+    } else {
+        style.preview
     }
 
     Column(
@@ -696,7 +1192,19 @@ private fun LogoOptionItem(
         modifier = Modifier
             .width(80.dp)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .pointerInput(style) {
+                detectTapGestures(
+                    onTap = { onClick() },
+                    onLongPress = {
+                        if (style == IconStyle.Monochromatic) {
+                            isPredeterminadoMode = !isPredeterminadoMode
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            val targetStyle = if (isPredeterminadoMode) IconStyle.Predeterminado else IconStyle.Monochromatic
+                            onSelectStyle(targetStyle)
+                        }
+                    },
+                )
+            }
             .padding(vertical = 4.dp, horizontal = 2.dp),
     ) {
         Box(
@@ -704,7 +1212,7 @@ private fun LogoOptionItem(
             modifier = borderModifier.padding(3.dp),
         ) {
             Image(
-                painter = painterResource(style.preview),
+                painter = painterResource(previewRes),
                 contentDescription = style.label,
                 modifier = Modifier
                     .size(58.dp)
@@ -727,10 +1235,6 @@ private fun LogoOptionItem(
     }
 }
 
-/**
- * La entrada a la sección de extensiones: cuántos repositorios hay añadidos y
- * cuántas extensiones están instaladas.
- */
 @Composable
 private fun ExtensionsEntry(
     installedCount: Int,
@@ -751,91 +1255,122 @@ private fun ExtensionsEntry(
                     overflow = TextOverflow.Ellipsis,
                 )
             },
-            leading = { SettingsSolarIcon(R.drawable.solar_plug_circle_bold) },
+            leading = { SettingsSolarIcon(LioraSettingsTabIcons.Extensions.filled) },
             trailing = {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    imageVector = LioraIcons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
+            isFirst = true,
+            isLast = true,
             onClick = onOpen,
         )
     }
 }
 
-/**
- * Sección "Diseño": el estilo visual de Liora (solo uno a la vez) y el modo de
- * tema de la app.
- */
 @Composable
-private fun DesignSection(
-    appStyle: AppStyle,
-    themeMode: AppThemeMode,
-    onAppStyleChange: (AppStyle) -> Unit,
-    onOpenThemePicker: () -> Unit,
+private fun AccountsEntry(
+    spotifyConnected: Boolean,
+    youtubeSummary: String,
+    onOpen: () -> Unit,
 ) {
-    SettingsSection(title = "Diseño") {
-        AppStyle.entries.forEach { style ->
-            SettingsRow(
-                title = styleTitle(style),
-                subtitle = { Text(styleDescription(style)) },
-                leading = {
-                    SettingsSolarIcon(
-                        when (style) {
-                            AppStyle.Material -> R.drawable.solar_palette_2_bold
-                            AppStyle.Dynamic -> R.drawable.solar_sun_bold
-                            AppStyle.Glass -> R.drawable.solar_layers_bold
-                        },
-                    )
-                },
-                trailing = {
-                    RadioButton(
-                        selected = style == appStyle,
-                        onClick = { onAppStyleChange(style) },
-                    )
-                },
-                onClick = { onAppStyleChange(style) },
-            )
-
-            HorizontalDivider(
-                modifier = Modifier.padding(start = 16.dp),
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
-        }
-
+    SettingsSection(title = "Cuentas") {
         SettingsRow(
-            title = "Tema de la app",
-            subtitle = { Text(themeModeLabel(themeMode)) },
+            title = "Spotify y YouTube Music",
+            subtitle = {
+                Text(
+                    text = buildString {
+                        append(if (spotifyConnected) "Spotify conectado" else "Spotify sin conectar")
+                        append(" · YT Music: ")
+                        append(youtubeSummary)
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
             leading = {
                 SettingsSolarIcon(
-                    when (themeMode) {
-                        AppThemeMode.System -> R.drawable.solar_monitor_bold
-                        AppThemeMode.Light -> R.drawable.solar_sun_bold
-                        AppThemeMode.Dark -> R.drawable.solar_moon_stars_bold
-                    },
+                    LioraSettingsTabIcons.AccountCircle.filled,
+                    highlighted = spotifyConnected,
                 )
             },
             trailing = {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    imageVector = LioraIcons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
-            onClick = onOpenThemePicker,
+            isFirst = true,
+            isLast = true,
+            onClick = onOpen,
         )
     }
 }
 
-/** Nombre visible de cada estilo visual. */
+@Composable
+private fun AccountsSettings(
+    spotifyConnected: Boolean,
+    onSpotifyConnect: () -> Unit,
+    onSpotifyDisconnect: () -> Unit,
+    youtubeAccounts: List<GoogleAccountSession>,
+    activeYoutubeSession: YoutubeSession?,
+    youtubeBusy: Boolean,
+    onAddYoutubeAccount: () -> Unit,
+    onSelectYoutubeProfile: (accountId: String, profileId: String) -> Unit,
+    onRefreshYoutubeProfiles: (accountId: String) -> Unit,
+    onManageYoutubeChannels: (accountId: String) -> Unit,
+    onRemoveYoutubeAccount: (accountId: String) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsSection(title = "Spotify") {
+            SettingsRow(
+                title = if (spotifyConnected) "Cuenta de Spotify conectada" else "Conectar Spotify",
+                leading = { SpotifyLogo(modifier = Modifier.size(24.dp)) },
+                trailing = {
+                    TextButton(
+                        onClick = if (spotifyConnected) onSpotifyDisconnect else onSpotifyConnect,
+                    ) {
+                        Text(if (spotifyConnected) "Desconectar" else "Conectar")
+                    }
+                },
+                isFirst = true,
+                isLast = true,
+                onClick = if (spotifyConnected) onSpotifyDisconnect else onSpotifyConnect,
+                subtitle = {
+                    Text(
+                        if (spotifyConnected) {
+                            "El Canvas se pide con tu sesión. La contraseña no se guarda."
+                        } else {
+                            "Inicia sesión para que Liora pueda pedir el Canvas a Spotify."
+                        },
+                    )
+                },
+            )
+        }
+
+        YoutubeAccountsSettings(
+            accounts = youtubeAccounts,
+            activeSession = activeYoutubeSession,
+            busy = youtubeBusy,
+            themesEnabled = LocalPixelSettingsStyle.current,
+            onAddAccount = onAddYoutubeAccount,
+            onSelectProfile = onSelectYoutubeProfile,
+            onRefreshProfiles = onRefreshYoutubeProfiles,
+            onManageChannels = onManageYoutubeChannels,
+            onRemoveAccount = onRemoveYoutubeAccount,
+        )
+    }
+}
+
 private fun styleTitle(style: AppStyle): String = when (style) {
     AppStyle.Material -> "Material You"
     AppStyle.Dynamic -> "Dinámico"
     AppStyle.Glass -> "Glass"
 }
 
-/** Explicación corta de cada estilo visual. */
 private fun styleDescription(style: AppStyle): String = when (style) {
     AppStyle.Material -> "Interfaz basada en tu fondo de pantalla"
     AppStyle.Dynamic ->
@@ -844,53 +1379,107 @@ private fun styleDescription(style: AppStyle): String = when (style) {
         "Rediseña la navegacion y usa elementos liquidos. Solo Android 12+; Usa mas GPU"
 }
 
-/** Nombre visible de cada modo de tema. */
 private fun themeModeLabel(mode: AppThemeMode): String = when (mode) {
     AppThemeMode.System -> "Sigue al sistema"
     AppThemeMode.Light -> "Claro"
     AppThemeMode.Dark -> "Oscuro"
 }
 
-/** Nombre visible de cada fondo del reproductor. */
 private fun backgroundStyleLabel(style: PlayerBackground): String = when (style) {
     PlayerBackground.Kawarp -> "Deforme"
     PlayerBackground.Solid -> "Sólido"
+    PlayerBackground.Blurry -> "Blurry"
 }
 
-/** Explicación corta de cada fondo del reproductor. */
 private fun backgroundStyleDescription(style: PlayerBackground): String = when (style) {
     PlayerBackground.Kawarp ->
         "Fondo abstracto y deforme; Usa mas GPU"
     PlayerBackground.Solid ->
         "Color solido de la portada"
+    PlayerBackground.Blurry ->
+        "La carátula de la canción con un difuminado estático suave"
 }
 
-/**
- * Sección "Diseño del reproductor": cómo se viste el reproductor completo.
- */
+private fun coverProviderLabel(provider: CoverProvider): String = when (provider) {
+    CoverProvider.AppleMusic -> "Apple Music"
+    CoverProvider.YouTubeMusic -> "YT Music"
+}
+
+private fun coverProviderDescription(provider: CoverProvider): String = when (provider) {
+    CoverProvider.AppleMusic ->
+        "Busca cada carátula en el catálogo de Apple Music"
+    CoverProvider.YouTubeMusic ->
+        "Usa la miniatura de cada canción en YouTube Music"
+}
+
 @Composable
-private fun PlayerDesignSection(
-    backgroundStyle: PlayerBackground,
-    onOpenBackgroundPicker: () -> Unit,
+private fun ArtworkProviderSection(
+    provider: CoverProvider,
+    onOpenProviderPicker: () -> Unit,
+    canvasEnabled: Boolean,
+    liquidGlass: Boolean,
+    backdrop: PrismalGlassLayer,
+    onCanvasEnabledChange: (Boolean) -> Unit,
 ) {
-    SettingsSection(title = "Diseño del reproductor") {
+    val isPixel = LocalPixelSettingsStyle.current
+    SettingsSection(title = "Portadas") {
         SettingsRow(
-            title = "Estilo del fondo",
-            subtitle = { Text(backgroundStyleLabel(backgroundStyle)) },
-            leading = { SettingsSolarIcon(R.drawable.solar_gallery_wide_bold) },
+            title = "Proveedor de portadas",
+            subtitle = { Text(coverProviderDescription(provider)) },
+            leading = { SettingsSolarIcon(LioraSettingsTabIcons.PlayerBackground.filled) },
             trailing = {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isPixel) {
+                        PixelValuePill(coverProviderLabel(provider))
+                        Spacer(Modifier.width(4.dp))
+                    } else {
+                        Text(
+                            text = coverProviderLabel(provider),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = LioraIcons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            isFirst = true,
+            isLast = false,
+            onClick = onOpenProviderPicker,
+        )
+
+        SettingsGroupDivider()
+
+        SettingsRow(
+            title = "Canvas de Spotify",
+            leading = { SpotifyLogo(modifier = Modifier.size(24.dp)) },
+            trailing = {
+                when {
+                    isPixel -> PixelSwitch(checked = canvasEnabled, onCheckedChange = onCanvasEnabledChange)
+                    liquidGlass -> GlassSwitch(
+                        checked = canvasEnabled,
+                        onCheckedChange = onCanvasEnabledChange,
+                        backdrop = backdrop,
+                    )
+                    else -> Switch(checked = canvasEnabled, onCheckedChange = onCanvasEnabledChange)
+                }
+            },
+            isFirst = false,
+            isLast = true,
+            onClick = { onCanvasEnabledChange(!canvasEnabled) },
+            subtitle = {
+                Text(
+                    "Reproduce el vídeo vertical original de Spotify cuando la " +
+                            "canción lo tenga. Si falta, se usa la portada animada.",
                 )
             },
-            onClick = onOpenBackgroundPicker,
         )
     }
 }
 
-/** Nivel de animación de las letras. */
 private fun lyricsAnimationLabel(level: LyricAnimationLevel): String = when (level) {
     LyricAnimationLevel.Simple -> "Simple"
     LyricAnimationLevel.Normal -> "Normal"
@@ -898,73 +1487,434 @@ private fun lyricsAnimationLabel(level: LyricAnimationLevel): String = when (lev
 }
 
 @Composable
-private fun LyricsSection(
-    animationLevel: LyricAnimationLevel,
+private fun DesignSection(
+    appStyle: AppStyle,
+    themeMode: AppThemeMode,
+    themesEnabled: Boolean,
+    liquidGlassEnabled: Boolean,
     liquidGlass: Boolean,
     backdrop: PrismalGlassLayer,
-    onLevelChange: (LyricAnimationLevel) -> Unit,
+    onAppStyleChange: (AppStyle) -> Unit,
+    onThemesEnabledChange: (Boolean) -> Unit,
+    onLiquidGlassChange: (Boolean) -> Unit,
+    onOpenThemePicker: () -> Unit,
+    onOpenBackgroundPicker: () -> Unit,
+    backgroundStyle: PlayerBackground,
+    coverTransitionStyle: CoverTransitionStyle,
+    onOpenCoverTransitionPicker: () -> Unit,
+    lyricsAnimationLevel: LyricAnimationLevel,
+    onLyricsAnimationLevelChange: (LyricAnimationLevel) -> Unit,
 ) {
-    /*
-     * El slider tiene 3 paradas —Simple, Normal, Exagerada—, en el orden
-     * natural del nivel: 0 apaga la ola, 2 la dispara con todo. Solo el
-     * estilo Glass lleva el material de Prismal; el resto usa el Slider
-     * de Material sin ruido.
-     */
-    SettingsSection(title = "Letras") {
+    val isPixel = LocalPixelSettingsStyle.current
+    val scheme = MaterialTheme.colorScheme
+    val themeOptions = remember { AppStyle.entries.filter { it != AppStyle.Glass } }
+
+    SettingsSection(title = "Diseño") {
         SettingsRow(
-            title = "Animación de letras",
-            leading = { SettingsSolarIcon(R.drawable.solar_text_square_bold) },
+            title = "Habilitar temas",
             subtitle = {
-                Column {
-                    Text(lyricsAnimationLabel(animationLevel))
-
-                    if (liquidGlass) {
-                        LioraGlassSlider(
-                            value = { animationLevel.ordinal.toFloat() },
-                            onValueChange = { value ->
-                                val level = LyricAnimationLevel
-                                    .entries[value.roundToInt()]
-                                    .coerceIn(
-                                        LyricAnimationLevel.Simple,
-                                        LyricAnimationLevel.Exaggerated,
-                                    )
-
-                                if (level != animationLevel) {
-                                    onLevelChange(level)
-                                }
-                            },
-                            valueRange = 0f..2f,
-                            visibilityThreshold = 0.25f,
-                            backdrop = backdrop,
-                            stops = listOf(0f, 1f, 2f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp, bottom = 6.dp),
-                        )
+                Text(
+                    if (themesEnabled) {
+                        "Material You o Dinámico para dar color a la interfaz"
                     } else {
-                        Slider(
-                            value = animationLevel.ordinal.toFloat(),
-                            onValueChange = { value ->
-                                val level = LyricAnimationLevel
-                                    .entries[value.roundToInt()]
-                                    .coerceIn(
-                                        LyricAnimationLevel.Simple,
-                                        LyricAnimationLevel.Exaggerated,
-                                    )
-
-                                if (level != animationLevel) {
-                                    onLevelChange(level)
-                                }
-                            },
-                            valueRange = 0f..2f,
-                            steps = 1,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                        "Tema simple oscuro, sin colores del sistema ni de la portada"
+                    },
+                )
+            },
+            leading = {
+                SettingsSolarIcon(
+                    LioraSettingsTabIcons.Palette.filled,
+                    highlighted = themesEnabled,
+                )
+            },
+            trailing = {
+                when {
+                    isPixel -> PixelSwitch(checked = themesEnabled, onCheckedChange = onThemesEnabledChange)
+                    liquidGlass -> GlassSwitch(
+                        checked = themesEnabled,
+                        onCheckedChange = onThemesEnabledChange,
+                        backdrop = backdrop,
+                    )
+                    else -> Switch(checked = themesEnabled, onCheckedChange = onThemesEnabledChange)
                 }
             },
+            isFirst = true,
+            isLast = false,
+            onClick = { onThemesEnabledChange(!themesEnabled) },
+        )
+
+        if (themesEnabled) {
+            if (isPixel) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(pixelCardShape(isFirst = false, isLast = false))
+                        .background(scheme.surfaceContainerHigh)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Text(
+                        text = "Paleta activa",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = scheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .background(scheme.surfaceContainer)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        themeOptions.forEach { style ->
+                            val selected = style == appStyle
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (selected) scheme.secondaryContainer else scheme.surfaceContainer,
+                                    )
+                                    .clickable { onAppStyleChange(style) }
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = LioraIcons.Default.Check,
+                                        contentDescription = null,
+                                        tint = scheme.onSecondaryContainer,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Text(
+                                    text = styleTitle(style),
+                                    color = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = styleDescription(appStyle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                themeOptions.forEach { style ->
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 16.dp),
+                        color = scheme.outlineVariant,
+                    )
+
+                    SettingsRow(
+                        title = styleTitle(style),
+                        subtitle = { Text(styleDescription(style)) },
+                        leading = {
+                            val selected = style == appStyle
+                            SettingsSolarIcon(
+                                when (style) {
+                                    AppStyle.Material -> LioraSettingsTabIcons.Palette.filled
+                                    AppStyle.Dynamic -> LioraSettingsTabIcons.DynamicStyle.filled
+                                    AppStyle.Glass -> LioraSettingsTabIcons.LiquidGlass.filled
+                                },
+                                highlighted = selected,
+                            )
+                        },
+                        trailing = {
+                            RadioButton(
+                                selected = style == appStyle,
+                                onClick = { onAppStyleChange(style) },
+                            )
+                        },
+                        onClick = { onAppStyleChange(style) },
+                    )
+                }
+            }
+        }
+
+        SettingsGroupDivider()
+
+        SettingsRow(
+            title = "Liquid Glass",
+            enabled = !themesEnabled,
+            subtitle = {
+                Text(
+                    when {
+                        themesEnabled ->
+                            "Solo disponible con el tema simple; con un tema activo se usa Material You"
+                        liquidGlassEnabled ->
+                            "Elementos de cristal líquido en la navegación y los controles"
+                        else ->
+                            "Usa Haze para los mismos elementos, con menos consumo"
+                    },
+                )
+            },
+            leading = {
+                SettingsSolarIcon(
+                    LioraSettingsTabIcons.LiquidGlass.filled,
+                    highlighted = liquidGlassEnabled && !themesEnabled,
+                )
+            },
+            trailing = {
+                when {
+                    isPixel -> PixelSwitch(
+                        checked = false,
+                        onCheckedChange = onLiquidGlassChange,
+                        enabled = false,
+                    )
+                    liquidGlass -> GlassSwitch(
+                        checked = liquidGlassEnabled,
+                        onCheckedChange = onLiquidGlassChange,
+                        backdrop = backdrop,
+                    )
+                    else -> Switch(
+                        checked = liquidGlassEnabled && !themesEnabled,
+                        onCheckedChange = onLiquidGlassChange,
+                        enabled = !themesEnabled,
+                    )
+                }
+            },
+            isFirst = false,
+            isLast = false,
+            onClick = if (themesEnabled) null else ({ onLiquidGlassChange(!liquidGlassEnabled) }),
+        )
+
+        SettingsGroupDivider()
+
+        SettingsRow(
+            title = "Estilo del fondo",
+            subtitle = if (isPixel) {
+                { Text(backgroundStyleDescription(backgroundStyle)) }
+            } else {
+                { Text(backgroundStyleLabel(backgroundStyle)) }
+            },
+            leading = { SettingsSolarIcon(LioraSettingsTabIcons.PlayerBackground.filled) },
+            trailing = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isPixel) {
+                        PixelValuePill(backgroundStyleLabel(backgroundStyle))
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Icon(
+                        imageVector = LioraIcons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = scheme.onSurfaceVariant,
+                    )
+                }
+            },
+            isFirst = false,
+            isLast = false,
+            onClick = onOpenBackgroundPicker,
+        )
+
+        SettingsGroupDivider()
+
+        SettingsRow(
+            title = "Animación de portada",
+            subtitle = { Text(coverTransitionDescription(coverTransitionStyle)) },
+            leading = {
+                SettingsSolarIcon(
+                    LioraSettingsTabIcons.CoverAnimation.filled,
+                    highlighted = coverTransitionStyle != CoverTransitionStyle.Simple,
+                )
+            },
+            trailing = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isPixel) {
+                        PixelValuePill(coverTransitionLabel(coverTransitionStyle))
+                        Spacer(Modifier.width(4.dp))
+                    } else {
+                        Text(
+                            text = coverTransitionLabel(coverTransitionStyle),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = LioraIcons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = scheme.onSurfaceVariant,
+                    )
+                }
+            },
+            isFirst = false,
+            isLast = false,
+            onClick = onOpenCoverTransitionPicker,
+        )
+
+        SettingsGroupDivider()
+
+        if (isPixel) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(pixelCardShape(isFirst = false, isLast = false))
+                    .background(scheme.surfaceContainerHigh)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SettingsSolarIcon(LioraSettingsTabIcons.LyricsStyle.filled, highlighted = true)
+                        Spacer(Modifier.width(14.dp))
+                        Text(
+                            text = "Animación de letras",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.onSurface,
+                        )
+                    }
+                    PixelValuePill(lyricsAnimationLabel(lyricsAnimationLevel))
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CircleShape)
+                        .background(scheme.surfaceContainer)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    LyricAnimationLevel.entries.forEach { level ->
+                        val selected = level == lyricsAnimationLevel
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) scheme.secondaryContainer else scheme.surfaceContainer,
+                                )
+                                .clickable { onLyricsAnimationLevelChange(level) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = lyricsAnimationLabel(level),
+                                color = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            SettingsRow(
+                title = "Animación de letras",
+                leading = { SettingsSolarIcon(LioraSettingsTabIcons.LyricsStyle.filled) },
+                subtitle = {
+                    Column {
+                        Text(lyricsAnimationLabel(lyricsAnimationLevel))
+
+                        if (liquidGlass) {
+                            LioraGlassSlider(
+                                value = { lyricsAnimationLevel.ordinal.toFloat() },
+                                onValueChange = { value ->
+                                    val level = LyricAnimationLevel
+                                        .entries[value.roundToInt()]
+                                        .coerceIn(
+                                            LyricAnimationLevel.Simple,
+                                            LyricAnimationLevel.Exaggerated,
+                                        )
+
+                                    if (level != lyricsAnimationLevel) {
+                                        onLyricsAnimationLevelChange(level)
+                                    }
+                                },
+                                valueRange = 0f..2f,
+                                visibilityThreshold = 0.25f,
+                                backdrop = backdrop,
+                                stops = listOf(0f, 1f, 2f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp, bottom = 6.dp),
+                            )
+                        } else {
+                            Slider(
+                                value = lyricsAnimationLevel.ordinal.toFloat(),
+                                onValueChange = { value ->
+                                    val level = LyricAnimationLevel
+                                        .entries[value.roundToInt()]
+                                        .coerceIn(
+                                            LyricAnimationLevel.Simple,
+                                            LyricAnimationLevel.Exaggerated,
+                                        )
+
+                                    if (level != lyricsAnimationLevel) {
+                                        onLyricsAnimationLevelChange(level)
+                                    }
+                                },
+                                valueRange = 0f..2f,
+                                steps = 1,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                },
+            )
+        }
+
+        SettingsGroupDivider()
+
+        SettingsRow(
+            title = "Tema de la app",
+            subtitle = if (isPixel) {
+                { Text("Claro, oscuro o automático del sistema") }
+            } else {
+                { Text(themeModeLabel(themeMode)) }
+            },
+            leading = {
+                SettingsSolarIcon(
+                    when (themeMode) {
+                        AppThemeMode.System -> LioraSettingsTabIcons.Monitor.filled
+                        AppThemeMode.Light -> LioraSettingsTabIcons.Sun.filled
+                        AppThemeMode.Dark -> LioraSettingsTabIcons.MoonStars.filled
+                    },
+                )
+            },
+            trailing = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isPixel) {
+                        PixelValuePill(themeModeLabel(themeMode))
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Icon(
+                        imageVector = LioraIcons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = scheme.onSurfaceVariant,
+                    )
+                }
+            },
+            isFirst = false,
+            isLast = true,
+            onClick = onOpenThemePicker,
         )
     }
+}
+
+private fun coverTransitionLabel(style: CoverTransitionStyle): String = when (style) {
+    CoverTransitionStyle.Simple -> "Simple"
+    CoverTransitionStyle.Crossfade -> "Crossfade"
+    CoverTransitionStyle.Slide -> "Deslizamiento"
+}
+
+private fun coverTransitionDescription(style: CoverTransitionStyle): String = when (style) {
+    CoverTransitionStyle.Simple -> "Cambio instantáneo sin animación"
+    CoverTransitionStyle.Crossfade -> "Desaparece y entra suavemente entre portadas"
+    CoverTransitionStyle.Slide -> "Deslizamiento elástico con profundidad al estilo Spicy Lyrics"
 }
 
 @Composable
@@ -984,11 +1934,12 @@ private fun StorageSection(
     onOpenCachePicker: () -> Unit,
     onOpenStoredLyrics: () -> Unit,
 ) {
-    // Almacenamiento
+    val isPixel = LocalPixelSettingsStyle.current
+
     SettingsSection(title = "Almacenamiento") {
         SettingsRow(
             title = "Excluir carpetas de audio",
-            leading = { SettingsSolarIcon(R.drawable.solar_folder_open_bold) },
+            leading = { SettingsSolarIcon(LioraSettingsTabIcons.LocalMusicFolder.filled) },
             subtitle = {
                 Text(
                     if (totalFolders == 0) {
@@ -999,49 +1950,61 @@ private fun StorageSection(
                 )
             },
             trailing = {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isPixel && totalFolders > 0) {
+                        PixelValuePill("$activeFolders/$totalFolders")
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Icon(
+                        imageVector = LioraIcons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
+            isFirst = true,
+            isLast = false,
             onClick = onOpenFolderPicker,
         )
 
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 16.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
-        )
+        SettingsGroupDivider()
 
         SettingsRow(
             title = "Ocultar sonidos del sistema",
-            leading = { SettingsSolarIcon(R.drawable.solar_volume_cross_bold) },
+            leading = {
+                SettingsSolarIcon(
+                    LioraSettingsTabIcons.IgnoreShortTracks.filled,
+                    highlighted = filterSystemSounds,
+                )
+            },
             subtitle = { Text("Oculta sonidos de el sistema") },
             trailing = {
-                if (liquidGlass) {
-                    GlassSwitch(
+                when {
+                    isPixel -> PixelSwitch(
+                        checked = filterSystemSounds,
+                        onCheckedChange = onFilterSystemSoundsChange,
+                    )
+                    liquidGlass -> GlassSwitch(
                         checked = filterSystemSounds,
                         onCheckedChange = onFilterSystemSoundsChange,
                         backdrop = backdrop,
                     )
-                } else {
-                    Switch(
+                    else -> Switch(
                         checked = filterSystemSounds,
                         onCheckedChange = onFilterSystemSoundsChange,
                     )
                 }
             },
+            isFirst = false,
+            isLast = false,
             onClick = { onFilterSystemSoundsChange(!filterSystemSounds) },
         )
 
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 16.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
-        )
+        SettingsGroupDivider()
 
         SettingsRow(
             title = "Leer carpetas",
-            leading = { SettingsSolarIcon(R.drawable.solar_refresh_bold) },
+            leading = { SettingsSolarIcon(LioraSettingsTabIcons.RefreshMetadata) },
             subtitle = {
                 Text(
                     "Vuelve a leer el teléfono: encuentra audios nuevos y " +
@@ -1056,24 +2019,23 @@ private fun StorageSection(
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Default.Refresh,
+                        imageVector = LioraIcons.Default.Refresh,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             },
             enabled = !isScanning,
+            isFirst = false,
+            isLast = false,
             onClick = onRescan,
         )
 
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 16.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
-        )
+        SettingsGroupDivider()
 
         SettingsRow(
             title = "Caché de reproducción",
-            leading = { SettingsSolarIcon(R.drawable.solar_database_bold) },
+            leading = { SettingsSolarIcon(LioraSettingsTabIcons.Database.filled) },
             subtitle = {
                 Text(
                     "Actualmente $cacheUsageLabel · " +
@@ -1081,23 +2043,28 @@ private fun StorageSection(
                 )
             },
             trailing = {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isPixel) {
+                        PixelValuePill(LioraPrefs.cacheSizeLabel(cacheMaxMb))
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Icon(
+                        imageVector = LioraIcons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
+            isFirst = false,
+            isLast = false,
             onClick = onOpenCachePicker,
         )
 
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 16.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
-        )
+        SettingsGroupDivider()
 
         SettingsRow(
             title = "Letras guardadas",
-            leading = { SettingsSolarIcon(R.drawable.solar_music_note_2_bold) },
+            leading = { SettingsSolarIcon(LioraSettingsTabIcons.LyricsStyle.filled) },
             subtitle = {
                 Text(
                     if (storedLyricsCount == 0) {
@@ -1109,22 +2076,26 @@ private fun StorageSection(
                 )
             },
             trailing = {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isPixel && storedLyricsCount > 0) {
+                        PixelValuePill("$storedLyricsCount")
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Icon(
+                        imageVector = LioraIcons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
             enabled = storedLyricsCount > 0,
+            isFirst = false,
+            isLast = true,
             onClick = onOpenStoredLyrics,
         )
     }
 }
 
-/**
- * Lista vertical de carpetas con audio. Cada interruptor decide si Liora la
- * reproduce (y la muestra) o la deja fuera por completo.
- */
 @Composable
 private fun FolderPicker(
     folders: List<AudioFolder>,
@@ -1133,6 +2104,8 @@ private fun FolderPicker(
     liquidGlass: Boolean,
     backdrop: PrismalGlassLayer,
 ) {
+    val isPixel = LocalPixelSettingsStyle.current
+
     Text(
         text = "Elige qué carpetas puede reproducir Liora. Las que apagues no " +
                 "aparecen en las listas ni entran en la cola de reproducción.",
@@ -1168,40 +2141,50 @@ private fun FolderPicker(
                         overflow = TextOverflow.Ellipsis,
                     )
                 },
+                leading = if (isPixel) {
+                    {
+                        SettingsSolarIcon(
+                            LioraSettingsTabIcons.LocalMusicFolder.filled,
+                            highlighted = enabled,
+                        )
+                    }
+                } else {
+                    null
+                },
                 trailing = {
-                    if (liquidGlass) {
-                        GlassSwitch(
+                    when {
+                        isPixel -> PixelSwitch(
+                            checked = enabled,
+                            onCheckedChange = { checked -> onToggle(folder.path, !checked) },
+                        )
+                        liquidGlass -> GlassSwitch(
                             checked = enabled,
                             onCheckedChange = { checked -> onToggle(folder.path, !checked) },
                             backdrop = backdrop,
                         )
-                    } else {
-                        Switch(
+                        else -> Switch(
                             checked = enabled,
                             onCheckedChange = { checked -> onToggle(folder.path, !checked) },
                         )
                     }
                 },
+                isFirst = index == 0,
+                isLast = index == folders.lastIndex,
                 onClick = { onToggle(folder.path, enabled) },
             )
 
             if (index != folders.lastIndex) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 16.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
+                SettingsGroupDivider()
             }
         }
     }
 }
 
-/** Resumen corto de una ruta larga: "…/emulated/0/Download". */
 private fun prettyPath(path: String): String {
     val parts = path.trim('/').split('/').filter { it.isNotEmpty() }
     return if (parts.size <= 3) path else "…/" + parts.takeLast(3).joinToString("/")
 }
 
-/** Selector del tamaño máximo de la caché de reproducción. */
 @Composable
 private fun CacheSizeDialog(
     currentMb: Int,
@@ -1209,11 +2192,16 @@ private fun CacheSizeDialog(
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isPixel = LocalPixelSettingsStyle.current
+    val scheme = MaterialTheme.colorScheme
+
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = scheme.surfaceContainerHigh,
         title = { Text("Caché de reproducción") },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(if (isPixel) 4.dp else 0.dp)) {
                 Text(
                     text = "Máximo de espacio que Liora puede usar para copias " +
                             "temporales de la música. Ahora mismo ocupa $usageLabel.",
@@ -1222,21 +2210,30 @@ private fun CacheSizeDialog(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 LioraPrefs.CACHE_SIZES_MB.forEach { mb ->
+                    val selected = mb == currentMb
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
+                            .then(
+                                if (isPixel && selected) {
+                                    Modifier.background(scheme.secondaryContainer)
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .clickable { onSelect(mb) }
-                            .padding(vertical = 2.dp),
+                            .padding(horizontal = if (isPixel) 8.dp else 0.dp, vertical = 2.dp),
                     ) {
                         RadioButton(
-                            selected = mb == currentMb,
+                            selected = selected,
                             onClick = { onSelect(mb) },
                         )
                         Text(
                             text = LioraPrefs.cacheSizeLabel(mb),
                             style = MaterialTheme.typography.bodyLarge,
+                            color = if (isPixel && selected) scheme.onSecondaryContainer else scheme.onSurface,
                         )
                     }
                 }
@@ -1248,18 +2245,22 @@ private fun CacheSizeDialog(
     )
 }
 
-/** Selector del modo de tema: según el sistema, claro u oscuro. */
 @Composable
 private fun ThemeModeDialog(
     current: AppThemeMode,
     onSelect: (AppThemeMode) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isPixel = LocalPixelSettingsStyle.current
+    val scheme = MaterialTheme.colorScheme
+
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = scheme.surfaceContainerHigh,
         title = { Text("Tema de la app") },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(if (isPixel) 4.dp else 0.dp)) {
                 Text(
                     text = "Elige si Liora sigue el modo del teléfono o si se ve " +
                             "siempre clara u oscura.",
@@ -1268,29 +2269,39 @@ private fun ThemeModeDialog(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 AppThemeMode.entries.forEach { mode ->
+                    val selected = mode == current
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
+                            .then(
+                                if (isPixel && selected) {
+                                    Modifier.background(scheme.secondaryContainer)
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .clickable { onSelect(mode) }
-                            .padding(vertical = 2.dp),
+                            .padding(horizontal = if (isPixel) 8.dp else 0.dp, vertical = 4.dp),
                     ) {
                         RadioButton(
-                            selected = mode == current,
+                            selected = selected,
                             onClick = { onSelect(mode) },
                         )
                         SettingsSolarIcon(
                             when (mode) {
-                                AppThemeMode.System -> R.drawable.solar_monitor_bold
-                                AppThemeMode.Light -> R.drawable.solar_sun_bold
-                                AppThemeMode.Dark -> R.drawable.solar_moon_stars_bold
+                                AppThemeMode.System -> LioraSettingsTabIcons.Monitor.filled
+                                AppThemeMode.Light -> LioraSettingsTabIcons.Sun.filled
+                                AppThemeMode.Dark -> LioraSettingsTabIcons.MoonStars.filled
                             },
-                            modifier = Modifier.padding(start = 8.dp, end = 10.dp),
+                            highlighted = selected,
+                            modifier = Modifier.padding(start = 6.dp, end = 10.dp),
                         )
                         Text(
                             text = themeModeLabel(mode),
                             style = MaterialTheme.typography.bodyLarge,
+                            color = if (isPixel && selected) scheme.onSecondaryContainer else scheme.onSurface,
                         )
                     }
                 }
@@ -1302,18 +2313,22 @@ private fun ThemeModeDialog(
     )
 }
 
-/** Selector del fondo del reproductor: el campo vivo o un único color. */
 @Composable
 private fun BackgroundStyleDialog(
     current: PlayerBackground,
     onSelect: (PlayerBackground) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isPixel = LocalPixelSettingsStyle.current
+    val scheme = MaterialTheme.colorScheme
+
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = scheme.surfaceContainerHigh,
         title = { Text("Estilo del fondo") },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(if (isPixel) 6.dp else 0.dp)) {
                 Text(
                     text = "Elige qué se ve detrás de la portada en el reproductor.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -1321,34 +2336,49 @@ private fun BackgroundStyleDialog(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 PlayerBackground.entries.forEach { style ->
+                    val selected = style == current
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
+                            .then(
+                                if (isPixel && selected) {
+                                    Modifier.background(scheme.secondaryContainer)
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .clickable { onSelect(style) }
-                            .padding(vertical = 2.dp),
+                            .padding(horizontal = if (isPixel) 8.dp else 0.dp, vertical = 6.dp),
                     ) {
                         RadioButton(
-                            selected = style == current,
+                            selected = selected,
                             onClick = { onSelect(style) },
                         )
                         SettingsSolarIcon(
                             when (style) {
-                                PlayerBackground.Kawarp -> R.drawable.solar_layers_bold
-                                PlayerBackground.Solid -> R.drawable.solar_palette_2_bold
+                                PlayerBackground.Kawarp -> LioraSettingsTabIcons.KawarpBackground.filled
+                                PlayerBackground.Solid -> LioraSettingsTabIcons.Palette.filled
+                                PlayerBackground.Blurry -> LioraSettingsTabIcons.PlayerBackground.filled
                             },
-                            modifier = Modifier.padding(start = 8.dp, end = 10.dp),
+                            highlighted = selected,
+                            modifier = Modifier.padding(start = 6.dp, end = 10.dp),
                         )
-                        Column(modifier = Modifier.padding(start = 4.dp)) {
+                        Column(modifier = Modifier.padding(start = 2.dp)) {
                             Text(
                                 text = backgroundStyleLabel(style),
                                 style = MaterialTheme.typography.bodyLarge,
+                                color = if (isPixel && selected) scheme.onSecondaryContainer else scheme.onSurface,
                             )
                             Text(
                                 text = backgroundStyleDescription(style),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (isPixel && selected) {
+                                    scheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                } else {
+                                    scheme.onSurfaceVariant
+                                },
                             )
                         }
                     }
@@ -1362,68 +2392,175 @@ private fun BackgroundStyleDialog(
 }
 
 @Composable
-private fun SettingsSolarIcon(
-    iconRes: Int,
-    modifier: Modifier = Modifier,
+private fun CoverProviderPicker(
+    current: CoverProvider,
+    onSelect: (CoverProvider) -> Unit,
+    liquidGlass: Boolean,
+    backdrop: PrismalGlassLayer,
 ) {
-    Icon(
-        painter = painterResource(iconRes),
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.primary,
-        modifier = modifier.size(24.dp),
+    val isPixel = LocalPixelSettingsStyle.current
+
+    Text(
+        text = "Elige de dónde salen las carátulas. Solo puede estar activo un " +
+                "proveedor; al cambiarlo, todas las portadas se vuelven a descargar.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
     )
+
+    SettingsSection(title = "Proveedor activo: ${coverProviderLabel(current)}") {
+        CoverProvider.entries.forEachIndexed { index, provider ->
+            val enabled = provider == current
+
+            SettingsRow(
+                title = coverProviderLabel(provider),
+                subtitle = { Text(coverProviderDescription(provider)) },
+                leading = {
+                    SettingsSolarIcon(
+                        LioraSettingsTabIcons.PlayerBackground.filled,
+                        highlighted = enabled,
+                    )
+                },
+                trailing = {
+                    when {
+                        isPixel -> PixelSwitch(
+                            checked = enabled,
+                            onCheckedChange = { checked ->
+                                if (checked && provider != current) onSelect(provider)
+                            },
+                        )
+                        liquidGlass -> GlassSwitch(
+                            checked = enabled,
+                            onCheckedChange = { checked ->
+                                if (checked && provider != current) onSelect(provider)
+                            },
+                            backdrop = backdrop,
+                        )
+                        else -> Switch(
+                            checked = enabled,
+                            onCheckedChange = { checked ->
+                                if (checked && provider != current) onSelect(provider)
+                            },
+                        )
+                    }
+                },
+                isFirst = index == 0,
+                isLast = index == CoverProvider.entries.lastIndex,
+                onClick = { if (provider != current) onSelect(provider) },
+            )
+
+            if (index != CoverProvider.entries.lastIndex) {
+                SettingsGroupDivider()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSolarIcon(
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.isDark
+
+    val background = if (highlighted) {
+        scheme.primaryContainer
+    } else {
+        if (isDark) Color(0xFF3A3A3C) else Color(0xFFE4E4E7)
+    }
+
+    val tint = if (highlighted) {
+        scheme.onPrimaryContainer
+    } else {
+        if (isDark) Color.White else Color(0xFF1C1C1E)
+    }
+
+    Box(
+        modifier = modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(background),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(24.dp),
+        )
+    }
 }
 
 @Composable
 private fun AboutSection(
     versionName: String,
     onOpenRepository: () -> Unit,
+    onShowTutorial: () -> Unit,
 ) {
     SettingsSection(title = "Acerca de") {
         SettingsRow(
             title = "Versión",
             subtitle = { Text(versionName) },
-            leading = { SettingsSolarIcon(R.drawable.solar_info_square_bold) },
+            leading = { SettingsSolarIcon(LioraSettingsTabIcons.InfoSquare.filled) },
+            isFirst = true,
+            isLast = false,
         )
 
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 16.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
-        )
-
-        SettingsRow(
-            title = "Licencia",
-            subtitle = { Text("AGPL-3.0 · software libre") },
-            leading = { SettingsSolarIcon(R.drawable.solar_file_text_bold) },
-        )
-
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 16.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
-        )
+        SettingsGroupDivider()
 
         SettingsRow(
-            title = "Iconos",
-            subtitle = { Text("Solar Icons · 480 Design · CC BY 4.0") },
-            leading = { SettingsSolarIcon(R.drawable.solar_palette_2_bold) },
-        )
-
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 16.dp),
-            color = MaterialTheme.colorScheme.outlineVariant,
-        )
-
-        SettingsRow(
-            title = "Repositorio",
-            subtitle = { Text("github.com/Slourzz/Liora") },
-            leading = { SettingsSolarIcon(R.drawable.solar_code_square_bold) },
+            title = "Ver tutorial",
+            subtitle = { Text("Vuelve a ver la guía del reproductor") },
+            leading = { SettingsSolarIcon(LioraSettingsTabIcons.DynamicStyle.filled) },
             trailing = {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    imageVector = LioraIcons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
+            isFirst = false,
+            isLast = false,
+            onClick = onShowTutorial,
+        )
+
+        SettingsGroupDivider()
+
+        SettingsRow(
+            title = "Licencia",
+            subtitle = { Text("AGPL-3.0 · software libre") },
+            leading = { SettingsSolarIcon(LioraSettingsTabIcons.FileText.filled) },
+            isFirst = false,
+            isLast = false,
+        )
+
+        SettingsGroupDivider()
+
+        SettingsRow(
+            title = "Iconos",
+            subtitle = { Text("Liora Icons (diseño propio)") },
+            leading = { SettingsSolarIcon(LioraSettingsTabIcons.IconCredits.filled) },
+            isFirst = false,
+            isLast = false,
+        )
+
+        SettingsGroupDivider()
+
+        SettingsRow(
+            title = "Repositorio",
+            subtitle = { Text("github.com/Slourzz/Liora") },
+            leading = { SettingsSolarIcon(LioraSettingsTabIcons.CodeSquare.filled) },
+            trailing = {
+                Icon(
+                    imageVector = LioraIcons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            isFirst = false,
+            isLast = true,
             onClick = onOpenRepository,
         )
     }
@@ -1434,23 +2571,39 @@ private fun SettingsSection(
     title: String,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val isPixel = LocalPixelSettingsStyle.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .padding(
+                horizontal = if (isPixel) 16.dp else 14.dp,
+                vertical = if (isPixel) 8.dp else 6.dp,
+            ),
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleSmall,
+            style = if (isPixel) {
+                MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+            } else {
+                MaterialTheme.typography.titleSmall
+            },
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = 12.dp, bottom = 8.dp),
+            modifier = Modifier.padding(start = if (isPixel) 16.dp else 12.dp, bottom = 8.dp),
         )
-        Surface(
-            shape = SectionShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(content = content)
+        if (isPixel) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                content = content,
+            )
+        } else {
+            Surface(
+                shape = SectionShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(content = content)
+            }
         }
     }
 }
@@ -1524,7 +2677,7 @@ private fun IconRow(
             }
             if (selected) {
                 Icon(
-                    imageVector = Icons.Default.Check,
+                    imageVector = LioraIcons.Default.Check,
                     contentDescription = "Seleccionado",
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier

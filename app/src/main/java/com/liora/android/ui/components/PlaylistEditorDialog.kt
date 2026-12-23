@@ -17,10 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -159,7 +155,7 @@ fun PlaylistEditorDialog(
                             )
                         } else {
                             Icon(
-                                imageVector = Icons.Rounded.AddPhotoAlternate,
+                                imageVector = LioraIcons.Rounded.AddPhotoAlternate,
                                 contentDescription = "Elegir portada",
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(19.dp),
@@ -179,7 +175,7 @@ fun PlaylistEditorDialog(
                     if (coverPath != null) {
                         TextButton(onClick = { coverPath = null }) {
                             Icon(
-                                imageVector = Icons.Rounded.Close,
+                                imageVector = LioraIcons.Rounded.Close,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -250,7 +246,7 @@ fun PlaylistEditorDialog(
                             },
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
+                                imageVector = LioraIcons.Rounded.DeleteOutline,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp),
                             )

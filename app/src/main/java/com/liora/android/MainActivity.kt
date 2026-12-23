@@ -17,6 +17,7 @@ import com.liora.android.debug.LioraJankDiagnostics
 import com.liora.android.data.identification.SongIdentificationRepository
 import com.liora.android.data.lyrics.AppleMusicLyricsRepository
 import com.liora.android.data.lyrics.LioraLyricsRepository
+import com.liora.android.data.lyrics.LyricsRepository
 import com.liora.android.data.lyrics.LyricsStore
 import com.liora.android.data.lyrics.LyricsTranslationRepository
 import com.liora.android.data.lyrics.SpicyLyricsRepository
@@ -59,24 +60,30 @@ class MainActivity : ComponentActivity() {
             lyricsRepository = LioraLyricsRepository(
                 spicyLyrics = SpicyLyricsRepository(applicationContext),
                 appleMusicLyrics = AppleMusicLyricsRepository(applicationContext),
-                songIdentification = SongIdentificationRepository(applicationContext),
+                chainLyrics = LyricsRepository(apple = AppleMusicLyricsRepository(applicationContext)),
+                songIdentification = SongIdentificationRepository(
+                    context = applicationContext,
+                    spotifyToken = { extensions.spotifyCanvas.sessionAccessToken() },
+                    spotifySearch = { title, artist, album ->
+                        extensions.spotifyCanvas.searchTrackId(title, artist, album)
+                    },
+                ),
                 store = LyricsStore(applicationContext),
             ),
             translationRepository = LyricsTranslationRepository(applicationContext),
             extensions = extensions,
             appContext = applicationContext,
         )
-        viewModel.initializeMediaController(this)
-
+        viewModel.initializeMediaController(applicationContext)
         lifecycleScope.launch {
             app.awaitExtensionsLoaded()
+            // El Inicio se carga durante la intro para que el contenido y sus
+            // portadas estén listos justo cuando la nota aterrice.
             viewModel.onExtensionsLoaded()
         }
 
         audioPermissionState.value = checkAudioPermission()
-        if (audioPermissionState.value) {
-            viewModel.loadSongs()
-        }
+        viewModel.loadSongs()
 
         setContent {
             val hasPermission by audioPermissionState

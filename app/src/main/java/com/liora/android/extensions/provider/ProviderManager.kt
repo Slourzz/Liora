@@ -2,6 +2,7 @@ package com.liora.android.extensions.provider
 
 import com.liora.android.data.identification.SearchNameSimilarity
 import com.liora.android.data.model.Song
+import com.liora.android.extensions.model.AnimatedArtwork
 import com.liora.android.extensions.model.AudioSource
 import com.liora.android.extensions.model.AudioSourceKind
 import com.liora.android.extensions.model.Availability
@@ -46,6 +47,12 @@ class ProviderManager(
      */
     private val youtube: YoutubeResolver? = null,
 ) {
+
+    data class ResolvedPlaybackStreams(
+        val audio: AudioSource,
+        val video: AudioSource? = null,
+        val isVideoHls: Boolean = false,
+    )
 
     /** Convierte una pista nativa al contrato de proveedores. */
     private fun YoutubeResolver.SearchTrack.toProvider(extensionId: String): ProviderTrack =
@@ -193,8 +200,6 @@ class ProviderManager(
      * haya respondido (por ejemplo, playlists guardadas aunque los mixes fallen).
      */
     suspend fun youtubeMusicLibrary(): ProviderYoutubeLibrary = withContext(Dispatchers.IO) {
-        // YouTube Music es un proveedor nativo de Liora; la biblioteca no debe
-        // depender de que el usuario haya instalado además el paquete JS `ytmusic`.
         val resolver = youtube ?: return@withContext ProviderYoutubeLibrary()
         try {
             withTimeout(PROVIDER_TIMEOUT_MS) {
@@ -240,7 +245,7 @@ class ProviderManager(
                         .filter { item ->
                             val collection = item.collection
                             collection != null && collection.kind == ProviderCollectionKind.PLAYLIST &&
-                                collection.id !in savedIds
+                                    collection.id !in savedIds
                         }
                     ProviderHomeShelf(title = shelf.title, subtitle = shelf.subtitle, items = items)
                         .takeIf { it.items.isNotEmpty() }
@@ -434,6 +439,82 @@ class ProviderManager(
         }
 
     /**
+     * La portada de una canción en YouTube Music.
+     *
+     * La usa el ajuste "Proveedor de portadas" cuando se elige YT Music. La
+     * búsqueda se puntúa por título y artista para no devolver la miniatura de
+     * otra versión; una coincidencia floja se descarta para que la canción
+     * conserve su carátula anterior.
+     */
+    suspend fun coverArtwork(
+        title: String,
+        artist: String,
+        album: String = "",
+    ): String? = withContext(Dispatchers.IO) {
+        val resolver = youtube ?: return@withContext null
+        val query = listOf(artist, title, album)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        if (query.isBlank()) return@withContext null
+
+        try {
+            val candidates = withTimeout(PROVIDER_TIMEOUT_MS) {
+                resolver.search(query, limit = 8)
+            }
+            val scored = candidates
+                .filterNot { it.artworkUrl.isNullOrBlank() }
+                .map { track ->
+                    SearchNameSimilarity.score(title, artist, track.title, track.artist) to track
+                }
+            val (score, best) = scored.maxByOrNull { it.first } ?: return@withContext null
+            if (score < 0.62) return@withContext null
+            best.artworkUrl
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            com.liora.android.extensions.ExtLog.w(
+                "YT Music no dio portada para '$query': ${error.message}",
+            )
+            null
+        }
+    }
+
+    /**
+     * La portada animada de una canción, según las extensiones de portadas.
+     *
+     * Se pregunta por orden a las extensiones activas. La URL que entregan se
+     * comprueba contra sus permisos de red, igual que una fuente de audio: una
+     * extensión no puede colar un flujo de un dominio que no le corresponde.
+     */
+    suspend fun animatedArtwork(
+        title: String,
+        artist: String,
+        album: String,
+    ): AnimatedArtwork? = withContext(Dispatchers.IO) {
+        if (title.isBlank() && album.isBlank()) return@withContext null
+        for (entry in registry.providers(ProviderType.ARTWORK)) {
+            val artwork = runCatching {
+                entry.runtime.getAnimatedArtwork(title, artist, album)
+            }.getOrElse { error ->
+                com.liora.android.extensions.ExtLog.w(
+                    "La extensión de portadas '${entry.extensionId}' falló: ${error.message}",
+                )
+                null
+            } ?: continue
+
+            val host = hostOf(artwork.url)
+            if (!entry.allowsDomain(host)) {
+                com.liora.android.extensions.ExtLog.w(
+                    "La extensión de portadas '${entry.extensionId}' devolvió '$host', un dominio sin permiso",
+                )
+                continue
+            }
+            return@withContext artwork.copy(providerId = entry.extensionId)
+        }
+        null
+    }
+
+    /**
      * Busca el catálogo completo de los proveedores: pistas, álbumes, listas
      * y artista.
      *
@@ -574,8 +655,8 @@ class ProviderManager(
     /**
      * Recupera la radio real de YouTube Music asociada a un vídeo.
      *
-     * YouTube Music identifica esta estación con el browseId RDAMVM + videoId.
-     * Reutilizamos el parser de colecciones para conservar el orden del proveedor.
+     * YouTube Music identifica esta estación con el playlistId RDAMVM +
+     * videoId y la sirve por /next (no por /browse, que responde 400).
      */
     suspend fun radioTracks(trackId: String, limit: Int = 40): List<ProviderTrack> =
         withContext(Dispatchers.IO) {
@@ -584,7 +665,7 @@ class ProviderManager(
             if (cleanId.isEmpty()) return@withContext emptyList()
             try {
                 withTimeout(PROVIDER_TIMEOUT_MS) {
-                    resolver.collectionTracks("RDAMVM$cleanId", limit.coerceIn(1, 100))
+                    resolver.radioTracks(cleanId, limit.coerceIn(1, 100))
                         .map { it.toProvider(YOUTUBE_PROVIDER_ID) }
                         .distinctBy { it.id }
                 }
@@ -690,40 +771,91 @@ class ProviderManager(
         quality: String? = null,
         providerId: String? = null,
     ): AudioSource? = withContext(Dispatchers.IO) {
-            if (providerId == YOUTUBE_PROVIDER_ID && youtube != null) {
-                return@withContext runCatching {
-                    youtube.resolve(trackId).toAudioSource(AudioSourceKind.PLAYABLE)
-                }.getOrElse { error ->
-                    com.liora.android.extensions.ExtLog.w("YT no pudo resolver $trackId: ${error.message}")
+        if (providerId == YOUTUBE_PROVIDER_ID && youtube != null) {
+            return@withContext runCatching {
+                youtube.resolve(trackId).toAudioSource(AudioSourceKind.PLAYABLE)
+            }.getOrElse { error ->
+                com.liora.android.extensions.ExtLog.w("YT no pudo resolver $trackId: ${error.message}")
+                null
+            }
+        }
+        for (entry in registry.providers(ProviderType.AUDIO_SOURCE)
+            .filterNot { it.extensionId == YOUTUBE_PROVIDER_ID }
+        ) {
+            val source = runCatching { entry.runtime.getAudioSource(trackId, quality) }
+                .getOrElse { error ->
+                    registry.setError(entry.extensionId, error.message)
                     null
                 }
+            if (source == null) continue
+            val host = hostOf(source.url)
+            if (!entry.allowsDomain(host)) {
+                registry.setError(
+                    entry.extensionId,
+                    "La fuente apunta a '$host', un dominio sin permiso",
+                )
+                continue
             }
-            for (entry in registry.providers(ProviderType.AUDIO_SOURCE)
-                .filterNot { it.extensionId == YOUTUBE_PROVIDER_ID }
-            ) {
-                val source = runCatching { entry.runtime.getAudioSource(trackId, quality) }
-                    .getOrElse { error ->
-                        registry.setError(entry.extensionId, error.message)
-                        null
-                    }
-                if (source == null) continue
-                val host = hostOf(source.url)
-                if (!entry.allowsDomain(host)) {
-                    registry.setError(
-                        entry.extensionId,
-                        "La fuente apunta a '$host', un dominio sin permiso",
+            return@withContext source
+        }
+        null
+    }
+
+    /**
+     * Resuelve los flujos de reproducción de YouTube Music (audio y, si se solicita
+     * y está disponible, el stream de vídeo adaptativo para combinar con Media3).
+     */
+    suspend fun youtubePlaybackStreams(
+        trackId: String,
+        preferVideo: Boolean,
+        maxVideoHeight: Int? = null,
+        videoOnlyProbe: Boolean = false,
+    ): ResolvedPlaybackStreams? = withContext(Dispatchers.IO) {
+        val resolver = youtube ?: return@withContext null
+        runCatching {
+            val resolved = resolver.resolve(
+                trackId,
+                preferVideo = preferVideo,
+                maxVideoHeight = maxVideoHeight,
+                videoOnlyProbe = videoOnlyProbe,
+            )
+            val audio = resolved.toAudioSource(AudioSourceKind.PLAYABLE)
+            val video = resolved.videoUrl?.takeIf { it.isNotBlank() }?.let { vUrl ->
+                AudioSource(
+                    kind = AudioSourceKind.PLAYABLE,
+                    url = vUrl,
+                    mimeType = resolved.videoMimeType?.substringBefore(";")?.trim()?.ifBlank { null },
+                    bitrateKbps = resolved.videoBitrate?.div(1_000)?.takeIf { it > 0 },
+                    sampleRateHz = null,
+                    durationMs = resolved.durationMs,
+                    expiresAtMs = resolved.expiresAtMs,
+                    headers = resolved.headers,
+                    notes = "Vídeo de YouTube Music ${resolved.videoHeight ?: ""}p (${resolved.clientName})",
+                )
+            }
+            val isVideoHls = video != null && (
+                    video.mimeType?.contains("mpegurl", ignoreCase = true) == true ||
+                            video.mimeType?.contains("m3u8", ignoreCase = true) == true ||
+                            video.url.contains(".m3u8", ignoreCase = true) ||
+                            video.url.contains("/hls_", ignoreCase = true) ||
+                            video.url.contains("manifest/hls", ignoreCase = true)
                     )
-                    continue
-                }
-                return@withContext source
-            }
+            ResolvedPlaybackStreams(audio = audio, video = video, isVideoHls = isVideoHls)
+        }.getOrElse { error ->
+            com.liora.android.extensions.ExtLog.w("YT no pudo resolver streams de $trackId: ${error.message}")
             null
         }
+    }
+
+    /** Invalida la resolución cacheada de un vídeo para pedir una URL nueva. */
+    fun invalidateYoutubeVideo(videoId: String) {
+        youtube?.invalidateVideoCache(videoId)
+    }
 
     /** La disponibilidad de una pista, según los proveedores de audio. */
     suspend fun availability(trackId: String): Availability = withContext(Dispatchers.IO) {
         for (entry in (registry.providers(ProviderType.AUDIO_SOURCE) +
-            registry.providers(ProviderType.AUDIO_DOWNLOAD)).distinctBy { it.extensionId }
+                registry.providers(ProviderType.AUDIO_DOWNLOAD)).distinctBy { it.extensionId }
             .filterNot { it.extensionId == YOUTUBE_PROVIDER_ID }
         ) {
             val availability = runCatching { entry.runtime.checkAvailability(trackId) }

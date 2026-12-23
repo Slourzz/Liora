@@ -10,8 +10,15 @@ import com.liora.android.extensions.net.hostOf
 import com.liora.android.extensions.session.SessionStore
 import java.io.IOException
 import java.io.InputStream
-import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.URI
+import java.util.concurrent.TimeUnit
+import okhttp3.Call
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 
 /**
  * Las cabeceras que una fuente de audio necesita.
@@ -67,113 +74,245 @@ class PolicyHttpDataSource(
     private val sessions: SessionStore? = null,
 ) : DataSource {
 
-    private var connection: HttpURLConnection? = null
+    private var call: Call? = null
+    private var response: Response? = null
     private var stream: InputStream? = null
     private var currentUrl: String = ""
+    private var originUri: String = ""
     private var redirects = 0
 
     private val responseHeaders: MutableMap<String, List<String>> = mutableMapOf()
+
+    // Estado para descargar por tramos acotados. Algunos clientes de YouTube
+    // (TVHTML5, por ejemplo) rechazan con 403 un `Range: bytes=N-` abierto y
+    // solo sirven rangos con final explícito; ahí se pide un tramo, y cuando
+    // se agota se abre el siguiente de forma transparente para Media3.
+    private var chunkedRanges = false
+    private var absolutePosition = 0L
+    private var totalEndExclusive = -1L
+    private var specEndExclusive = -1L
+    private var chunkEndExclusive = -1L
+    private var lastChunkWasFinal = false
+    private var currentChunkRemaining = -1L
 
     override fun addTransferListener(transferListener: TransferListener) = Unit
 
     override fun open(dataSpec: DataSpec): Long {
         currentUrl = dataSpec.uri.toString()
+        originUri = currentUrl
         redirects = 0
         val start = dataSpec.position.coerceAtLeast(0L)
         val requestedLength =
             if (dataSpec.length == C.LENGTH_UNSET.toLong()) -1L else dataSpec.length
         val providerHeaders = ProviderSourceRegistry.headersFor(dataSpec.uri.toString()).orEmpty()
         val providerRequestsRange = providerHeaders.keys.any { it.equals("Range", ignoreCase = true) }
+        val isGoogleVideo = hostOf(currentUrl).endsWith(".googlevideo.com")
+        chunkedRanges = providerRequestsRange || isGoogleVideo
+        absolutePosition = start
+        totalEndExclusive = if (requestedLength >= 0L) start + requestedLength else -1L
+        specEndExclusive = if (requestedLength >= 0L) start + requestedLength else -1L
+        chunkEndExclusive = -1L
+        lastChunkWasFinal = false
+
+        val open = openChunk(start, requestedLength)
+        absolutePosition = start
+        responseHeaders.clear()
+        responseHeaders.putAll(open.headers.toMultimap())
+        val end = if (specEndExclusive >= 0L) specEndExclusive else totalEndExclusive
+        return when {
+            end >= 0L -> (end - start).coerceAtLeast(0L)
+            !chunkedRanges && currentChunkRemaining >= 0L -> currentChunkRemaining
+            else -> C.LENGTH_UNSET.toLong()
+        }
+    }
+
+    /**
+     * Abre una petición HTTP para el tramo que empieza en [start].
+     *
+     * Fija [chunkEndExclusive] y, si la respuesta lo declara, el tamaño total
+     * del recurso en [totalEndExclusive].
+     */
+    private fun openChunk(start: Long, remainingLength: Long): Response {
+        val dataUri = originUri
+        var stripCookiesOnRetry = false
         while (true) {
             policy.rejectionReason(currentUrl)?.let { throw IOException(it) }
-            val isSameHost = hostOf(currentUrl) == hostOf(dataSpec.uri.toString())
+            val isSameHost = hostOf(currentUrl) == hostOf(dataUri)
+            val isGoogleVideoHost = hostOf(currentUrl).endsWith(".googlevideo.com")
+            val providerHeaders = ProviderSourceRegistry.headersFor(dataUri).orEmpty()
             val headers = if (isSameHost) {
                 providerHeaders
             } else {
                 // A otro dominio no viajan las cabeceras sensibles.
                 providerHeaders.filterKeys { it.lowercase() !in policy.sensitiveHeaders }
             }
-            // La sesion del usuario viaja con la peticion: sin ella, algunos
-            // servidores no sirven el archivo.
             val withSession = sessionHeaders(currentUrl, headers)
             val sent = LinkedHashMap<String, String>()
             for ((key, value) in withSession) {
-                if (!key.equals("Range", ignoreCase = true)) sent[key] = value
+                if (key.equals("Range", ignoreCase = true)) continue
+                if (isGoogleVideoHost && (
+                            key.equals("Cookie", ignoreCase = true) ||
+                                    key.equals("Authorization", ignoreCase = true) ||
+                                    key.equals("Origin", ignoreCase = true) ||
+                                    key.equals("Referer", ignoreCase = true)
+                            )
+                ) {
+                    continue
+                }
+                if (stripCookiesOnRetry && (
+                            key.equals("Cookie", ignoreCase = true) ||
+                                    key.equals("Authorization", ignoreCase = true) ||
+                                    key.equals("Origin", ignoreCase = true) ||
+                                    key.equals("Referer", ignoreCase = true)
+                            )
+                ) {
+                    continue
+                }
+                sent[key] = value
             }
-            rangeFor(start, requestedLength, providerRequestsRange)?.let { sent["Range"] = it }
 
-            val open = URI(currentUrl).toURL().openConnection() as HttpURLConnection
-            open.connectTimeout = CONNECT_TIMEOUT_MS
-            open.readTimeout = READ_TIMEOUT_MS
-            open.instanceFollowRedirects = false
-            open.setRequestProperty("Accept-Encoding", "identity")
-            for ((key, value) in sent) open.setRequestProperty(key, value)
+            // Final del tramo que se va a pedir. Los clientes que exigen rangos
+            // acotados usan tramos de 512 KiB (el mismo tamaño con el que se
+            // verifica el CDN); pedir un tramo mayor puede devolver 403.
+            val chunkSize = if (start == 0L) FIRST_CHUNK_BYTES else CHUNK_BYTES
+            val wantedEnd = when {
+                chunkedRanges -> {
+                    val byChunk = start + chunkSize - 1L
+                    if (remainingLength >= 0L) {
+                        minOf(byChunk, start + remainingLength - 1L)
+                    } else {
+                        byChunk
+                    }
+                }
+                remainingLength >= 0L -> start + remainingLength - 1L
+                else -> start + chunkSize - 1L
+            }
+            val rawRange = if (chunkedRanges) {
+                // Siempre con final explícito: es lo que acepta googlevideo.
+                "bytes=$start-${wantedEnd.coerceAtLeast(start)}"
+            } else {
+                rangeFor(start, remainingLength)
+            }
+            val effectiveRange = rawRange ?: if (isGoogleVideoHost) {
+                "bytes=$start-${start + chunkSize - 1L}"
+            } else {
+                null
+            }
+            effectiveRange?.let { sent["Range"] = it }
 
-            val status = open.responseCode
-            val location = open.getHeaderField("Location")
+            val requestBuilder = Request.Builder()
+                .url(currentUrl)
+                .header("Accept-Encoding", "identity")
+            for ((key, value) in sent) requestBuilder.header(key, value)
+            val request = requestBuilder.build()
+
+            val startedAt = System.currentTimeMillis()
+            val newCall = httpClient.newCall(request)
+            val newResponse = try {
+                newCall.execute()
+            } catch (error: IOException) {
+                com.liora.android.extensions.ExtLog.w(
+                    "Fuente ${hostOf(currentUrl)} falló tras " +
+                            "${System.currentTimeMillis() - startedAt} ms: ${error.message}",
+                )
+                newCall.cancel()
+                throw error
+            }
+            val status = newResponse.code
+            com.liora.android.extensions.ExtLog.i(
+                "Fuente ${hostOf(currentUrl)} respondió $status en " +
+                        "${System.currentTimeMillis() - startedAt} ms " +
+                        "(${sent["Range"] ?: "sin rango"})",
+            )
+            val location = newResponse.header("Location")
             if (status in 300..399 && !location.isNullOrBlank()) {
                 redirects++
                 if (redirects > policy.maxRedirects) {
-                    open.disconnect()
-                    throw IOException("Demasiadas redirecciones desde ${dataSpec.uri}")
+                    newResponse.close()
+                    throw IOException("Demasiadas redirecciones desde $dataUri")
                 }
                 val next = URI(currentUrl).resolve(location).toString()
-                open.disconnect()
+                newResponse.close()
                 currentUrl = next
+                continue
+            }
+
+            if (status == 403 && !stripCookiesOnRetry && sent.containsKey("Cookie")) {
+                newResponse.close()
+                stripCookiesOnRetry = true
                 continue
             }
 
             if (status !in 200..299) {
                 com.liora.android.extensions.ExtLog.w(
                     "La fuente de audio respondió $status (${hostOf(currentUrl)}), " +
-                        "rango: ${sent["Range"] ?: "sin rango"}, " +
-                        "con sesión: ${sent.containsKey("Cookie")}, " +
-                        "cabeceras: ${sent.keys.joinToString()}",
+                            "rango: ${sent["Range"] ?: "sin rango"}, " +
+                            "con sesión: ${sent.containsKey("Cookie")}, " +
+                            "cabeceras: ${sent.keys.joinToString()}",
                 )
-                open.disconnect()
+                newResponse.close()
                 throw IOException("La fuente de audio respondió con el código $status")
             }
 
-            val input = open.inputStream
-            var length = open.contentLengthLong
-            if (status == HttpURLConnection.HTTP_PARTIAL) {
-                // El servidor ha respetado el rango. Si no mandó longitud,
-                // se usa la que pidió Media3 (o se deja desconocida).
-                if (length < 0L && requestedLength >= 0L) length = requestedLength
+            val body = newResponse.body
+                ?: throw IOException("La fuente de audio respondió sin cuerpo")
+            val input = body.byteStream()
+            var length = body.contentLength()
+            val contentRange = parseContentRange(newResponse.header("Content-Range"))
+            if (contentRange?.total != null) {
+                totalEndExclusive = contentRange.total
+            }
+            if (status == 206) {
+                if (length < 0L && remainingLength >= 0L) length = remainingLength
+                chunkEndExclusive = contentRange?.endInclusive?.plus(1L)
+                    ?: if (length >= 0L) start + length else -1L
+                lastChunkWasFinal = contentRange?.total != null &&
+                        chunkEndExclusive >= (contentRange.total)
             } else if (start > 0L) {
                 // El servidor ignoró el Range y mandó el fichero entero:
                 // se saltan los bytes ya reproducidos.
                 skipFully(input, start)
                 if (length >= 0L) length = (length - start).coerceAtLeast(0L)
+                chunkEndExclusive = if (length >= 0L) start + length else -1L
+                lastChunkWasFinal = true
+            } else {
+                chunkEndExclusive = if (length >= 0L) start + length else -1L
+                lastChunkWasFinal = true
             }
 
-            connection = open
+            call = newCall
+            response = newResponse
             stream = input
-            open.headerFields.forEach { (key, values) ->
-                if (key != null) responseHeaders[key] = values
-            }
-            return length
+            currentChunkRemaining = if (length >= 0L) length else -1L
+            return newResponse
         }
     }
 
     /**
-     * La cabecera `Range` que corresponde a lo que pide Media3.
-     *
-     * Si la fuente ya pedía rangos (algunos clientes de YouTube los exigen),
-     * se conserva el rango completo al abrir por primera vez. En las
-     * aperturas siguientes se pide exactamente desde la posición actual.
+     * La cabecera `Range` que corresponde a lo que pide Media3 cuando la
+     * fuente no exige rangos acotados.
      */
-    private fun rangeFor(start: Long, length: Long, providerRequestsRange: Boolean): String? {
-        if (start <= 0L && length < 0L) {
-            return if (providerRequestsRange) "bytes=0-" else null
-        }
-        val end = if (length >= 0L) start + length - 1L else null
+    private fun rangeFor(start: Long, remainingLength: Long): String? {
+        if (start <= 0L && remainingLength < 0L) return null
+        val end = if (remainingLength >= 0L) start + remainingLength - 1L else null
         return if (end != null && end >= start) {
             "bytes=$start-$end"
         } else {
             "bytes=$start-"
         }
     }
+
+    /** Lee `Content-Range: bytes inicio-fin/total` (total puede ser `*`). */
+    private fun parseContentRange(value: String?): ContentRange? {
+        if (value.isNullOrBlank()) return null
+        val match = CONTENT_RANGE.matchEntire(value.trim()) ?: return null
+        val start = match.groupValues[1].toLongOrNull() ?: return null
+        val end = match.groupValues[2].toLongOrNull() ?: return null
+        val total = match.groupValues[3].toLongOrNull()
+        return ContentRange(start, end, total)
+    }
+
+    private data class ContentRange(val start: Long, val endInclusive: Long, val total: Long?)
 
     /** Descarta exactamente [count] bytes del flujo. */
     private fun skipFully(input: InputStream, count: Long) {
@@ -186,10 +325,44 @@ class PolicyHttpDataSource(
         }
     }
 
+    private fun closeChunk() {
+        runCatching { stream?.close() }
+        runCatching { response?.close() }
+        runCatching { call?.cancel() }
+        stream = null
+        response = null
+        call = null
+    }
+
+    private fun hasMoreData(): Boolean {
+        if (!chunkedRanges) return false
+        val limit = if (specEndExclusive >= 0L) specEndExclusive else totalEndExclusive
+        if (limit >= 0L) return absolutePosition < limit
+        if (lastChunkWasFinal) return false
+        return chunkEndExclusive < 0L || absolutePosition < chunkEndExclusive
+    }
+
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        val input = stream ?: throw IOException("El origen de datos no está abierto")
-        val read = input.read(buffer, offset, length)
-        return if (read < 0) C.RESULT_END_OF_INPUT else read
+        while (true) {
+            val input = stream ?: throw IOException("El origen de datos no está abierto")
+            val read = input.read(buffer, offset, length)
+            if (read > 0) {
+                absolutePosition += read
+                return read
+            }
+            if (read == 0) return 0
+            // Fin del tramo: si queda recurso, se solicita el siguiente sin que
+            // Media3 tenga que saber que la descarga va por partes.
+            if (hasMoreData()) {
+                val nextStart = absolutePosition
+                closeChunk()
+                val limit = if (specEndExclusive >= 0L) specEndExclusive else totalEndExclusive
+                val remaining = if (limit >= 0L) limit - nextStart else -1L
+                openChunk(nextStart, remaining)
+                continue
+            }
+            return C.RESULT_END_OF_INPUT
+        }
     }
 
     override fun getUri(): android.net.Uri? = android.net.Uri.parse(currentUrl)
@@ -205,14 +378,22 @@ class PolicyHttpDataSource(
         val host = hostOf(url)
         val service = when {
             host == "music.youtube.com" || host == "youtube.com" ||
-                host == "www.youtube.com" || host == "youtubei.googleapis.com" ||
-                host.endsWith(".googlevideo.com") -> SessionStore.YOUTUBE
+                    host == "www.youtube.com" || host == "youtubei.googleapis.com" ||
+                    host.endsWith(".googlevideo.com") -> SessionStore.YOUTUBE
             else -> null
         } ?: return headers
         if (service == SessionStore.YOUTUBE) {
+            if (host.endsWith(".googlevideo.com")) {
+                return headers.filterKeys {
+                    !it.equals("Cookie", ignoreCase = true) &&
+                            !it.equals("Authorization", ignoreCase = true)
+                }
+            }
             val sessionHeaders = store.youtubeHeaders("https://music.youtube.com")
             if (sessionHeaders.isEmpty()) return headers
-            return headers.toMutableMap().apply { putAll(sessionHeaders) }
+            val result = headers.toMutableMap()
+            result.putAll(sessionHeaders)
+            return result
         }
         val cookie = store.cookieHeader(service) ?: return headers
         val result = headers.toMutableMap()
@@ -227,14 +408,39 @@ class PolicyHttpDataSource(
 
     override fun close() {
         runCatching { stream?.close() }
-        runCatching { connection?.disconnect() }
+        runCatching { response?.close() }
+        runCatching { call?.cancel() }
         stream = null
-        connection = null
+        response = null
+        call = null
     }
 
     companion object {
-        private const val CONNECT_TIMEOUT_MS = 15_000
-        private const val READ_TIMEOUT_MS = 30_000
+        private const val CONNECT_TIMEOUT_MS = 5_000L
+        private const val READ_TIMEOUT_MS = 12_000L
+        /** Primer bloque más chico para arrancar rápido; los siguientes de 512 KiB. */
+        private const val FIRST_CHUNK_BYTES = 128L * 1024L
+        private const val CHUNK_BYTES = 512L * 1024L
+        private val CONTENT_RANGE = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""")
+
+        private val ipv4FirstDns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val addresses = Dns.SYSTEM.lookup(hostname)
+                return addresses.sortedBy { if (it is Inet4Address) 0 else 1 }
+            }
+        }
+
+        private val httpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .readTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .retryOnConnectionFailure(true)
+                .fastFallback(true) // Happy Eyeballs nativo en OkHttp 5+
+                .dns(ipv4FirstDns)
+                .build()
+        }
     }
 }
 
@@ -281,8 +487,7 @@ class ProviderDataSource(
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
         delegate?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
 
-    override fun getUri(): android.net.Uri? =
-        delegate?.getUri() ?: throw IOException("El origen de datos no está abierto")
+    override fun getUri(): android.net.Uri? = delegate?.getUri()
 
     override fun getResponseHeaders(): Map<String, List<String>> =
         delegate?.getResponseHeaders() ?: emptyMap()

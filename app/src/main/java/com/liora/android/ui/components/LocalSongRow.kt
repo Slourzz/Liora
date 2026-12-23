@@ -2,9 +2,6 @@ package com.liora.android.ui.components
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -40,8 +37,10 @@ fun LocalSongRow(
     subtitle: String? = null,
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
+    showDownloaded: Boolean = true,
     onAddToQueue: ((Song) -> Unit)? = null,
     onPlayNext: ((Song) -> Unit)? = null,
+    onSwipeToLike: ((Song) -> Unit)? = null,
 ) {
     var menuOpen by remember(song.id) { mutableStateOf(false) }
     var menuAnchor by remember(song.id) { mutableStateOf(Rect.Zero) }
@@ -53,7 +52,9 @@ fun LocalSongRow(
         subtitle = subtitle,
         isCurrent = isCurrent,
         isPlaying = isPlaying,
+        showDownloaded = showDownloaded,
         onSwipeToQueue = onAddToQueue?.let { add -> { add(song) } },
+        onSwipeToLike = onSwipeToLike?.let { like -> { like(song) } },
         trailingContent = {
             Box(
                 modifier = Modifier.lioraMenuAnchor { menuAnchor = it },
@@ -62,7 +63,7 @@ fun LocalSongRow(
                     onClick = { menuOpen = true },
                 ) {
                     Icon(
-                        imageVector = Icons.Default.MoreVert,
+                        imageVector = LioraIcons.Default.MoreVert,
                         contentDescription = "Opciones de ${song.title}",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
@@ -144,7 +145,7 @@ fun LocalSongRow(
 @Composable
 private fun PlaylistAddIcon() {
     Icon(
-        imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+        imageVector = LioraIcons.AutoMirrored.Filled.PlaylistAdd,
         contentDescription = null,
         tint = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.size(20.dp),

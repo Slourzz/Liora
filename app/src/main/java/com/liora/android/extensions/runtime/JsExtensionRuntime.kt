@@ -1,5 +1,7 @@
 package com.liora.android.extensions.runtime
 
+import com.liora.android.extensions.model.AnimatedArtwork
+import com.liora.android.extensions.model.ArtworkProvider
 import com.liora.android.extensions.model.AudioDownloadProvider
 import com.liora.android.extensions.model.AudioSource
 import com.liora.android.extensions.model.AudioSourceKind
@@ -63,7 +65,7 @@ class JsExtensionRuntime(
      */
     private val settings: Map<String, String> = emptyMap(),
 ) : MetadataProvider, TrackSearchProvider, AudioSourceProvider, AudioDownloadProvider,
-    LyricsProvider {
+    LyricsProvider, ArtworkProvider {
 
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "liora-ext-${manifest.id}").apply { isDaemon = true }
@@ -305,6 +307,25 @@ class JsExtensionRuntime(
             lines = lines,
             plainText = result.optString("plainText", result.optString("plainLyrics")),
             provider = result.optString("provider", manifest.displayName),
+        )
+    }
+
+    override fun getAnimatedArtwork(
+        title: String,
+        artist: String,
+        album: String,
+    ): AnimatedArtwork? {
+        if (!manifest.has(ProviderType.ARTWORK)) return null
+        val payload = JSONObject()
+            .put("title", title)
+            .put("artist", artist)
+            .put("album", album)
+        val result = callObject("getAnimatedArtwork", payload) ?: return null
+        val url = result.optString("url").trim()
+        if (url.isEmpty()) return null
+        return AnimatedArtwork(
+            url = url,
+            urlTall = result.optString("urlTall").trim().ifBlank { null },
         )
     }
 

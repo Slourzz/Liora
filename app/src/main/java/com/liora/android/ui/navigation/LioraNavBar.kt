@@ -1,7 +1,10 @@
 package com.liora.android.ui.navigation
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,50 +14,67 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.liora.android.R
+import com.liora.android.ui.components.LIORA_GLASS_BLUR_RADIUS
+import com.liora.android.ui.components.LIORA_GLASS_CHROMATIC_ABERRATION
+import com.liora.android.ui.components.LIORA_GLASS_REFRACTION_AMOUNT
+import com.liora.android.ui.components.LIORA_GLASS_REFRACTION_HEIGHT
+import com.liora.android.ui.components.LIORA_GLASS_SHADOW_RADIUS
+import com.liora.android.ui.components.lioraGlassTint
+import com.liora.android.ui.components.lioraHazeThinStyle
+import com.liora.android.ui.components.prismalButtonPress
+import com.liora.android.ui.components.prismalButtonScale
+import com.liora.android.ui.components.rememberPrismalButtonPhysics
 import com.liora.android.ui.haptics.Haptics
+import com.liora.android.ui.icons.LioraNavIcons
+import com.liora.android.ui.icons.LioraNavTabIcon
 import com.liora.android.ui.theme.isDark
 import com.styropyr0.prismal.PrismalBackdrop
 import com.styropyr0.prismal.components.LocalPrismalBottomTabHighlightedIndex
 import com.styropyr0.prismal.components.PrismalGlassBottomTab
 import com.styropyr0.prismal.components.PrismalGlassBottomTabs
 import com.styropyr0.prismal.components.PrismalGlassButton
+import com.styropyr0.prismal.depth.PrismalDepthShadow
 import com.styropyr0.prismal.shapes.PrismalCapsule
 import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.blur.hazeBlur
-import dev.chrisbanes.haze.blur.materials.HazeMaterials
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 internal val LiquidNavBarHeight = 62.dp
 internal val LiquidNavBarPadding = 12.dp
@@ -64,99 +84,20 @@ internal val LiquidNavBarSearchSize = 56.dp
 internal val LiquidNavBarSearchGap = 8.dp
 internal val LiquidNavBarCollapsedSidePadding = 12.dp
 internal val LiquidNavBarCollapsedGap = 5.dp
-internal val SimpleNavBarHeight = 72.dp
 
 internal fun navBarSidePadding(collapse: Float): Dp =
     LiquidNavBarSidePadding +
             (LiquidNavBarCollapsedSidePadding - LiquidNavBarSidePadding) * collapse
 
-@Composable
-fun SimpleNavBar(
-    selected: LioraTab,
-    onSelect: (LioraTab) -> Unit,
-    onSearchClick: () -> Unit,
-    hazeState: HazeState,
-    modifier: Modifier = Modifier,
-    searchSelected: Boolean = false,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        modifier = modifier
-            .fillMaxWidth()
-            .hazeBlur(
-                input = HazeInput.Sources(hazeState),
-                style = HazeMaterials.thin(),
-            )
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.70f))
-            .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-    ) {
-        LioraTab.entries.forEach { tab ->
-            if (tab == LioraTab.Settings) {
-                SimpleNavItem(
-                    icon = Icons.Default.Search,
-                    label = "Buscar",
-                    isSelected = searchSelected,
-                    onClick = onSearchClick,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+/** Las cuatro entradas de la barra unificada: tres pestañas y la búsqueda. */
+private val NavItems = listOf("Inicio", "Biblioteca", "Buscar", "Ajustes")
 
-            val isSelected = tab == selected
-            SimpleNavItem(
-                icon = if (isSelected) tab.selectedIcon else tab.icon,
-                label = tab.label,
-                isSelected = isSelected,
-                onClick = { onSelect(tab) },
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
-@Composable
-private fun SimpleNavItem(
-    icon: ImageVector,
-    label: String,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val color = if (isSelected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(vertical = 6.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = color,
-            modifier = Modifier.size(24.dp),
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-            color = color,
-        )
-    }
-}
-
-/** Barra de navegación que usa la gota elástica y la refracción de PrismalAGSL. */
+/**
+ * Barra de navegación original del estilo Glass: una píldora con las tres
+ * pestañas a la izquierda y un círculo de búsqueda separado a la derecha.
+ * Al colapsar, la píldora se encoge en un botón redondo que la vuelve a
+ * desplegar.
+ */
 @Composable
 fun LiquidGlassNavBar(
     selected: LioraTab,
@@ -172,14 +113,12 @@ fun LiquidGlassNavBar(
     val collapse = collapseProgress.coerceIn(0f, 1f)
     val tabs = LioraTab.entries
     val selectedIndex = tabs.indexOf(selected).coerceAtLeast(0)
-    // El proveedor debe conservar su identidad entre recomposiciones: el
-    // componente observa el índice con snapshotFlow y, si la lambda cambia,
-    // el flujo se queda leyendo el estado anterior y la píldora no se mueve.
     val latestSelectedIndex = rememberUpdatedState(selectedIndex)
     val selectedIndexProvider = remember { { latestSelectedIndex.value } }
     val latestOnSelect by rememberUpdatedState(onSelect)
     val latestSelected by rememberUpdatedState(selected)
     val darkMode = MaterialTheme.colorScheme.isDark
+    val glassSurface = lioraGlassTint()
     val selectedColor = if (darkMode) {
         MaterialTheme.colorScheme.onSurface
     } else {
@@ -196,6 +135,21 @@ fun LiquidGlassNavBar(
         MaterialTheme.colorScheme.onSurfaceVariant
     }
 
+    val pillPhysics = rememberPrismalButtonPhysics()
+    val searchPhysics = rememberPrismalButtonPhysics()
+    val scope = rememberCoroutineScope()
+    val selectorSpec = remember {
+        spring<Float>(
+            dampingRatio = 0.72f,
+            stiffness = 520f,
+            visibilityThreshold = 0.001f,
+        )
+    }
+    val indicator = remember { Animatable(selectedIndex.toFloat()) }
+    LaunchedEffect(selectedIndex) {
+        indicator.animateTo(selectedIndex.toFloat(), selectorSpec)
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
@@ -204,22 +158,48 @@ fun LiquidGlassNavBar(
                 horizontal = navBarSidePadding(collapse),
                 vertical = LiquidNavBarPadding,
             )
-            .height(LiquidNavBarHeight),
+            .height(LiquidNavBarHeight)
+            .pointerInput(Unit) {
+                val tabWidthPx = (size.width / tabs.size).toFloat()
+                if (tabWidthPx <= 0f) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        scope.launch { indicator.stop() }
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        scope.launch {
+                            indicator.snapTo(
+                                (indicator.value + dragAmount / tabWidthPx)
+                                    .coerceIn(0f, tabs.lastIndex.toFloat()),
+                            )
+                        }
+                    },
+                    onDragEnd = {
+                        val target = indicator.value
+                            .roundToInt()
+                            .coerceIn(0, tabs.lastIndex)
+                        scope.launch { indicator.animateTo(target.toFloat(), selectorSpec) }
+                        tabs.getOrNull(target)?.let(latestOnSelect)
+                    },
+                    onDragCancel = {
+                        val target = indicator.value
+                            .roundToInt()
+                            .coerceIn(0, tabs.lastIndex)
+                        scope.launch { indicator.animateTo(target.toFloat(), selectorSpec) }
+                    },
+                )
+            },
     ) {
-        val searchSize =
-            LiquidNavBarSearchSize +
-                    (LiquidNavBarCollapsedSize - LiquidNavBarSearchSize) * collapse
-        val pillFullWidth =
-            (maxWidth - searchSize - LiquidNavBarSearchGap).coerceAtLeast(1.dp)
+        val searchSize = LiquidNavBarSearchSize -
+                (LiquidNavBarSearchSize - LiquidNavBarCollapsedSize) * collapse
+        val pillFullWidth = (maxWidth - searchSize - LiquidNavBarSearchGap)
+            .coerceAtLeast(1.dp)
         val pillProgress = (collapse / 0.45f).coerceIn(0f, 1f)
-        val pillWidth = pillFullWidth + (LiquidNavBarCollapsedSize - pillFullWidth) * pillProgress
-        val pillHeight =
-            LiquidNavBarHeight + (LiquidNavBarCollapsedSize - LiquidNavBarHeight) * pillProgress
-
-        // Crossfade escalonado entre la barra y el botón de expandir:
-        // 1) el botón (debajo) se vuelve opaco en la primera mitad,
-        // 2) las tabs (encima) se desvanecen después, con el botón ya sólido,
-        // 3) la flecha aparece al final.
+        val pillWidth = pillFullWidth -
+                (pillFullWidth - LiquidNavBarCollapsedSize) * pillProgress
+        val pillHeight = LiquidNavBarHeight -
+                (LiquidNavBarHeight - LiquidNavBarCollapsedSize) * pillProgress
         val buttonAlpha = (pillProgress / 0.5f).coerceIn(0f, 1f)
         val tabsAlpha = (1f - (pillProgress - 0.5f) / 0.3f).coerceIn(0f, 1f)
         val arrowAlpha = ((pillProgress - 0.55f) / 0.45f).coerceIn(0f, 1f)
@@ -231,7 +211,6 @@ fun LiquidGlassNavBar(
                 .width(pillWidth)
                 .height(pillHeight),
         ) {
-            // Capa de abajo: el botón de expandir.
             if (buttonAlpha > 0f) {
                 PrismalGlassButton(
                     onClick = {
@@ -242,36 +221,41 @@ fun LiquidGlassNavBar(
                     },
                     backdrop = backdrop,
                     modifier = Modifier
+                        .prismalButtonScale(physics = pillPhysics, pressLift = 2.dp)
                         .fillMaxSize()
-                        .alpha(buttonAlpha),
+                        .alpha(buttonAlpha)
+                        .prismalButtonPress(pillPhysics),
+                    isInteractive = false,
+                    adaptiveLuminance = false,
+                    blurRadius = LIORA_GLASS_BLUR_RADIUS,
                     height = null,
+                    tintAlpha = 0f,
+                    surfaceColor = glassSurface,
                     shape = { PrismalCapsule() },
-                    blurRadius = 8.dp,
-                    refractionHeight = 12.dp,
-                    refractionAmount = 24.dp,
-                    chromaticAberration = 0.4f,
+                    refractionHeight = LIORA_GLASS_REFRACTION_HEIGHT,
+                    refractionAmount = LIORA_GLASS_REFRACTION_AMOUNT,
+                    chromaticAberration = LIORA_GLASS_CHROMATIC_ABERRATION,
                     depthEffect = true,
+                    useVibrancy = false,
+                    depthShadow = { PrismalDepthShadow(radius = LIORA_GLASS_SHADOW_RADIUS) },
+                    pressLift = 0.dp,
                     contentPadding = PaddingValues(0.dp),
                 ) {
-                    Icon(
-                        painter = painterResource(
-                            when (selected) {
-                                LioraTab.Home -> R.drawable.home_2_bold
-                                LioraTab.Library -> R.drawable.library_bold
-                                LioraTab.Settings -> R.drawable.settings_bold
-                            },
-                        ),
-                        contentDescription = "Mostrar navegación",
+                    LioraSoftTabIcon(
+                        tab = selected,
+                        selected = true,
                         tint = selectedColor,
                         modifier = Modifier
-                            .size(22.dp)
+                            .graphicsLayer {
+                                val boost = 1f + 1.1f * (1f - arrowAlpha)
+                                scaleX = boost
+                                scaleY = boost
+                            }
                             .alpha(arrowAlpha),
                     )
                 }
             }
 
-            // Capa de arriba: la barra con tabs. Se quita de la composición
-            // solo cuando ya es invisible, así no hay corte.
             if (tabsAlpha > 0f) {
                 PrismalGlassBottomTabs(
                     selectedTabIndex = selectedIndexProvider,
@@ -282,10 +266,16 @@ fun LiquidGlassNavBar(
                     },
                     backdrop = backdrop,
                     tabsCount = tabs.size,
-                    tintDropletContent = false,
                     modifier = Modifier
                         .fillMaxSize()
                         .alpha(tabsAlpha),
+                    adaptiveLuminance = false,
+                    tintDropletContent = false,
+                    containerColor = glassSurface,
+                    isDarkTheme = darkMode,
+                    depthEffect = true,
+                    chromaticAberration = LIORA_GLASS_CHROMATIC_ABERRATION,
+                    depthShadow = { PrismalDepthShadow(radius = LIORA_GLASS_SHADOW_RADIUS) },
                 ) {
                     tabs.forEachIndexed { index, tab ->
                         PrismalGlassBottomTab(
@@ -297,24 +287,11 @@ fun LiquidGlassNavBar(
                             val highlighted =
                                 LocalPrismalBottomTabHighlightedIndex.current() == index
                             val color = if (highlighted) selectedColor else unselectedColor
-                            val painter = when (tab) {
-                                LioraTab.Home -> painterResource(R.drawable.home_2_bold)
-                                LioraTab.Library -> painterResource(R.drawable.library_bold)
-                                LioraTab.Settings -> painterResource(R.drawable.settings_bold)
-                            }
-                            Icon(
-                                painter = painter,
-                                contentDescription = tab.label,
+                            LioraSoftTabIcon(
+                                tab = tab,
+                                selected = highlighted,
                                 tint = color,
-                                modifier = Modifier.size(25.dp),
-                            )
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    letterSpacing = 0.5.sp,
-                                ),
-                                color = color,
+                                size = 28.dp,
                             )
                         }
                     }
@@ -322,8 +299,6 @@ fun LiquidGlassNavBar(
             }
         }
 
-        // Botón de búsqueda: va después de declarar searchSize y al final,
-        // para dibujarse encima.
         PrismalGlassButton(
             onClick = {
                 Haptics.click(context)
@@ -332,22 +307,249 @@ fun LiquidGlassNavBar(
             backdrop = backdrop,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .size(searchSize),
+                .prismalButtonScale(physics = searchPhysics, pressLift = 1.5.dp)
+                .size(searchSize)
+                .clip(CircleShape)
+                .prismalButtonPress(searchPhysics),
+            isInteractive = false,
+            adaptiveLuminance = false,
+            blurRadius = LIORA_GLASS_BLUR_RADIUS,
             height = null,
-            shape = { PrismalCapsule() },
-            blurRadius = 8.dp,
-            refractionHeight = 12.dp,
-            refractionAmount = 24.dp,
-            chromaticAberration = 0.4f,
+            tintAlpha = 0f,
+            surfaceColor = glassSurface,
+            shape = { CircleShape },
+            refractionHeight = LIORA_GLASS_REFRACTION_HEIGHT,
+            refractionAmount = LIORA_GLASS_REFRACTION_AMOUNT,
+            chromaticAberration = LIORA_GLASS_CHROMATIC_ABERRATION,
             depthEffect = true,
+            useVibrancy = false,
+            depthShadow = { PrismalDepthShadow(radius = LIORA_GLASS_SHADOW_RADIUS) },
+            pressLift = 0.dp,
             contentPadding = PaddingValues(0.dp),
         ) {
-            Icon(
-                imageVector = Icons.Default.Search,
+            LioraNavTabIcon(
+                imageVector = LioraNavIcons.Search.get(searchSelected),
                 contentDescription = "Buscar",
                 tint = searchTint,
-                modifier = Modifier.size(24.dp - (5.dp * collapse)),
+                selected = searchSelected,
+                size = 28.dp,
             )
         }
     }
 }
+
+/**
+ * Barra unificada para Material You y Dinámico: la misma forma y los mismos
+ * iconos que la de Glass, pero con Haze semitransparente.
+ *
+ * El selector se desliza con un muelle (la misma física que la gota de Glass)
+ * y queda siempre dentro de la cápsula: no sobresale al pulsar ni al cambiar
+ * de pestaña.
+ */
+@Composable
+fun HazeGlassNavBar(
+    selected: LioraTab,
+    onSelect: (LioraTab) -> Unit,
+    onSearchClick: () -> Unit,
+    hazeState: HazeState,
+    modifier: Modifier = Modifier,
+    searchSelected: Boolean = false,
+) {
+    val context = LocalContext.current
+    val tabs = LioraTab.entries
+    val density = LocalDensity.current
+    val darkMode = MaterialTheme.colorScheme.isDark
+    val glassSurface = lioraGlassTint()
+    val selectedColor = if (darkMode) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        Color.Black
+    }
+    val unselectedColor = if (darkMode) {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+    } else {
+        Color(0xFF777777)
+    }
+    val selectedIndex = selectedNavIndex(selected, searchSelected)
+    val scope = rememberCoroutineScope()
+    val selectorSpec = remember {
+        spring<Float>(
+            dampingRatio = 0.72f,
+            stiffness = 520f,
+            visibilityThreshold = 0.001f,
+        )
+    }
+    val indicator = remember { Animatable(selectedIndex.toFloat()) }
+    val latestOnSelect by rememberUpdatedState(onSelect)
+    val latestOnSearchClick by rememberUpdatedState(onSearchClick)
+
+    LaunchedEffect(selectedIndex) {
+        indicator.animateTo(selectedIndex.toFloat(), selectorSpec)
+    }
+
+    fun selectNavIndex(index: Int) {
+        when (index) {
+            2 -> latestOnSearchClick()
+            else -> tabs.getOrNull(navIndexToTab(index))?.let(latestOnSelect)
+        }
+    }
+
+    val capsule = RoundedCornerShape(percent = 50)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(
+                horizontal = LiquidNavBarSidePadding,
+                vertical = LiquidNavBarPadding,
+            )
+            .height(LiquidNavBarHeight),
+    ) {
+        val tabWidth = maxWidth / NavItems.size
+        val tabWidthPx = with(density) { tabWidth.toPx() }
+        val inset = 4.dp
+        val insetPx = with(density) { inset.toPx() }
+        val indicatorWidth = (tabWidth - inset * 2).coerceAtLeast(1.dp)
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(capsule)
+                .hazeBlur(
+                    input = HazeInput.Sources(hazeState),
+                    style = lioraHazeThinStyle(),
+                    performanceMode = HazePerformanceMode.Performance,
+                )
+                .background(glassSurface)
+                .pointerInput(tabWidthPx) {
+                    if (tabWidthPx <= 0f) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            scope.launch { indicator.stop() }
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            scope.launch {
+                                indicator.snapTo(
+                                    (indicator.value + dragAmount / tabWidthPx)
+                                        .coerceIn(0f, NavItems.lastIndex.toFloat()),
+                                )
+                            }
+                        },
+                        onDragEnd = {
+                            val target = indicator.value
+                                .roundToInt()
+                                .coerceIn(0, NavItems.lastIndex)
+                            scope.launch { indicator.animateTo(target.toFloat(), selectorSpec) }
+                            selectNavIndex(target)
+                        },
+                        onDragCancel = {
+                            val target = indicator.value
+                                .roundToInt()
+                                .coerceIn(0, NavItems.lastIndex)
+                            scope.launch { indicator.animateTo(target.toFloat(), selectorSpec) }
+                        },
+                    )
+                },
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .offset {
+                        IntOffset(
+                            x = (indicator.value * tabWidthPx + insetPx).roundToInt(),
+                            y = 0,
+                        )
+                    }
+                    .width(indicatorWidth)
+                    .height(LiquidNavBarHeight - inset * 2)
+                    .clip(capsule)
+                    .background(
+                        if (darkMode) {
+                            Color.White.copy(alpha = 0.10f)
+                        } else {
+                            Color.Black.copy(alpha = 0.08f)
+                        },
+                    ),
+            )
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                NavItems.forEachIndexed { index, label ->
+                    val isItemSelected = index == selectedIndex
+                    val color = if (isItemSelected) selectedColor else unselectedColor
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(capsule)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                Haptics.click(context)
+                                if (index == 2) {
+                                    onSearchClick()
+                                } else {
+                                    tabs.getOrNull(navIndexToTab(index))?.let(onSelect)
+                                }
+                            },
+                    ) {
+                        if (index == 2) {
+                            LioraNavTabIcon(
+                                imageVector = LioraNavIcons.Search.get(isItemSelected),
+                                contentDescription = label,
+                                tint = color,
+                                selected = isItemSelected,
+                                size = 28.dp,
+                            )
+                        } else {
+                            val tab = tabs[navIndexToTab(index)]
+                            LioraSoftTabIcon(
+                                tab = tab,
+                                selected = isItemSelected,
+                                tint = color,
+                                size = 28.dp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LioraSoftTabIcon(
+    tab: LioraTab,
+    selected: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp,
+) {
+    val icon = when (tab) {
+        LioraTab.Home -> LioraNavIcons.Home.get(selected)
+        LioraTab.Library -> LioraNavIcons.Library.get(selected)
+        LioraTab.Settings -> LioraNavIcons.Settings.get(selected)
+    }
+    LioraNavTabIcon(
+        imageVector = icon,
+        contentDescription = tab.label,
+        tint = tint,
+        selected = selected,
+        size = size,
+        modifier = modifier,
+    )
+}
+
+/** Posición en la barra unificada de la pestaña o la búsqueda activa. */
+private fun selectedNavIndex(selected: LioraTab, searchSelected: Boolean): Int =
+    if (searchSelected) 2 else navIndexToBar(LioraTab.entries.indexOf(selected))
+
+private fun navIndexToBar(tabIndex: Int): Int =
+    if (tabIndex <= 1) tabIndex else tabIndex + 1
+
+private fun navIndexToTab(barIndex: Int): Int =
+    if (barIndex <= 1) barIndex else barIndex - 1

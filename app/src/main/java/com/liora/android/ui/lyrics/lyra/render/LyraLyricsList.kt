@@ -1,7 +1,9 @@
 package com.liora.android.ui.lyrics.lyrics.lyra.renderer
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -38,8 +40,12 @@ import com.liora.android.data.prefs.LyricAnimationLevel
 import com.liora.android.ui.lyrics.lyrics.lyra.animation.LyraAnimationSpec
 import com.liora.android.ui.lyrics.lyrics.lyra.engine.LyraEngineFrame
 import com.liora.android.ui.lyrics.lyrics.lyra.engine.LyraInstrumentalGap
+import com.liora.android.ui.player.LyricsPickerState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -57,6 +63,7 @@ internal fun LyraLyricsList(
     showTranslation: Boolean = false,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    picker: LyricsPickerState? = null,
 ) {
     if (lyrics.isEmpty()) {
         Box(modifier = modifier)
@@ -65,6 +72,7 @@ internal fun LyraLyricsList(
 
     val density = LocalDensity.current
     val listState = rememberLazyListState()
+    val isSelectionMode = picker?.isActive == true
 
     var scrollEvent by remember {
         mutableStateOf(LyraScrollEvent())
@@ -73,6 +81,12 @@ internal fun LyraLyricsList(
     var lastTargetIndex by remember {
         mutableStateOf<Int?>(null)
     }
+
+    LaunchedEffect(isSelectionMode) {
+        scrollEvent = LyraScrollEvent()
+        lastTargetIndex = null
+    }
+
 
     var userScrolling by remember {
         mutableStateOf(false)
@@ -93,12 +107,29 @@ internal fun LyraLyricsList(
             )
         }
 
+    val isDragged by
+        listState.interactionSource
+            .collectIsDraggedAsState()
+
+    // El arrastre del usuario se detecta al instante, sin esperar a que
+    // termine una animación programática. Así el FLIP se cancela y las
+    // líneas vuelven a su sitio real antes de que el usuario vea huecos.
+    LaunchedEffect(isDragged) {
+        if (isDragged) {
+            userScrolling = true
+            userScrollGeneration += 1L
+            lastTargetIndex = null
+            scrollEvent = LyraScrollEvent()
+        }
+    }
+
     LaunchedEffect(
         listState.isScrollInProgress,
         programmaticScrolling,
+        isDragged,
     ) {
         if (
-            listState.isScrollInProgress &&
+            (listState.isScrollInProgress || isDragged) &&
             !programmaticScrolling
         ) {
             userScrolling = true
@@ -109,8 +140,10 @@ internal fun LyraLyricsList(
              * aunque el lyric objetivo no haya cambiado.
              */
             lastTargetIndex = null
+            scrollEvent = LyraScrollEvent()
         } else if (
             !listState.isScrollInProgress &&
+            !isDragged &&
             userScrolling &&
             !programmaticScrolling
         ) {
@@ -303,8 +336,9 @@ internal fun LyraLyricsList(
             frame.isSeek,
             frame.scrollLookAheadMs,
             userScrolling,
+            isSelectionMode,
         ) {
-            if (userScrolling) {
+            if (userScrolling || isSelectionMode) {
                 return@LaunchedEffect
             }
 
@@ -352,8 +386,16 @@ internal fun LyraLyricsList(
             profile.selectedPosition,
             maxHeight,
             animationsEnabled,
+            isSelectionMode,
+            userScrolling,
         ) {
+            programmaticScrolling = false
+            if (isSelectionMode || userScrolling) {
+                return@LaunchedEffect
+            }
+
             for (request in scrollRequests) {
+                if (isSelectionMode || userScrolling) break
                 val targetIndex =
                     request.targetIndex
 
@@ -405,6 +447,10 @@ internal fun LyraLyricsList(
 
                         lastTargetIndex =
                             targetIndex
+                    } catch (cancel: CancellationException) {
+                        // Un arrastre del usuario puede cancelar el scroll
+                        // animado; no debe matar el procesador FLIP.
+                        if (!currentCoroutineContext().isActive) throw cancel
                     } finally {
                         programmaticScrolling =
                             false
@@ -423,10 +469,6 @@ internal fun LyraLyricsList(
                             100,
                             450,
                         )
-
-                val delayIncrementMs =
-                    baseDurationMs *
-                            0.10f
 
                 val visibleItem =
                     listState
@@ -501,6 +543,9 @@ internal fun LyraLyricsList(
                 /*
                  * Commit físico del LazyColumn.
                  */
+                /*
+                 * Commit físico del LazyColumn.
+                 */
                 programmaticScrolling =
                     true
 
@@ -511,6 +556,12 @@ internal fun LyraLyricsList(
                     scrollOffset =
                         -desiredOffset,
                 )
+
+                // El LazyColumn ya está en su sitio; lo que sigue es solo la
+                // animación visual por línea. El usuario puede interrumpirla
+                // en cualquier momento.
+                programmaticScrolling =
+                    false
 
                 if (
                     !animationsEnabled ||
@@ -523,36 +574,16 @@ internal fun LyraLyricsList(
                     lastTargetIndex =
                         targetIndex
 
-                    programmaticScrolling =
-                        false
-
                     continue
                 }
 
-                val availableStaggerSteps =
-                    if (scrollingDown) {
-                        min(
-                            MAX_STAGGER_STEPS,
-                            lyrics.lastIndex -
-                                    targetIndex,
-                        )
-                    } else {
-                        min(
-                            MAX_STAGGER_STEPS,
-                            targetIndex,
-                        )
-                    }
-                        .coerceAtLeast(0)
-
-                val maximumDelayMs =
-                    delayIncrementMs *
-                            availableStaggerSteps
-
+                // Todas las líneas se mueven a la vez, con la misma duración y
+                // curva. El escalonado anterior hacía que unas llegaran antes
+                // que otras y se vieran huecos o solapes temporales.
                 val maxAnimationDurationMs =
                     (
                             baseDurationMs +
-                                    EXTRA_SCROLL_SETTLE_MS +
-                                    maximumDelayMs
+                                    EXTRA_SCROLL_SETTLE_MS
                             )
                         .roundToInt()
 
@@ -585,19 +616,20 @@ internal fun LyraLyricsList(
                 lastTargetIndex =
                     targetIndex
 
-                delay(
-                    maxAnimationDurationMs
-                        .toLong(),
-                )
+                val totalSettleMs =
+                    maxAnimationDurationMs +
+                            if (animationLevel == LyricAnimationLevel.Normal) {
+                                (MAX_STAGGER_STEPS * LyraAnimationSpec.NORMAL_STAGGER_STEP_MS)
+                            } else {
+                                0L
+                            }
+                delay(totalSettleMs)
 
+                // Limpia el evento al terminar: si queda vivo, las líneas que
+                // se compongan luego al desplazarse hacia atrás heredan un
+                // delta obsoleto y aparecen desplazadas/superpuestas.
                 scrollEvent =
-                    scrollEvent.copy(
-                        exitingIndex =
-                            -1,
-                    )
-
-                programmaticScrolling =
-                    false
+                    LyraScrollEvent()
             }
         }
 
@@ -696,6 +728,10 @@ internal fun LyraLyricsList(
                             !visualActive &&
                             !visualPreActive
 
+                val isSelected = picker?.selectedIndices?.contains(index) == true
+                val prevSelected = picker?.selectedIndices?.contains(index - 1) == true
+                val nextSelected = picker?.selectedIndices?.contains(index + 1) == true
+
                 /*
                  * IMPORTANTE:
                  *
@@ -711,7 +747,11 @@ internal fun LyraLyricsList(
 
                     animationsEnabled =
                         animationsEnabled &&
-                                !userScrolling,
+                                !userScrolling &&
+                                !isSelectionMode,
+
+                    useAccordionStagger =
+                        animationLevel == LyricAnimationLevel.Normal,
                 ) {
                     Column {
                         waitingGap
@@ -724,7 +764,9 @@ internal fun LyraLyricsList(
                                     positionMs = frame.positionMs,
                                     isPlaying = isPlaying,
                                     simpleStyle =
-                                    animationLevel == LyricAnimationLevel.Simple,
+                                        animationLevel == LyricAnimationLevel.Simple,
+                                    normalStyle =
+                                        animationLevel == LyricAnimationLevel.Normal,
                                     slotHeight = dotsSlotHeight,
                                 )
                             }
@@ -732,6 +774,24 @@ internal fun LyraLyricsList(
                         LyraLyricLine(
                             line =
                                 line,
+
+                            index =
+                                index,
+
+                            picker =
+                                picker,
+
+                            isSelectionMode =
+                                picker?.isActive == true,
+
+                            isSelectedForShare =
+                                isSelected,
+
+                            roundTopCorners =
+                                !prevSelected,
+
+                            roundBottomCorners =
+                                !nextSelected,
 
                             frame =
                                 lineFrame,
@@ -784,6 +844,9 @@ internal fun LyraLyricsList(
                             showTranslation =
                                 showTranslation,
 
+                            isUserScrolling =
+                                userScrolling,
+
                             onSeek =
                                 onSeek,
                         )
@@ -822,6 +885,7 @@ private fun LyraWaitingDotsSlot(
     isPlaying: Boolean,
     /** true cuando el nivel de animación es Simple: coreografía de AMLL. */
     simpleStyle: Boolean,
+    normalStyle: Boolean,
     slotHeight: Dp,
 ) {
     /*
@@ -909,6 +973,9 @@ private fun LyraWaitingDotsSlot(
 
             simpleStyle =
                 simpleStyle,
+
+            normalStyle =
+                normalStyle,
         )
     }
 }
@@ -923,6 +990,7 @@ private fun LyraScrollAnimatedLine(
     index: Int,
     event: LyraScrollEvent,
     animationsEnabled: Boolean,
+    useAccordionStagger: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val initialTranslation =
@@ -951,100 +1019,47 @@ private fun LyraScrollAnimatedLine(
     LaunchedEffect(
         event.id,
         animationsEnabled,
+        useAccordionStagger,
     ) {
         if (
             !animationsEnabled ||
             event.id == 0L ||
-            event.referenceIndex <
-            0
+            event.referenceIndex < 0
         ) {
+            translationYAnim.snapTo(0f)
             return@LaunchedEffect
         }
 
-        val distance =
-            abs(
-                index -
-                        event.referenceIndex,
-            )
-
-        if (
-            distance >
-            SCROLL_LOOKAHEAD_LINES
-        ) {
-            translationYAnim.snapTo(
-                0f,
-            )
-
-            return@LaunchedEffect
-        }
-
-        val staggerStep =
-            when {
-                event.scrollingDown &&
-                        index >=
-                        event.referenceIndex ->
-
-                    min(
-                        index -
-                                event.referenceIndex,
-
-                        MAX_STAGGER_STEPS,
-                    )
-
-                !event.scrollingDown &&
-                        index <=
-                        event.referenceIndex ->
-
-                    min(
-                        event.referenceIndex -
-                                index,
-
-                        MAX_STAGGER_STEPS,
-                    )
-
-                else ->
-                    0
+        if (useAccordionStagger) {
+            val staggerStep = if (event.scrollingDown) {
+                (index - event.referenceIndex + 1).coerceIn(0, MAX_STAGGER_STEPS)
+            } else {
+                abs(index - event.referenceIndex).coerceIn(0, MAX_STAGGER_STEPS)
             }
+            val staggerDelayMs = staggerStep * LyraAnimationSpec.NORMAL_STAGGER_STEP_MS
+            if (staggerDelayMs > 0L) delay(staggerDelayMs)
 
-        val delayMillis =
-            (
-                    event.baseDurationMs *
-                            0.10f *
-                            staggerStep
-                    )
-                .roundToInt()
-
-        val animationDurationMs =
-            max(
-                MIN_SCROLL_LINE_DURATION_MS,
-
-                event
-                    .maxAnimationDurationMs -
-                        delayMillis,
+            translationYAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = LyraAnimationSpec.NORMAL_SCROLL_DAMPING,
+                    stiffness = LyraAnimationSpec.NORMAL_SCROLL_STIFFNESS,
+                ),
             )
-
-        if (
-            delayMillis >
-            0
-        ) {
-            delay(
-                delayMillis.toLong(),
+        } else {
+            // Simple y Exaggerated quedan intactos
+            val animationDurationMs = max(
+                MIN_SCROLL_LINE_DURATION_MS,
+                event.maxAnimationDurationMs,
+            )
+            translationYAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(
+                    durationMillis = animationDurationMs,
+                    easing = LyraScrollEasing,
+                ),
             )
         }
-
-        translationYAnim.animateTo(
-            targetValue =
-                0f,
-
-            animationSpec =
-                tween(
-                    durationMillis =
-                        animationDurationMs,
-
-                    easing =
-                        LyraScrollEasing,
-                ),
-        )
     }
 
     Box(
@@ -1104,7 +1119,7 @@ private const val MIN_SCROLL_LINE_DURATION_MS =
     100
 
 private const val USER_SCROLL_RESUME_DELAY_MS =
-    5_000L
+    3_500L
 
 private const val END_SCROLL_SAFETY_PADDING_DP =
     16f

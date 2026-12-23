@@ -21,6 +21,27 @@ data class ProviderTrack(
     val remoteSetVideoId: String? = null,
 )
 
+/**
+ * Identificador interno de una pista de proveedor.
+ *
+ * Siempre es negativo para no chocar con los ids positivos de MediaStore y se
+ * usa en todas las pantallas y en la reproducción, de modo que las letras y
+ * portadas guardadas encuentren siempre la misma pista.
+ */
+fun providerTrackSongId(trackId: String): Long =
+    -kotlin.math.abs(trackId.hashCode().toLong()) - 1L
+
+fun ProviderTrack.asSong(): com.liora.android.data.model.Song = com.liora.android.data.model.Song(
+    id = providerTrackSongId(id),
+    title = title,
+    artist = artist,
+    album = album,
+    duration = durationMs,
+    contentUri = android.net.Uri.EMPTY,
+    albumArtUri = artworkUrl?.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse),
+    folder = "",
+)
+
 /** Si una colección es un álbum, una lista, un artista o una categoría. */
 enum class ProviderCollectionKind(val wire: String) {
     ALBUM("album"),
@@ -65,6 +86,41 @@ data class ProviderArtist(
     val id: String? = null,
     val providerId: String = "",
 )
+
+/**
+ * Todo lo que la búsqueda sabe de un artista, ya separado para pintarlo.
+ *
+ * La búsqueda nativa devuelve las pistas y las colecciones en la misma
+ * respuesta que el artista. Al tocar la cabecera se guarda este resumen para
+ * que la ficha siga teniendo contenido aunque el usuario cierre la búsqueda.
+ */
+data class ArtistPageData(
+    val artist: ProviderArtist,
+    val songs: List<ProviderTrack> = emptyList(),
+    val releases: List<ProviderCollection> = emptyList(),
+) {
+    companion object {
+        fun from(artist: ProviderArtist, results: ProviderSearchResult): ArtistPageData {
+            val name = artist.name.trim()
+            fun matches(value: String): Boolean {
+                val text = value.trim()
+                if (name.isEmpty()) return true
+                if (text.isEmpty()) return false
+                return text.contains(name, ignoreCase = true) ||
+                    name.contains(text, ignoreCase = true)
+            }
+
+            val songs = results.tracks
+                .filter { matches(it.artist) }
+                .ifEmpty { results.tracks }
+                .distinctBy { it.id }
+            val releases = results.albums
+                .filter { matches(it.subtitle) }
+                .distinctBy { it.id }
+            return ArtistPageData(artist = artist, songs = songs, releases = releases)
+        }
+    }
+}
 
 /** Todo lo que puede devolver una búsqueda de catálogo. */
 data class ProviderSearchResult(
@@ -270,4 +326,28 @@ interface AudioDownloadProvider {
 interface LyricsProvider {
     /** La letra de una pista, si el proveedor la tiene. */
     fun fetchLyrics(track: ProviderTrack, durationSec: Int): ProviderLyrics?
+}
+
+/**
+ * Una portada animada: un flujo corto en bucle que sustituye a la carátula
+ * quieta mientras suena la canción.
+ *
+ * `url` es la versión cuadrada (la que encaja en el reproductor) y `urlTall`
+ * la vertical, para pantallas donde la portada ocupa más alto que ancho.
+ */
+data class AnimatedArtwork(
+    val url: String,
+    val urlTall: String? = null,
+    val providerId: String = "",
+)
+
+/**
+ * Portadas animadas de canciones.
+ *
+ * Es un proveedor opcional: si la extensión está desactivada o no conoce la
+ * canción, Liora se queda con la carátula normal sin cambiar nada más.
+ */
+interface ArtworkProvider {
+    /** La portada animada de una canción, o null si no la hay. */
+    fun getAnimatedArtwork(title: String, artist: String, album: String): AnimatedArtwork?
 }

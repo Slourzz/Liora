@@ -20,6 +20,7 @@ enum class MixParameter(
     B_HPF(20.0, 20.0, 20_000.0, true), B_LPF(20_000.0, 20.0, 20_000.0, true),
     A_HPF_WET(0.0, 0.0, 1.0), A_LPF_WET(0.0, 0.0, 1.0),
     B_HPF_WET(0.0, 0.0, 1.0), B_LPF_WET(0.0, 0.0, 1.0),
+    A_ECHO_SEND(0.0, 0.0, 1.0), B_ECHO_SEND(0.0, 0.0, 1.0),
 }
 
 /** El control pertenece al segmento que empieza en este punto. */

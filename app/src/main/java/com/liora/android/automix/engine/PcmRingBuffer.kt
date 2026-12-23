@@ -7,7 +7,7 @@ import java.util.concurrent.atomic.AtomicLong
  * locks ni allocations en read/write. Los cursores publicados dan la
  * visibilidad necesaria entre el hilo del decodificador y el de render.
  */
-class PcmRingBuffer(val capacityFrames: Int = 32_768) {
+class PcmRingBuffer(val capacityFrames: Int = 262_144) {
     init {
         require(capacityFrames > 0 && capacityFrames and (capacityFrames - 1) == 0)
     }

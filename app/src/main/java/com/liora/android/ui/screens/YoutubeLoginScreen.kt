@@ -1,18 +1,6 @@
 package com.liora.android.ui.screens
 
 import android.annotation.SuppressLint
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.Intent
-import android.net.Uri
-import android.webkit.CookieManager
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.webkit.WebChromeClient
-import android.webkit.WebSettings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,55 +9,73 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import com.liora.android.extensions.session.CapturedSession
 import com.liora.android.extensions.session.WebLoginRequest
 import com.liora.android.extensions.session.WebSessionMode
 import com.liora.android.extensions.session.hasApiSid
 import com.liora.android.extensions.session.normalizeDataSyncId
+import com.liora.android.ui.components.ProviderBrowserBar
+import com.liora.android.ui.onboarding.OnboardingPillButton
+import com.liora.android.ui.onboarding.OnboardingProvider
+import com.liora.android.ui.onboarding.OnboardingProviderSquircle
+import com.liora.android.ui.theme.Inter
 import org.json.JSONObject
 import org.json.JSONTokener
 
 private const val MUSIC_ORIGIN = "https://music.youtube.com"
 private const val MUSIC_URL = "$MUSIC_ORIGIN/"
-private const val LOGIN_URL =
+private const val YT_LOGIN_URL =
     "https://accounts.google.com/ServiceLogin" +
             "?service=youtube&uilel=3&passive=true" +
             "&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue" +
             "%26app%3Ddesktop%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F"
 
+private const val YT_INSTRUCTIONS =
+    "Toca \"Acceder\" en YouTube Music, inicia sesión en Google y espera a que " +
+        "cargue tu cuenta. Liora guardará la sesión de forma local; nunca recibe tu contraseña."
+
 /**
- * Login de YouTube Music mediante la sesión web real de Google.
+ * Login de YouTube Music mediante la sesión web real de Google, con el diseño
+ * de barra de navegador al estilo de Mochy.
  *
  * No solicita ni recibe contraseñas. La sesión solo se captura cuando el
  * usuario pulsa confirmar y la identidad se lee de `window.ytcfg` en la página
  * viva de YouTube Music.
  */
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun YoutubeLoginScreen(
     request: WebLoginRequest,
@@ -79,9 +85,76 @@ fun YoutubeLoginScreen(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val switchChannel = request.mode == WebSessionMode.SWITCH_CHANNEL
+    var url by remember(request) { mutableStateOf(MUSIC_URL) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color(0xFF1C1C1C)),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color(0xFF4A4A4A),
+                        1f to Color(0xFF3A3A3A),
+                    ),
+                )
+                .statusBarsPadding()
+                .padding(vertical = 6.dp),
+        ) {
+            ProviderBrowserBar(
+                icon = {
+                    OnboardingProviderSquircle(
+                        provider = OnboardingProvider.YouTubeMusic,
+                        size = 38.dp,
+                    )
+                },
+                title = if (switchChannel) {
+                    "Cambiar canal en YouTube Music"
+                } else {
+                    "Inicio de sesión en YouTube Music"
+                },
+                url = url,
+                onClose = onCancel,
+            )
+        }
+        YouTubeLoginWebContent(
+            request = request,
+            errorMessage = errorMessage,
+            validating = validating,
+            onCaptured = onCaptured,
+            onCancel = onCancel,
+            onUrlChange = { url = it },
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        )
+    }
+}
+
+/**
+ * Contenido web reutilizable del login de YouTube Music: WebView, mensaje de
+ * estado y botones de cancelar / usar esta cuenta. Se usa tanto a pantalla
+ * completa como dentro de la hoja de navegador del onboarding.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun YouTubeLoginWebContent(
+    request: WebLoginRequest,
+    errorMessage: String?,
+    validating: Boolean,
+    onCaptured: (CapturedSession) -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+    onUrlChange: (String) -> Unit = {},
+) {
     val context = LocalContext.current
     val switchChannel = request.mode == WebSessionMode.SWITCH_CHANNEL
     val targetUrl = MUSIC_URL
+    val currentOnUrlChange by rememberUpdatedState(onUrlChange)
 
     var webView by remember(request) { mutableStateOf<WebView?>(null) }
     var loading by remember(request) { mutableStateOf(true) }
@@ -93,57 +166,37 @@ fun YoutubeLoginScreen(
         if (!errorMessage.isNullOrBlank()) message = errorMessage
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-    ) {
+    Column(modifier = modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onCancel) {
-                Icon(
-                    imageVector = Icons.Rounded.ArrowBack,
-                    contentDescription = "Volver",
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (switchChannel) "Cambiar canal" else "Añadir cuenta",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    text = "YouTube Music",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Text(
+                text = if (switchChannel) {
+                    "Abre el selector de canales de YouTube Music y elige el canal que " +
+                        "quieres usar. Después confirma aquí para guardar esa identidad."
+                } else {
+                    YT_INSTRUCTIONS
+                },
+                color = Color(0xFFBDBDBD),
+                fontFamily = Inter,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+            )
             if (loading || capturing || validating) {
+                Spacer(Modifier.width(10.dp))
                 CircularProgressIndicator(
-                    modifier = Modifier
-                        .padding(end = 12.dp)
-                        .size(22.dp),
+                    modifier = Modifier.size(18.dp),
+                    color = Color.White,
+                    trackColor = Color(0xFF3A3A3A),
                     strokeWidth = 2.dp,
                 )
             }
         }
-
-        Text(
-            text = if (switchChannel) {
-                "Abre el selector de canales de YouTube Music y elige el canal que " +
-                    "quieres usar. Después confirma aquí para guardar esa identidad."
-            } else {
-                "Toca \"Acceder\" en YouTube Music, inicia sesión en Google y espera a que " +
-                        "cargue tu cuenta. Liora guardará la sesión de forma local; nunca recibe tu contraseña."
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-        )
 
         Box(modifier = Modifier.weight(1f)) {
             AndroidView(
@@ -187,12 +240,14 @@ fun YoutubeLoginScreen(
                                     if (view != null) setAcceptThirdPartyCookies(view, true)
                                 }
                                 loading = true
+                                url?.let { currentOnUrlChange(it) }
                                 if (!isMusicUrl(url)) pageReady = false
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 CookieManager.getInstance().flush()
                                 loading = false
+                                url?.let { currentOnUrlChange(it) }
                                 if (isMusicUrl(url) && view != null) {
                                     view.evaluateJavascript(
                                         "Boolean(window.ytcfg && window.ytcfg.get && window.ytcfg.get('LOGGED_IN'))",
@@ -227,8 +282,10 @@ fun YoutubeLoginScreen(
         if (!message.isNullOrBlank()) {
             Text(
                 text = message.orEmpty(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
+                color = Color(0xFFFF8A80),
+                fontFamily = Inter,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 6.dp),
@@ -241,17 +298,18 @@ fun YoutubeLoginScreen(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedButton(
+            OnboardingPillButton(
+                text = "Cancelar",
                 onClick = onCancel,
                 modifier = Modifier.weight(1f),
                 enabled = !validating,
-            ) {
-                Text("Cancelar")
-            }
-            Button(
+                primary = false,
+            )
+            OnboardingPillButton(
+                text = if (switchChannel) "Confirmar canal" else "Usar esta cuenta",
                 onClick = {
                     val current = webView
                     if (current == null) {
@@ -300,17 +358,10 @@ fun YoutubeLoginScreen(
                         }
                     }
                 },
-                modifier = Modifier.weight(1.2f),
+                modifier = Modifier.weight(1.4f),
                 enabled = pageReady && !loading && !capturing && !validating,
-            ) {
-                Icon(
-                    imageVector = if (switchChannel) Icons.Rounded.CheckCircle else Icons.Rounded.AccountCircle,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.size(8.dp))
-                Text(if (switchChannel) "Confirmar canal" else "Usar esta cuenta")
-            }
+                primary = true,
+            )
         }
     }
 }
@@ -380,4 +431,3 @@ private fun Context.findActivity(): android.app.Activity? {
     }
     return null
 }
-

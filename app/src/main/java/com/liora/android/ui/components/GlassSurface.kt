@@ -2,10 +2,12 @@ package com.liora.android.ui.components
 
 import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
@@ -32,9 +34,13 @@ import com.styropyr0.prismal.effects.applyPrismalGlassEffects
 import com.styropyr0.prismal.shapes.PrismalRoundedRectangularShape
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import com.styropyr0.prismal.sources.prismalGlassLayer
+import com.styropyr0.prismal.sources.prismalSnapshotBackdropSource
+import com.styropyr0.prismal.sources.rememberCaptureEnabledWhileIdle
+import com.styropyr0.prismal.sources.rememberPrismalSnapshotSource
 import com.styropyr0.prismal.specular.PrismalSpecular
 import com.styropyr0.prismal.specular.PrismalSpecularStyle
 import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.hazeBlur
@@ -49,6 +55,21 @@ import dev.chrisbanes.haze.hazeSource
 val LIORA_GLASS_BLUR_RADIUS = 8.dp
 val LIORA_GLASS_REFRACTION_HEIGHT = 24.dp
 val LIORA_GLASS_REFRACTION_AMOUNT = 24.dp
+val LIORA_GLASS_CHROMATIC_ABERRATION = 0.55f
+val LIORA_GLASS_SHADOW_RADIUS = 8.dp
+
+/**
+ * Estilo Haze delgado compartido por las superficies permanentes (navegación,
+ * mini reproductor, búsqueda). [HazeMaterials.thin] es `@ReadOnlyComposable`
+ * y crea una instancia nueva en cada recomposición; al recordarla por igualdad
+ * estructural, el efecto `hazeBlur` no se reconstruye en cada frame. El radio
+ * (24 dp) lo fija la propia librería (`hazeMaterial`), no el radio Prismal.
+ */
+@Composable
+fun lioraHazeThinStyle(): HazeBlurStyle {
+    val thin = HazeMaterials.thin()
+    return remember(thin) { thin }
+}
 
 /**
  * Tinte base del cristal. La barra de navegación usa este mismo valor
@@ -181,7 +202,7 @@ fun Modifier.drawLioraGlassMaterial(
                 refractionAmountPx = refractionAmount.toPx() * progress,
                 saturation = saturation,
                 depthEffect = depthEffect,
-                chromaticAberration = if (chromaticAberration) 0.55f else 0f,
+                chromaticAberration = if (chromaticAberration) LIORA_GLASS_CHROMATIC_ABERRATION else 0f,
                 useVibrancy = saturation == 1.5f,
             )
         },
@@ -218,8 +239,8 @@ fun Modifier.lioraGlass(
     layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
     showHighlight: Boolean = true,
     showShadow: Boolean = true,
-    shadowRadius: Dp = 8.dp,
-    hazeStyle: HazeBlurStyle = HazeMaterials.thin(),
+    shadowRadius: Dp = LIORA_GLASS_SHADOW_RADIUS,
+    hazeStyle: HazeBlurStyle? = null,
 ): Modifier = if (liquidGlass) {
     drawLioraGlassMaterial(
         backdrop = backdrop,
@@ -239,9 +260,12 @@ fun Modifier.lioraGlass(
 } else {
     var fallback = if (layerBlock != null) graphicsLayer(layerBlock) else this
     if (hazeState != null) {
+        // Performance: el fallback Haze permanente paga el coste de muestreo
+        // en cada frame, igual que ya hacen los difuminados progresivos.
         fallback = fallback.hazeBlur(
             input = HazeInput.Sources(hazeState),
-            style = hazeStyle,
+            style = hazeStyle ?: lioraHazeThinStyle(),
+            performanceMode = HazePerformanceMode.Performance,
         )
     }
     fallback.background(surfaceColor, shape)
@@ -252,8 +276,70 @@ fun Modifier.glassSource(
     liquidGlass: Boolean,
     backdrop: PrismalGlassLayer,
     hazeState: HazeState,
+    captureEnabled: () -> Boolean = { true },
 ): Modifier = if (liquidGlass) {
-    prismalGlassLayer(backdrop).hazeSource(hazeState)
+    prismalGlassLayer(backdrop, captureEnabled).hazeSource(hazeState)
 } else {
     hazeSource(hazeState)
+}
+
+/**
+ * Sobrecarga que pausa la captura del backdrop mientras [scrollableState] hace
+ * scroll/fling y la reanuda (con una captura nítida) en cuanto queda en reposo.
+ */
+@Composable
+fun Modifier.glassSource(
+    liquidGlass: Boolean,
+    backdrop: PrismalGlassLayer,
+    hazeState: HazeState,
+    scrollableState: ScrollableState,
+): Modifier = glassSource(
+    liquidGlass = liquidGlass,
+    backdrop = backdrop,
+    hazeState = hazeState,
+    captureEnabled = rememberCaptureEnabledWhileIdle(scrollableState),
+)
+
+/**
+ * Crea un snapshot Prismal enlazado a [sourceLayer] (sin pase de grabación extra)
+ * que captura automáticamente cuando [active] pasa a `true` y libera al cerrarse.
+ * Mientras [active] es `false`, devuelve [sourceLayer] como fallback seguro.
+ *
+ * El `Pair` devuelto trae el modificador de enlace (para aplicar sobre el
+ * contenedor que graba [sourceLayer], normalmente junto a `glassSource`) y el
+ * fondo efectivo que debe recibir el overlay: [sourceLayer] en vivo hasta que
+ * el snapshot está listo, y el snapshot congelado a partir de ahí. Ese
+ * `if (active && snapshot.hasStill)` evita el parpadeo en negro del primer
+ * frame mientras [PrismalSnapshotSource.capture][com.styropyr0.prismal.sources.PrismalSnapshotSource.capture]
+ * rasteriza el bitmap en suspensión: el overlay usa la capa en vivo en ese
+ * frame y conmuta al snapshot en el siguiente.
+ */
+@Composable
+fun rememberFrozenBackdrop(
+    sourceLayer: PrismalGlassLayer,
+    active: Boolean,
+    snapshotScale: Float = 0.25f,
+    floor: Color = MaterialTheme.colorScheme.background,
+): Pair<Modifier, PrismalBackdrop> {
+    val snapshot = rememberPrismalSnapshotSource(
+        snapshotScale = snapshotScale,
+        floor = floor,
+    )
+    LaunchedEffect(active, snapshot, sourceLayer) {
+        if (active) {
+            snapshot.capture()
+        } else {
+            snapshot.release()
+        }
+    }
+    val linkModifier = Modifier.prismalSnapshotBackdropSource(
+        source = snapshot,
+        existingLayer = sourceLayer.graphicsLayer,
+    )
+    val effectiveBackdrop: PrismalBackdrop = if (active && snapshot.hasStill) {
+        snapshot
+    } else {
+        sourceLayer
+    }
+    return linkModifier to effectiveBackdrop
 }

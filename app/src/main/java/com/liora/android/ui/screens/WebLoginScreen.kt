@@ -16,10 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -39,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
+import com.liora.android.ui.components.LioraIcons
 
 /**
  * Iniciar sesión en un servicio en su propia página.
@@ -75,7 +72,7 @@ fun WebLoginScreen(
         ) {
             IconButton(onClick = onCancel) {
                 Icon(
-                    imageVector = Icons.Rounded.ArrowBack,
+                    imageVector = LioraIcons.Rounded.ArrowBack,
                     contentDescription = "Volver",
                     tint = MaterialTheme.colorScheme.onSurface,
                 )
@@ -106,7 +103,7 @@ fun WebLoginScreen(
             ) {
                 Spacer(modifier = Modifier.height(28.dp))
                 Icon(
-                    imageVector = Icons.Rounded.AccountCircle,
+                    imageVector = LioraIcons.Rounded.AccountCircle,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(44.dp),
@@ -132,7 +129,7 @@ fun WebLoginScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.OpenInNew,
+                        imageVector = LioraIcons.Rounded.OpenInNew,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )

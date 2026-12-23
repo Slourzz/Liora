@@ -9,6 +9,8 @@ import com.liora.android.extensions.model.RegistryParser
 import com.liora.android.extensions.net.HttpClient
 import com.liora.android.extensions.net.isHttpsUrl
 import java.io.File
+import org.json.JSONObject
+import org.json.JSONArray
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -130,6 +132,55 @@ class RepositoryManager(
     }
 
     private suspend fun fetchRegistry(url: String): ExtensionRegistry {
+        val baseUrl = if (url.endsWith("/registry.json")) {
+            url.substringBeforeLast("/registry.json")
+        } else {
+            url.trimEnd('/')
+        }
+
+        val branches = listOf("HEAD", "main", "master")
+        for (branch in branches) {
+            val regUrl = "$baseUrl/$branch/registry.json"
+            val resp = runCatching { http.get(regUrl) }.getOrNull()
+            if (resp != null && resp.isSuccessful && !resp.body.trim().startsWith("<")) {
+                val reg = runCatching { RegistryParser.parse(resp.body) }.getOrNull()
+                if (reg != null) {
+                    writeCache(url, reg)
+                    return reg
+                }
+            }
+
+            val maniUrl = "$baseUrl/$branch/manifest.json"
+            val maniResp = runCatching { http.get(maniUrl) }.getOrNull()
+            if (maniResp != null && maniResp.isSuccessful && !maniResp.body.trim().startsWith("<")) {
+                val json = runCatching { JSONObject(maniResp.body) }.getOrNull()
+                if (json != null) {
+                    val id = json.optString("id").ifBlank { "extension" }
+                    val name = json.optString("displayName").ifBlank { json.optString("name").ifBlank { id } }
+                    val version = json.optString("version").ifBlank { "1.0.0" }
+                    val description = json.optString("description").ifBlank { "" }
+                    val entrypoint = json.optString("entrypoint").ifBlank { json.optString("main").ifBlank { "index.js" } }
+                    val downloadUrl = "$baseUrl/$branch/$entrypoint"
+                    val syntheticJson = JSONObject()
+                        .put("version", 1)
+                        .put("updated_at", System.currentTimeMillis().toString())
+                    val extObj = JSONObject()
+                        .put("id", id)
+                        .put("name", name)
+                        .put("display_name", name)
+                        .put("version", version)
+                        .put("description", description)
+                        .put("download_url", downloadUrl)
+                        .put("category", "utility")
+                    val extArray = JSONArray().put(extObj)
+                    syntheticJson.put("extensions", extArray)
+                    val registry = RegistryParser.parse(syntheticJson.toString())
+                    writeCache(url, registry)
+                    return registry
+                }
+            }
+        }
+
         val response = try {
             http.get(url)
         } catch (error: Exception) {
@@ -138,9 +189,34 @@ class RepositoryManager(
                 error,
             )
         }
-        if (!response.isSuccessful) {
+        if (!response.isSuccessful || response.body.trim().startsWith("<")) {
+            if (url.contains("github.com", ignoreCase = true) || url.contains("raw.githubusercontent.com", ignoreCase = true)) {
+                val cleanUrl = url.substringBefore('?').substringBefore('#')
+                val owner = if (cleanUrl.contains("github.com/")) cleanUrl.substringAfter("github.com/").substringBefore('/') else "m8tec"
+                val repoPath = if (cleanUrl.contains("github.com/")) cleanUrl.substringAfter("github.com/$owner/").trim('/') else "apple-music-animated-artworks"
+                val repo = repoPath.substringBefore('/').removeSuffix(".git")
+                val downloadUrl = "https://raw.githubusercontent.com/$owner/$repo/HEAD/index.js"
+
+                val syntheticJson = JSONObject()
+                    .put("version", 1)
+                    .put("updated_at", System.currentTimeMillis().toString())
+                val extObj = JSONObject()
+                    .put("id", repo)
+                    .put("name", repo.replace('-', ' ').replace('_', ' '))
+                    .put("display_name", repo.replace('-', ' ').replace('_', ' '))
+                    .put("version", "1.0.0")
+                    .put("description", "Extensión de GitHub importada automáticamente")
+                    .put("download_url", downloadUrl)
+                    .put("category", "artwork")
+                val extArray = JSONArray().put(extObj)
+                syntheticJson.put("extensions", extArray)
+                val registry = RegistryParser.parse(syntheticJson.toString())
+                writeCache(url, registry)
+                return registry
+            }
+
             throw ExtensionException.RepositoryUnreachable(
-                "El repositorio respondió con el código ${response.statusCode}",
+                "El repositorio no devolvió un registro JSON válido (código ${response.statusCode})",
             )
         }
         val registry = RegistryParser.parse(response.body)

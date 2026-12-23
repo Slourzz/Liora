@@ -19,22 +19,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -68,6 +59,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.liora.android.data.downloads.downloadKey
 import com.liora.android.data.downloads.isMarkedDownloaded
+import com.liora.android.extensions.model.ArtistPageData
 import com.liora.android.extensions.model.ProviderArtist
 import com.liora.android.extensions.model.ProviderCollection
 import com.liora.android.extensions.model.ProviderSearchResult
@@ -80,41 +72,8 @@ import com.liora.android.ui.components.glassSource
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
-
-/**
- * Todo lo que la búsqueda sabe de un artista, ya separado para pintarlo.
- *
- * La búsqueda nativa devuelve las pistas y las colecciones en la misma
- * respuesta que el artista. Al tocar la cabecera se guarda este resumen para
- * que la ficha siga teniendo contenido aunque el usuario cierre el teclado.
- */
-internal data class ArtistPageData(
-    val artist: ProviderArtist,
-    val songs: List<ProviderTrack>,
-    val releases: List<ProviderCollection>,
-) {
-    companion object {
-        fun from(artist: ProviderArtist, results: ProviderSearchResult): ArtistPageData {
-            val name = artist.name.trim()
-            fun matches(value: String): Boolean {
-                val text = value.trim()
-                if (name.isEmpty()) return true
-                if (text.isEmpty()) return false
-                return text.contains(name, ignoreCase = true) ||
-                    name.contains(text, ignoreCase = true)
-            }
-
-            val songs = results.tracks
-                .filter { matches(it.artist) }
-                .ifEmpty { results.tracks }
-                .distinctBy { it.id }
-            val releases = results.albums
-                .filter { matches(it.subtitle) }
-                .distinctBy { it.id }
-            return ArtistPageData(artist = artist, songs = songs, releases = releases)
-        }
-    }
-}
+import com.liora.android.ui.components.LioraIcons
+import com.liora.android.ui.icons.LioraUiIcons
 
 /**
  * La ficha del artista: foto grande, nombre, acciones, último lanzamiento,
@@ -171,6 +130,7 @@ internal fun ArtistProfileScreen(
                 liquidGlass = liquidGlass,
                 backdrop = backdrop,
                 hazeState = hazeState,
+                listState = listState,
                 onBack = onBack,
             )
         }
@@ -264,6 +224,7 @@ private fun ArtistHero(
     liquidGlass: Boolean,
     backdrop: PrismalGlassLayer,
     hazeState: HazeState,
+    listState: LazyListState,
     onBack: () -> Unit,
 ) {
     val imageUrl = largeProviderArtwork(data.artist.artworkUrl, size = 1024)
@@ -282,6 +243,7 @@ private fun ArtistHero(
                         liquidGlass = liquidGlass,
                         backdrop = backdrop,
                         hazeState = hazeState,
+                        scrollableState = listState,
                     ),
             ) {
                 ProviderArtwork(
@@ -313,7 +275,7 @@ private fun ArtistHero(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ArtistCircleButton(
-                    icon = Icons.Default.ArrowBack,
+                    icon = LioraIcons.Default.ArrowBack,
                     description = "Volver",
                     liquidGlass = liquidGlass,
                     backdrop = backdrop,
@@ -321,7 +283,7 @@ private fun ArtistHero(
                 )
                 Spacer(Modifier.weight(1f))
                 ArtistCircleButton(
-                    icon = Icons.Default.MoreVert,
+                    icon = LioraIcons.Default.MoreVert,
                     description = "Más opciones",
                     liquidGlass = liquidGlass,
                     backdrop = backdrop,
@@ -386,7 +348,7 @@ private fun ArtistActions(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ArtistCircleButton(
-            icon = Icons.Default.Shuffle,
+            icon = LioraIcons.Default.Shuffle,
             description = "Aleatorio",
             liquidGlass = liquidGlass,
             backdrop = backdrop,
@@ -405,7 +367,7 @@ private fun ArtistActions(
             horizontalArrangement = Arrangement.Center,
         ) {
             Icon(
-                imageVector = Icons.Default.PlayArrow,
+                imageVector = LioraIcons.Default.PlayArrow,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.size(24.dp),
@@ -420,7 +382,7 @@ private fun ArtistActions(
         }
         Spacer(Modifier.width(12.dp))
         ArtistCircleButton(
-            icon = if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+            icon = if (favorite) LioraUiIcons.HeartFilled else LioraUiIcons.HeartOutline,
             description = if (favorite) "Quitar de favoritos" else "Añadir a favoritos",
             liquidGlass = liquidGlass,
             backdrop = backdrop,
@@ -549,7 +511,7 @@ private fun LatestReleaseCard(
         }
         IconButton(onClick = { saved = !saved }) {
             Icon(
-                imageVector = if (saved) Icons.Default.Check else Icons.Default.Add,
+                imageVector = if (saved) LioraIcons.Default.Check else LioraIcons.Default.Add,
                 contentDescription = if (saved) "Quitar de la biblioteca" else "Añadir a la biblioteca",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -645,7 +607,7 @@ private fun ArtistSongRow(
         Box {
             IconButton(onClick = { menuOpen = true }) {
                 Icon(
-                    imageVector = Icons.Default.MoreVert,
+                    imageVector = LioraIcons.Default.MoreVert,
                     contentDescription = "Opciones de ${track.title}",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
@@ -657,12 +619,12 @@ private fun ArtistSongRow(
             ) {
                 DropdownMenuItem(
                     text = { Text("Reproducir a continuación") },
-                    leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                    leadingIcon = { Icon(LioraIcons.Default.PlayArrow, contentDescription = null) },
                     onClick = { menuOpen = false; onPlayNext() },
                 )
                 DropdownMenuItem(
                     text = { Text("Añadir a la cola") },
-                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                    leadingIcon = { Icon(LioraIcons.Default.Add, contentDescription = null) },
                     onClick = { menuOpen = false; onAddToQueue() },
                 )
                 DropdownMenuItem(
@@ -679,7 +641,7 @@ private fun ArtistSongRow(
                     leadingIcon = {
                         when {
                             downloaded -> Icon(
-                                imageVector = Icons.Default.Check,
+                                imageVector = LioraIcons.Default.Check,
                                 contentDescription = null,
                             )
 
@@ -689,7 +651,7 @@ private fun ArtistSongRow(
                             )
 
                             else -> Icon(
-                                imageVector = Icons.Default.Download,
+                                imageVector = LioraIcons.Default.Download,
                                 contentDescription = null,
                             )
                         }
@@ -791,7 +753,7 @@ internal fun ArtistDiscographyScreen(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState)
+                .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState, scrollableState = listState)
                 .background(MaterialTheme.colorScheme.background),
         )
         LazyColumn(
@@ -808,7 +770,7 @@ internal fun ArtistDiscographyScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ArtistCircleButton(
-                            icon = Icons.Default.ArrowBack,
+                            icon = LioraIcons.Default.ArrowBack,
                             description = "Volver",
                             liquidGlass = liquidGlass,
                             backdrop = backdrop,

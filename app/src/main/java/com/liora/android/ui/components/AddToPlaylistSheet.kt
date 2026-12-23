@@ -14,9 +14,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -97,7 +94,7 @@ fun AddToPlaylistSheet(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
-                            imageVector = Icons.Rounded.QueueMusic,
+                            imageVector = LioraIcons.Rounded.QueueMusic,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                             modifier = Modifier.size(42.dp),
@@ -201,7 +198,7 @@ fun AddToPlaylistSheet(
                     enabled = selected.isNotEmpty(),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Check,
+                        imageVector = LioraIcons.Rounded.Check,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )

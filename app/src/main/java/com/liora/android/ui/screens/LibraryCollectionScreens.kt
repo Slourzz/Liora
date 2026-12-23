@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,20 +23,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -81,6 +72,7 @@ import com.liora.android.extensions.model.ProviderTrack
 import com.liora.android.ui.components.DownloadProgressRing
 import com.liora.android.ui.components.DownloadedCheck
 import com.liora.android.ui.components.LioraCircleAction
+import com.liora.android.ui.components.QueueSwipeBox
 import com.liora.android.ui.components.SmartArtwork
 import com.liora.android.ui.components.SmartArtworkLoader
 import com.liora.android.ui.components.TopFadeBlur
@@ -90,6 +82,7 @@ import com.styropyr0.prismal.sources.PrismalGlassLayer
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.liora.android.ui.components.LioraIcons
 
 /**
  * La ficha de un álbum o sencillo de la Biblioteca.
@@ -116,15 +109,20 @@ internal fun LibraryReleaseScreen(
     onAddToPlaylist: (ProviderTrack) -> Unit,
     onAddToQueue: (ProviderTrack) -> Unit = {},
     onPlayNext: (ProviderTrack) -> Unit = {},
+    onSwipeToLike: (ProviderTrack) -> Unit = {},
 ) {
+    val listState = rememberLazyListState()
+
     Box(modifier = Modifier.fillMaxSize()) {
         CollectionSurface(
             coverUrl = release.artworkUrl,
             liquidGlass = liquidGlass,
             backdrop = backdrop,
             hazeState = hazeState,
+            scrollableState = listState,
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding(),
@@ -162,22 +160,23 @@ internal fun LibraryReleaseScreen(
                     onPlay = { onPlay(index) },
                     onDownload = { track.providerTrack?.let(onDownloadTrack) },
                     onSwipeToQueue = track.providerTrack?.let { provider -> { onAddToQueue(provider) } },
+                    onSwipeToLike = track.providerTrack?.let { provider -> { onSwipeToLike(provider) } },
                     menu = track.providerTrack?.let { provider ->
                         { dismiss ->
                             DropdownMenuItem(
                                 text = { Text("Reproducir a continuación") },
-                                leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                                leadingIcon = { Icon(LioraIcons.Default.PlayArrow, contentDescription = null) },
                                 onClick = { dismiss(); onPlayNext(provider) },
                             )
                             DropdownMenuItem(
                                 text = { Text("Añadir a la cola") },
-                                leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                                leadingIcon = { Icon(LioraIcons.Default.Add, contentDescription = null) },
                                 onClick = { dismiss(); onAddToQueue(provider) },
                             )
                             DropdownMenuItem(
                                 text = { Text("Añadir a playlist") },
                                 leadingIcon = {
-                                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null)
+                                    Icon(LioraIcons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null)
                                 },
                                 onClick = { dismiss(); onAddToPlaylist(provider) },
                             )
@@ -300,7 +299,7 @@ private fun ReleaseHeader(
                 },
             ) {
                 Icon(
-                    imageVector = Icons.Default.Shuffle,
+                    imageVector = LioraIcons.Default.Shuffle,
                     contentDescription = "Reproducir en aleatorio",
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(24.dp),
@@ -321,7 +320,7 @@ private fun ReleaseHeader(
                 horizontalArrangement = Arrangement.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Default.PlayArrow,
+                    imageVector = LioraIcons.Default.PlayArrow,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.size(26.dp),
@@ -349,7 +348,7 @@ private fun ReleaseHeader(
                         )
 
                         else -> Icon(
-                            imageVector = Icons.Default.Download,
+                            imageVector = LioraIcons.Default.Download,
                             contentDescription = "Descargar",
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(24.dp),
@@ -397,6 +396,7 @@ internal fun PlaylistScreen(
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     val cover = playlist.coverUrl
+    val listState = rememberLazyListState()
 
     Box(modifier = Modifier.fillMaxSize()) {
         CollectionSurface(
@@ -404,8 +404,10 @@ internal fun PlaylistScreen(
             liquidGlass = liquidGlass,
             backdrop = backdrop,
             hazeState = hazeState,
+            scrollableState = listState,
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding(),
@@ -433,7 +435,7 @@ internal fun PlaylistScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+                            imageVector = LioraIcons.AutoMirrored.Filled.PlaylistAdd,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                             modifier = Modifier.size(42.dp),
@@ -481,18 +483,18 @@ internal fun PlaylistScreen(
                         menu = { dismiss ->
                             DropdownMenuItem(
                                 text = { Text("Reproducir a continuación") },
-                                leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                                leadingIcon = { Icon(LioraIcons.Default.PlayArrow, contentDescription = null) },
                                 onClick = { dismiss(); onPlayNext(track) },
                             )
                             DropdownMenuItem(
                                 text = { Text("Añadir a la cola") },
-                                leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                                leadingIcon = { Icon(LioraIcons.Default.Add, contentDescription = null) },
                                 onClick = { dismiss(); onAddToQueue(track) },
                             )
                             DropdownMenuItem(
                                 text = { Text("Quitar de la playlist") },
                                 leadingIcon = {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = null)
+                                    Icon(LioraIcons.Default.DeleteOutline, contentDescription = null)
                                 },
                                 onClick = { dismiss(); onRemoveTrack(track) },
                             )
@@ -501,7 +503,7 @@ internal fun PlaylistScreen(
                                     text = { Text("Añadir a otra playlist") },
                                     leadingIcon = {
                                         Icon(
-                                            Icons.AutoMirrored.Filled.PlaylistAdd,
+                                            LioraIcons.AutoMirrored.Filled.PlaylistAdd,
                                             contentDescription = null,
                                         )
                                     },
@@ -625,7 +627,7 @@ private fun PlaylistHeader(
                 onClick = { playableIndices.randomOrNull()?.let(onPlay) },
             ) {
                 Icon(
-                    imageVector = Icons.Default.Shuffle,
+                    imageVector = LioraIcons.Default.Shuffle,
                     contentDescription = "Reproducir en aleatorio",
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(24.dp),
@@ -643,7 +645,7 @@ private fun PlaylistHeader(
                 horizontalArrangement = Arrangement.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Default.PlayArrow,
+                    imageVector = LioraIcons.Default.PlayArrow,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.size(26.dp),
@@ -662,7 +664,7 @@ private fun PlaylistHeader(
                 onClick = onEdit,
             ) {
                 Icon(
-                    imageVector = Icons.Default.Edit,
+                    imageVector = LioraIcons.Default.Edit,
                     contentDescription = "Editar playlist",
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(22.dp),
@@ -674,7 +676,7 @@ private fun PlaylistHeader(
                 onClick = onDelete,
             ) {
                 Icon(
-                    imageVector = Icons.Default.DeleteOutline,
+                    imageVector = LioraIcons.Default.DeleteOutline,
                     contentDescription = "Eliminar playlist",
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(22.dp),
@@ -706,14 +708,18 @@ internal fun LibraryArtistScreen(
     onBack: () -> Unit,
     onOpenRelease: (LibraryReleaseItem) -> Unit,
 ) {
+    val listState = rememberLazyListState()
+
     Box(modifier = Modifier.fillMaxSize()) {
         CollectionSurface(
             coverUrl = artist.artworkUrl,
             liquidGlass = liquidGlass,
             backdrop = backdrop,
             hazeState = hazeState,
+            scrollableState = listState,
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding(),
@@ -782,6 +788,7 @@ private fun CollectionSurface(
     liquidGlass: Boolean,
     backdrop: PrismalGlassLayer,
     hazeState: HazeState,
+    scrollableState: ScrollableState? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val context = LocalContext.current
@@ -799,14 +806,10 @@ private fun CollectionSurface(
     val scheme = MaterialTheme.colorScheme
     val base = accent ?: scheme.primary
     val dark = scheme.isDark
-    val topColor = if (dark) lerp(Color.Black, base, 0.62f) else lerp(Color.White, base, 0.34f)
-    val middleColor = if (dark) {
-        lerp(scheme.background, base, 0.24f)
-    } else {
-        lerp(scheme.background, base, 0.14f)
-    }
-    val top by animateColorAsState(topColor, label = "library-top")
-    val middle by animateColorAsState(middleColor, label = "library-middle")
+    val gradient = computeVividPlaylistGradient(accent ?: base, false, dark)
+    val top by animateColorAsState(gradient.topColor, label = "library-top")
+    val middle by animateColorAsState(gradient.middleColor, label = "library-middle")
+    val bottom by animateColorAsState(gradient.bottomColor, label = "library-bottom")
 
     Box(modifier = Modifier.fillMaxSize()) {
         // La capa captura el fondo y el contenido desplazable. Las acciones que
@@ -816,8 +819,23 @@ private fun CollectionSurface(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState)
-                .background(Brush.verticalGradient(listOf(top, middle, scheme.background))),
+                .then(
+                    if (scrollableState != null) {
+                        Modifier.glassSource(
+                            liquidGlass = liquidGlass,
+                            backdrop = backdrop,
+                            hazeState = hazeState,
+                            scrollableState = scrollableState,
+                        )
+                    } else {
+                        Modifier.glassSource(
+                            liquidGlass = liquidGlass,
+                            backdrop = backdrop,
+                            hazeState = hazeState,
+                        )
+                    },
+                )
+                .background(Brush.verticalGradient(listOf(top, middle, bottom))),
         ) {
             content()
         }
@@ -849,7 +867,7 @@ internal fun LibraryBackBar(
             nonGlassBackground = Color.Black.copy(alpha = 0.30f),
         ) {
             Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                imageVector = LioraIcons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "Volver",
                 tint = Color.White,
                 modifier = Modifier.size(22.dp),
@@ -901,41 +919,24 @@ private fun LibraryTrackRow(
     onDownload: () -> Unit,
     menu: (@Composable (onDismiss: () -> Unit) -> Unit)? = null,
     onSwipeToQueue: (() -> Unit)? = null,
+    onSwipeToLike: (() -> Unit)? = null,
 ) {
     var menuOpen by remember(title, artist) { mutableStateOf(false) }
-    val density = LocalDensity.current
-    val haptics = LocalHapticFeedback.current
-    val currentSwipeAction by rememberUpdatedState(onSwipeToQueue)
-    val swipeThresholdPx = with(density) { 82.dp.toPx() }
-    var dragOffset by remember(title, artist) { mutableFloatStateOf(0f) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                alpha = if (playable || progress != null) 1f else 0.38f
-                translationX = dragOffset
-            }
-            .pointerInput(title, artist) {
-                if (currentSwipeAction != null) {
-                    detectHorizontalDragGestures(
-                        onHorizontalDrag = { _, amount ->
-                            dragOffset = (dragOffset + amount).coerceIn(0f, swipeThresholdPx * 1.3f)
-                        },
-                        onDragEnd = {
-                            if (dragOffset >= swipeThresholdPx) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                currentSwipeAction?.invoke()
-                            }
-                            dragOffset = 0f
-                        },
-                        onDragCancel = { dragOffset = 0f },
-                    )
+    QueueSwipeBox(
+        key = title to artist,
+        onAddToQueue = onSwipeToQueue ?: {},
+        enabled = onSwipeToQueue != null,
+        onSwipeToLike = onSwipeToLike,
+    ) { swipeModifier ->
+        Row(
+            modifier = swipeModifier
+                .graphicsLayer {
+                    alpha = if (playable || progress != null) 1f else 0.38f
                 }
-            }
-            .clickable(enabled = playable, onClick = onPlay)
-            .padding(start = 24.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+                .clickable(enabled = playable, onClick = onPlay)
+                .padding(start = 24.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
         Text(
             text = "${index + 1}",
             style = MaterialTheme.typography.bodyMedium,
@@ -978,7 +979,7 @@ private fun LibraryTrackRow(
 
             canDownload && isOnline -> IconButton(onClick = onDownload) {
                 Icon(
-                    imageVector = Icons.Default.Download,
+                    imageVector = LioraIcons.Default.Download,
                     contentDescription = "Descargar",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
@@ -995,7 +996,7 @@ private fun LibraryTrackRow(
             Box {
                 IconButton(onClick = { menuOpen = true }) {
                     Icon(
-                        imageVector = Icons.Default.MoreVert,
+                        imageVector = LioraIcons.Default.MoreVert,
                         contentDescription = "Opciones",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
@@ -1008,6 +1009,7 @@ private fun LibraryTrackRow(
                     menu { menuOpen = false }
                 }
             }
+        }
         }
     }
 }

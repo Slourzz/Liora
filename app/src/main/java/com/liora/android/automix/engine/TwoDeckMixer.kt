@@ -1,6 +1,5 @@
 package com.liora.android.automix.engine
 
-import android.util.Log
 import com.liora.android.automix.dsp.DeckDsp
 import com.liora.android.automix.dsp.LookAheadLimiter
 import com.liora.android.automix.dsp.MixDspPlan
@@ -14,6 +13,8 @@ class TwoDeckMixer(
     val timeline: MixTimeline,
     val blockFrames: Int = 512,
     dspPlan: MixDspPlan? = null,
+    private val aRealFrames: () -> Long = { timeline.aFrames },
+    private val bRealFrames: () -> Long = { (timeline.endFrame - timeline.transitionStartFrame).coerceAtLeast(0L) },
 ) {
     init {
         require(blockFrames in 1..8192)
@@ -35,6 +36,12 @@ class TwoDeckMixer(
     private var rawOffset = 0
     private var rawCount = 0
     private var sourceFrame = 0L
+
+    private var detectedARealFrames = Long.MAX_VALUE
+    private var detectedBRealFrames = Long.MAX_VALUE
+
+    private val effectiveARealFrames get() = minOf(aRealFrames(), detectedARealFrames)
+    private val effectiveBRealFrames get() = minOf(bRealFrames(), detectedBRealFrames)
 
     val limitedFrames: Long get() = limiter?.limitedFrames ?: 0L
     val maxReductionDb: Double get() = limiter?.maxReductionDb ?: 0.0
@@ -86,10 +93,16 @@ class TwoDeckMixer(
         val bCount = count - bOffset
         if (!ready(a, aCount) || !ready(b, bCount)) return if (error == null) 0 else -1
 
-        a.read(scratchA, 0, aCount)
-        b.read(scratchB, bOffset, bCount)
+        readWithZeroPadding(a, scratchA, 0, aCount) { available ->
+            detectedARealFrames = minOf(detectedARealFrames, sourceFrame + available)
+        }
+        readWithZeroPadding(b, scratchB, bOffset, bCount) { available ->
+            val bStartInBlock = (sourceFrame + bOffset - timeline.transitionStartFrame).coerceAtLeast(0L)
+            detectedBRealFrames = minOf(detectedBRealFrames, bStartInBlock + available)
+        }
 
         val fadeOutTailFrames = (timeline.sampleRate / 20).coerceAtLeast(1)
+        val eofSafetyFrames = (timeline.sampleRate * 0.020).roundToInt().coerceAtLeast(1)
 
         for (i in 0 until count) {
             val position = sourceFrame + i
@@ -108,9 +121,28 @@ class TwoDeckMixer(
                 1f
             }
 
+            // Fade-out de seguridad de 20 ms si el archivo físico A o B terminó antes de lo planeado
+            val realA = effectiveARealFrames
+            val eofLeftA = (realA - position).coerceAtLeast(0L)
+            val eofSafetyA = if (realA < timeline.aFrames && eofLeftA < eofSafetyFrames) {
+                (eofLeftA.toFloat() / eofSafetyFrames.toFloat()).coerceIn(0f, 1f)
+            } else {
+                1f
+            }
+
+            val bPosition = (position - timeline.transitionStartFrame).coerceAtLeast(0L)
+            val bPlannedFrames = (timeline.endFrame - timeline.transitionStartFrame).coerceAtLeast(0L)
+            val realB = effectiveBRealFrames
+            val eofLeftB = (realB - bPosition).coerceAtLeast(0L)
+            val eofSafetyB = if (realB < bPlannedFrames && eofLeftB < eofSafetyFrames) {
+                (eofLeftB.toFloat() / eofSafetyFrames.toFloat()).coerceIn(0f, 1f)
+            } else {
+                1f
+            }
+
             // A arranca limpio al 100% (sin pausa) y va bajando; B entra suave con sin()
-            val aEnvelope = cos(progress * Math.PI / 2.0).toFloat() * tailSafety
-            val bEnvelope = sin(progress * Math.PI / 2.0).toFloat()
+            val aEnvelope = cos(progress * Math.PI / 2.0).toFloat() * tailSafety * eofSafetyA
+            val bEnvelope = sin(progress * Math.PI / 2.0).toFloat() * eofSafetyB
 
             val equalPowerBoost = 1.0f + 0.12f * sin(progress * Math.PI).toFloat()
             val gain = timeline.masterGain * equalPowerBoost
@@ -142,8 +174,31 @@ class TwoDeckMixer(
             error = it
             return false
         }
-        if (source.availableFrames >= frames) return true
-        if (source.ended) error = "La fuente terminó antes del punto de salida"
+        // Si ya hay suficientes frames o si la fuente llegó a EOF sin error, permitimos avanzar
+        if (source.availableFrames >= frames || source.ended) return true
         return false
+    }
+
+    private inline fun readWithZeroPadding(
+        source: PcmRingBuffer,
+        buffer: FloatArray,
+        offsetFrames: Int,
+        requestedFrames: Int,
+        onPrematureEof: (availableFrames: Int) -> Unit,
+    ) {
+        if (requestedFrames <= 0) return
+        val available = source.availableFrames
+        if (available >= requestedFrames) {
+            source.read(buffer, offsetFrames, requestedFrames)
+        } else {
+            val toRead = available.coerceAtLeast(0)
+            if (toRead > 0) {
+                source.read(buffer, offsetFrames, toRead)
+            }
+            onPrematureEof(toRead)
+            val startSample = (offsetFrames + toRead) * 2
+            val endSample = (offsetFrames + requestedFrames) * 2
+            buffer.fill(0f, startSample, endSample)
+        }
     }
 }

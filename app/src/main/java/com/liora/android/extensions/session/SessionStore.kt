@@ -2,6 +2,7 @@ package com.liora.android.extensions.session
 
 import android.content.Context
 import android.util.Base64
+import com.liora.android.data.apple.AppleMusicSession
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.Locale
@@ -99,6 +100,41 @@ class SessionStore(context: Context) {
             return
         }
         prefs.edit().remove(key(service)).remove(keySapisid(service)).apply()
+    }
+
+    // --------------------------------------------------------- Apple Music
+
+    /**
+     * Guarda los dos tokens de la cuenta de Apple Music, cifrados con la misma
+     * clave del almacén de Android que el resto de sesiones.
+     */
+    fun saveAppleMusicSession(session: AppleMusicSession) {
+        val developer = session.developerToken.trim()
+        val user = session.userToken.trim()
+        if (developer.isEmpty() || user.isEmpty()) {
+            clearAppleMusicSession()
+            return
+        }
+        prefs.edit()
+            .putString(KEY_APPLE_DEVELOPER_TOKEN, encrypt(developer))
+            .putString(KEY_APPLE_USER_TOKEN, encrypt(user))
+            .apply()
+    }
+
+    /** La sesión de Apple Music guardada, o null si falta o está incompleta. */
+    fun appleMusicSession(): AppleMusicSession? {
+        val developer = readStored(KEY_APPLE_DEVELOPER_TOKEN)?.trim().orEmpty()
+        val user = readStored(KEY_APPLE_USER_TOKEN)?.trim().orEmpty()
+        if (developer.isEmpty() || user.isEmpty()) return null
+        return AppleMusicSession(developerToken = developer, userToken = user)
+    }
+
+    /** Olvida los tokens de Apple Music. */
+    fun clearAppleMusicSession() {
+        prefs.edit()
+            .remove(KEY_APPLE_DEVELOPER_TOKEN)
+            .remove(KEY_APPLE_USER_TOKEN)
+            .apply()
     }
 
     /**
@@ -624,6 +660,8 @@ class SessionStore(context: Context) {
         private const val KEY_ACCOUNTS = "cuentas_youtube_v2"
         private const val KEY_ACTIVE_ACCOUNT = "cuenta_youtube_activa_v2"
         private const val KEY_ACTIVE_PROFILE = "perfil_youtube_activo_v2"
+        private const val KEY_APPLE_DEVELOPER_TOKEN = "apple_music_developer_token"
+        private const val KEY_APPLE_USER_TOKEN = "apple_music_user_token"
 
         /** Serializa las mutaciones de todas las instancias del almacén. */
         private val STORE_LOCK = Any()

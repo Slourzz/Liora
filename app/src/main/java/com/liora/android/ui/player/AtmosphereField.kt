@@ -60,6 +60,16 @@ internal object AtmosphereFields {
     fun cached(song: Song?): AtmosphereField? =
         song?.let { fields.get(ArtworkRepository.artKey(it)) }
 
+    /**
+     * El campo de un fotograma de la portada animada.
+     *
+     * [frame] se escala y se recicla dentro de la receta: quien llama no debe
+     * volver a usarlo. Se ejecuta fuera del hilo principal; la captura del
+     * fotograma sí ocurre en la UI, porque `TextureView.getBitmap` lo exige.
+     */
+    suspend fun fromFrame(frame: Bitmap): AtmosphereField =
+        withContext(Dispatchers.Default) { prepare(frame) }
+
     /** El campo de [song], preparándolo si aún no lo estaba. */
     suspend fun load(context: Context, song: Song?): AtmosphereField? {
         if (song == null) return null

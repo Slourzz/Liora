@@ -11,11 +11,13 @@ data class DeckDspConfiguration(
     val filterSlopeDbPerOctave: Int = 12,
     val highPassQ: Double = sqrt(0.5),
     val lowPassQ: Double = sqrt(0.5),
+    val echoBpm: Double? = null,
 ) {
     init {
         require(filterSlopeDbPerOctave == 12 || filterSlopeDbPerOctave == 24)
         require(highPassQ.isFinite() && highPassQ in 0.25..4.0)
         require(lowPassQ.isFinite() && lowPassQ in 0.25..4.0)
+        require(echoBpm == null || (echoBpm.isFinite() && echoBpm in 40.0..240.0))
     }
 }
 
@@ -118,20 +120,21 @@ class DeckDsp(
     private val eq = config.eq?.let { ThreeBandEq(rate, it) }
     private val hp = FilterCascade(config.filterSlopeDbPerOctave)
     private val lp = FilterCascade(config.filterSlopeDbPerOctave)
+    private val echo = config.echoBpm?.let { BeatSyncedEcho(rate, it) }
     private val parameters = if (deckA) {
         arrayOf(
             MixParameter.A_GAIN, MixParameter.A_LOW, MixParameter.A_MID,
             MixParameter.A_HIGH, MixParameter.A_HPF, MixParameter.A_LPF,
-            MixParameter.A_HPF_WET, MixParameter.A_LPF_WET,
+            MixParameter.A_HPF_WET, MixParameter.A_LPF_WET, MixParameter.A_ECHO_SEND,
         )
     } else {
         arrayOf(
             MixParameter.B_GAIN, MixParameter.B_LOW, MixParameter.B_MID,
             MixParameter.B_HIGH, MixParameter.B_HPF, MixParameter.B_LPF,
-            MixParameter.B_HPF_WET, MixParameter.B_LPF_WET,
+            MixParameter.B_HPF_WET, MixParameter.B_LPF_WET, MixParameter.B_ECHO_SEND,
         )
     }
-    private val gains = Array(6) { SmoothedValue(rate) }
+    private val gains = Array(7) { SmoothedValue(rate) }
     private var first = true
     var invalidSamples = 0L
         private set
@@ -143,6 +146,7 @@ class DeckDsp(
         val high = gains[3].next(10.0.pow(plan.value(parameters[3], frame) / 20))
         val hpWet = gains[4].next(plan.value(parameters[6], frame))
         val lpWet = gains[5].next(plan.value(parameters[7], frame))
+        val echoSend = gains[6].next(plan.value(parameters[8], frame))
         if (first || frame % 32 == 0L) {
             hp.configure(
                 FilterKind.HIGH_PASS,
@@ -162,6 +166,9 @@ class DeckDsp(
         }
         hp.advance()
         lp.advance()
+
+        var outL = 0.0
+        var outR = 0.0
         for (channel in 0..1) {
             val raw = data[offset + channel]
             var value = if (raw.isFinite()) {
@@ -175,8 +182,17 @@ class DeckDsp(
             value += (highPassed - value) * hpWet
             val lowPassed = lp.process(value, channel)
             value += (lowPassed - value) * lpWet
-            data[offset + channel] = (value * gain).toFloat()
-            check(data[offset + channel].isFinite()) { "El DSP produjo PCM no finito" }
+            if (channel == 0) outL = value else outR = value
         }
+
+        if (echo != null) {
+            val (echoL, echoR) = echo.process(outL, outR, echoSend)
+            outL = echoL
+            outR = echoR
+        }
+
+        data[offset] = (outL * gain).toFloat()
+        data[offset + 1] = (outR * gain).toFloat()
+        check(data[offset].isFinite() && data[offset + 1].isFinite()) { "El DSP produjo PCM no finito" }
     }
 }

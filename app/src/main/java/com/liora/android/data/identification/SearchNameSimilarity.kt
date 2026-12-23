@@ -22,7 +22,9 @@ internal object SearchNameSimilarity {
     ): Double {
         val titleScore = similarity(title, candidateTitle)
         if (artist.isBlank()) return titleScore
-        return titleScore * 0.65 + artistSimilarity(artist, candidateArtist) * 0.35
+        val artistScore = artistSimilarity(artist, candidateArtist)
+        if (artistScore < 0.50) return 0.0
+        return titleScore * 0.60 + artistScore * 0.40
     }
 
     fun similarity(first: String, second: String): Double {

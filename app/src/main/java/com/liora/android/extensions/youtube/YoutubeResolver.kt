@@ -1,9 +1,14 @@
 package com.liora.android.extensions.youtube
 
+import android.content.Context
 import com.liora.android.extensions.ExtLog
+import com.liora.android.extensions.model.ProviderTrack
+import com.liora.android.extensions.net.Ipv4FirstDns
 import com.liora.android.extensions.session.SessionStore
 import com.liora.android.extensions.session.YoutubeSession
 import com.liora.android.extensions.session.sapisidOf
+import com.liora.android.extensions.youtube.potoken.PoTokenGenerator
+import com.liora.android.extensions.youtube.potoken.PoTokenWebView
 import com.metrolist.innertubex.InnerTube
 import com.metrolist.innertubex.InnerTubeLogEvent
 import com.metrolist.innertubex.InnerTubeLogLevel
@@ -23,9 +28,9 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
-import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -34,25 +39,30 @@ import io.ktor.http.encodedPath
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.cancel
 import io.ktor.utils.io.readAvailable
-import java.net.HttpURLConnection
-import java.net.URI
-import java.text.Normalizer
 import java.security.MessageDigest
+import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -61,9 +71,9 @@ private fun youtubePageIdPlugin(sessions: SessionStore) =
     createClientPlugin("LioraYoutubePageId") {
         onRequest { request, _ ->
             val isMusicInnertube = request.url.host == "music.youtube.com" &&
-                request.url.encodedPath.startsWith("/youtubei/v1/")
+                    request.url.encodedPath.startsWith("/youtubei/v1/")
             val carriesAccountIdentity = request.headers.contains("Cookie") &&
-                request.headers.contains("X-Goog-AuthUser")
+                    request.headers.contains("X-Goog-AuthUser")
             if (isMusicInnertube && carriesAccountIdentity) {
                 sessions.activeYoutubeSession()?.pageId
                     ?.takeIf { it.isNotBlank() }
@@ -76,25 +86,27 @@ private fun youtubePageIdPlugin(sessions: SessionStore) =
     }
 
 /**
- * Resuelve audio y búsquedas de YouTube Music con el mismo motor que BitChord.
- *
- * La diferencia con la versión anterior de la extensión es que aquí no se
- * elige un cliente a mano: InnerTubeX prueba los perfiles de cliente de
- * YouTube, descifra la firma y el parámetro `n` con QuickJS y devuelve una
- * URL directa ya utilizable. Después se hace una petición real por rango a esa
- * URL: una fuente que conteste 403 no se acepta, aunque el extractor la haya
- * devuelto.
- *
- * La búsqueda también es nativa. Así no hay que bajar el JSON de YouTube sin
- * comprimir ni recorrerlo con Rhino: se pide con el cliente WEB_REMIX, se
- * filtran las canciones y se devuelven ya convertidas en pistas.
- *
- * El resultado no contiene cookies: la app las añade al reproducir y al
- * descargar. Así una extensión nunca ve la sesión del usuario.
+ * Resuelve audio, vídeo y búsquedas de YouTube Music usando InnerTubeX.
  */
-class YoutubeResolver(private val sessions: SessionStore) {
+class YoutubeResolver(
+    private val sessions: SessionStore,
+    context: Context,
+) {
+    private val appContext = context.applicationContext
 
-    /** Una pista de YouTube Music, ya lista para la extensión. */
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Acuña PO tokens de BotGuard en un WebView. Sin ellos InnerTubeX no
+     * puede elegir WEB_REMIX/WEB para vídeo: son los únicos clientes que
+     * devuelven un stream de vídeo progresivo sin SABR.
+     */
+    private val poTokens by lazy {
+        PoTokenGenerator(
+            createMinter = { PoTokenWebView.getNewPoTokenGenerator(appContext) },
+        )
+    }
+
     data class SearchTrack(
         val id: String,
         val title: String,
@@ -104,7 +116,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         val artworkUrl: String?,
         val remoteSetVideoId: String? = null,
     ) {
-
         fun toJson(): JSONObject = JSONObject()
             .put("id", id)
             .put("title", title)
@@ -116,19 +127,10 @@ class YoutubeResolver(private val sessions: SessionStore) {
             .put("setVideoId", remoteSetVideoId ?: JSONObject.NULL)
 
         companion object {
-            /** El identificador de filtro de "solo canciones" de YouTube Music. */
             const val SONG_FILTER = "EgWKAQIIAWoKEAkQBRAKEAMQBA=="
         }
     }
 
-    /**
-     * Un álbum o una lista de YouTube Music.
-     *
-     * La búsqueda de YouTube Music no devuelve una pista sino una colección:
-     * se identifica por el id de su lista (`OLAK5uy_…` para álbumes,
-     * `PL…`/`VL…` para listas) y conserva la portada y el subtítulo que ya
-     * vienen en la respuesta.
-     */
     data class SearchCollection(
         val id: String,
         val title: String,
@@ -136,7 +138,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         val artworkUrl: String?,
         val kind: String,
     ) {
-
         fun toJson(): JSONObject = JSONObject()
             .put("id", id)
             .put("title", title)
@@ -145,14 +146,12 @@ class YoutubeResolver(private val sessions: SessionStore) {
             .put("kind", kind)
     }
 
-    /** El artista que encabeza los resultados, con su foto circular. */
     data class SearchArtist(
         val name: String,
         val subtitle: String,
         val artworkUrl: String?,
         val browseId: String?,
     ) {
-
         fun toJson(): JSONObject = JSONObject()
             .put("name", name)
             .put("subtitle", subtitle)
@@ -160,14 +159,12 @@ class YoutubeResolver(private val sessions: SessionStore) {
             .put("browseId", browseId ?: JSONObject.NULL)
     }
 
-    /** Todo lo que devuelve una búsqueda de catálogo. */
     data class SearchCatalog(
         val tracks: List<SearchTrack>,
         val albums: List<SearchCollection>,
         val playlists: List<SearchCollection>,
         val artist: SearchArtist?,
     ) {
-
         fun toJson(): JSONObject = JSONObject()
             .put("tracks", JSONArray(tracks.map { it.toJson() }))
             .put("albums", JSONArray(albums.map { it.toJson() }))
@@ -175,13 +172,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
             .put("artist", artist?.toJson() ?: JSONObject.NULL)
     }
 
-    /**
-     * Una fila del catálogo de Inicio de YouTube Music.
-     *
-     * Puede ser una pista (con `videoId`) o una ficha que se abre (álbum,
-     * lista, artista). El parser rellena una u otra según lo que traiga el
-     * renderer, igual que hace YouTube Music en su propia pantalla.
-     */
     data class HomeItem(
         val title: String,
         val subtitle: String,
@@ -189,10 +179,8 @@ class YoutubeResolver(private val sessions: SessionStore) {
         val videoId: String?,
         val browseId: String?,
         val kind: String,
-        /** El `params` del `browseEndpoint`, para categorías y estados de ánimo. */
         val params: String? = null,
     ) {
-
         fun toJson(): JSONObject = JSONObject()
             .put("title", title)
             .put("subtitle", subtitle)
@@ -203,37 +191,31 @@ class YoutubeResolver(private val sessions: SessionStore) {
             .put("params", params ?: JSONObject.NULL)
     }
 
-    /** Una estantería del Inicio: título y sus tarjetas. */
     data class HomeShelf(
         val title: String,
         val subtitle: String,
         val items: List<HomeItem>,
     ) {
-
         fun toJson(): JSONObject = JSONObject()
             .put("title", title)
             .put("subtitle", subtitle)
             .put("items", JSONArray(items.map { it.toJson() }))
     }
 
-    /** Todo el Inicio, con el token para pedir la página siguiente. */
     data class HomeFeed(
         val shelves: List<HomeShelf>,
         val continuation: String?,
     ) {
-
         fun toJson(): JSONObject = JSONObject()
             .put("shelves", JSONArray(shelves.map { it.toJson() }))
             .put("continuation", continuation ?: JSONObject.NULL)
     }
 
-    /** Una página de búsqueda con su continuación. */
     data class SearchPage(
         val catalog: SearchCatalog,
         val continuation: String?,
     )
 
-    /** Los filtros de YouTube Music, con los mismos params que usa BitChord. */
     enum class SearchFilter(val label: String, val params: String?) {
         ALL("Todo", null),
         SONGS("Canciones", "EgWKAQIIAWoKEAkQChAFEAMQBA=="),
@@ -243,24 +225,28 @@ class YoutubeResolver(private val sessions: SessionStore) {
         PLAYLISTS("Listas", "EgWKAQIoAWoKEAkQChAFEAMQBA=="),
     }
 
-    /** El fallo de resolución, con la razón que entiende la extensión. */
     class ResolveException(
         val reason: String,
         message: String,
         cause: Throwable? = null,
     ) : IllegalStateException(message, cause)
 
-    /** El fallo de búsqueda, con una razón estable para la extensión. */
     class SearchException(
         val reason: String,
         message: String,
         cause: Throwable? = null,
     ) : IllegalStateException(message, cause)
 
-    /** Un audio resuelto, listo para Media3 o para el descargador. */
     data class Resolved(
         val videoId: String,
         val url: String,
+        val videoUrl: String? = null,
+        val videoMimeType: String? = null,
+        val videoCodecs: String? = null,
+        val videoBitrate: Int? = null,
+        val videoWidth: Int? = null,
+        val videoHeight: Int? = null,
+        val availableVideoHeights: List<Int> = emptyList(),
         val headers: Map<String, String>,
         val mimeType: String?,
         val codecs: String?,
@@ -277,11 +263,9 @@ class YoutubeResolver(private val sessions: SessionStore) {
         val profileId: String,
         val requireBoundedRange: Boolean,
         val loudnessDb: Double?,
-        /** URLs de telemetría que YouTube usa para guardar historial y tiempo escuchado. */
         val playbackUrl: String? = null,
         val watchtimeUrl: String? = null,
     ) {
-
         fun toJson(): JSONObject {
             val headerJson = JSONObject()
             headers.forEach { (key, value) -> headerJson.put(key, value) }
@@ -289,6 +273,7 @@ class YoutubeResolver(private val sessions: SessionStore) {
                 .put("ok", true)
                 .put("videoId", videoId)
                 .put("url", url)
+                .put("videoUrl", videoUrl ?: JSONObject.NULL)
                 .put("headers", headerJson)
                 .put("mimeType", mimeType ?: JSONObject.NULL)
                 .put("codecs", codecs ?: JSONObject.NULL)
@@ -315,19 +300,17 @@ class YoutubeResolver(private val sessions: SessionStore) {
                 config {
                     followRedirects(false)
                     followSslRedirects(false)
+                    dns(Ipv4FirstDns)
                 }
             }
             install(HttpTimeout) {
-                requestTimeoutMillis = 60_000
-                connectTimeoutMillis = 15_000
-                socketTimeoutMillis = 30_000
+                requestTimeoutMillis = 20_000
+                connectTimeoutMillis = 8_000
+                socketTimeoutMillis = 15_000
             }
             install(ContentNegotiation) {
                 json(Json { ignoreUnknownKeys = true })
             }
-            // InnerTubeX v0.10.0 envía authUser y onBehalfOfUser, pero no
-            // añade X-Goog-PageId. Para los canales de marca lo inyectamos
-            // solo en endpoints Innertube de Music, nunca en URLs externas.
             install(youtubePageIdPlugin(sessions))
             followRedirects = false
         }
@@ -339,12 +322,17 @@ class YoutubeResolver(private val sessions: SessionStore) {
     }
 
     private val logger = InnerTubeLogger { event: InnerTubeLogEvent ->
-        val message = "YT ${event.tag}: ${event.message}"
+        val details = if (event.details.isEmpty()) {
+            ""
+        } else {
+            " " + event.details.entries.joinToString(" ") { "${it.key}=${it.value}" }
+        }
+        val message = "YT ${event.tag}: ${event.message}$details"
         when (event.level) {
             InnerTubeLogLevel.ERROR -> ExtLog.e(message)
             InnerTubeLogLevel.WARN -> ExtLog.w(message)
             InnerTubeLogLevel.INFO -> ExtLog.i(message)
-            InnerTubeLogLevel.DEBUG -> Unit
+            InnerTubeLogLevel.DEBUG -> ExtLog.i(message)
         }
     }
 
@@ -362,47 +350,28 @@ class YoutubeResolver(private val sessions: SessionStore) {
             ),
             cipher,
             innerTube,
-            tokenProvider = null,
+            tokenProvider = poTokens.asTokenProvider(),
             logger = logger,
         )
     }
 
-    /** Serializa las resoluciones: el extractor y el descifrador guardan cachés internas. */
-    private val mutex = Mutex()
-
-    /** Serializa las búsquedas; el cliente de InnerTube comparte su sesión. */
+    private val inFlightMutex = Mutex() // solo protege el acceso al mapa/caché (microsegundos)
     private val searchMutex = Mutex()
-
-    /** Resoluciones recientes, para no volver a resolver la misma pista al instante. */
     private val cache = ConcurrentHashMap<String, Cached>()
-
-    /** Búsquedas recientes, para que repetir la misma consulta sea inmediato. */
+    private val videoUnavailableCache = ConcurrentHashMap<String, Long>()
+    private val inFlightAudioResolves = ConcurrentHashMap<String, Deferred<Resolved>>()
+    private val inFlightVideoResolves = ConcurrentHashMap<String, Deferred<Resolved>>()
     private val searchCache = ConcurrentHashMap<String, CachedSearch>()
-
-    /** Catálogos recientes: pistas, álbumes, listas y artista de una consulta. */
     private val catalogCache = ConcurrentHashMap<String, CachedCatalog>()
-
-    /** Pistas recientes de álbumes y listas, para no volver a abrirlos. */
     private val collectionCache = ConcurrentHashMap<String, CachedCollection>()
 
-    /**
-     * La identidad que InnerTube tiene aplicada ahora mismo.
-     *
-     * No basta la cookie: dos canales de la misma cuenta comparten cookie y
-     * responden cosas distintas. La clave del [YoutubeSession] incluye cuenta,
-     * canal, cookie y `authUser`.
-     */
     @Volatile
     private var appliedSessionKey: String? = null
 
     private data class Cached(val resolved: Resolved, val storedAtMs: Long)
-
     private data class CachedSearch(val tracks: List<SearchTrack>, val storedAtMs: Long)
-
     private data class CachedCatalog(val catalog: SearchCatalog, val storedAtMs: Long)
-
     private data class CachedCollection(val tracks: List<SearchTrack>, val storedAtMs: Long)
-
     private data class CatalogParts(
         val tracks: Result<List<SearchTrack>>,
         val albums: Result<List<SearchCollection>>,
@@ -411,95 +380,454 @@ class YoutubeResolver(private val sessions: SessionStore) {
     )
 
     /**
-     * Resuelve [videoId] y comprueba que el CDN entrega audio de verdad.
+     * Descarta la resolución en caché de un vídeo.
      *
-     * @throws ResolveException si YouTube no da ninguna fuente reproducible.
+     * Un flujo de googlevideo puede empezar a responder 403 si el nodo CDN
+     * asignado deja de servir la URL. Al reintentar hay que resolver de nuevo
+     * para recibir otro nodo/URL en lugar de volver a usar la misma.
      */
-    suspend fun resolve(videoId: String): Resolved {
+    fun invalidateVideoCache(videoId: String) {
+        val cleanId = videoId.trim()
+        if (cleanId.isEmpty()) return
+        val marker = "|$cleanId|"
+        cache.keys.filter { it.contains(marker) }.forEach { cache.remove(it) }
+        videoUnavailableCache.keys.filter { it.contains(marker) }
+            .forEach { videoUnavailableCache.remove(it) }
+    }
+
+    /**
+     * Borra solo el marcador de "este vídeo no tiene stream visual".
+     *
+     * Se usa al reintentar a mano: una resolución de vídeo que ya estaba en
+     * caché sigue siendo válida y se reutiliza al instante; solo se descarta
+     * el recuerdo del fallo anterior.
+     */
+    fun invalidateVideoUnavailable(videoId: String) {
+        val cleanId = videoId.trim()
+        if (cleanId.isEmpty()) return
+        val marker = "|$cleanId|"
+        videoUnavailableCache.keys.filter { it.contains(marker) }
+            .forEach { videoUnavailableCache.remove(it) }
+    }
+
+    private fun validCached(key: String): Resolved? {        val cached = cache[key] ?: return null
+        val now = System.currentTimeMillis()
+        val isFresh = now < cached.storedAtMs + CACHE_MS &&
+                cached.resolved.expiresAtMs?.let { now < it - 60_000 } != false
+        if (isFresh) return cached.resolved
+        cache.remove(key)
+        return null
+    }
+
+    private suspend fun awaitPoTokenWarmUp(timeoutMs: Long = 2_500L) {
+        ensureSession()
+        val visitor = innerTube.visitorData?.takeIf { it.isNotBlank() } ?: return
+        val warmJob = bgScope.launch {
+            runCatching { poTokens.warmUp(visitor) }
+                .onFailure { ExtLog.w("YT warmUp PO token: ${it.message}") }
+        }
+        withTimeoutOrNull(timeoutMs) {
+            warmJob.join()
+        }
+    }
+
+    suspend fun resolve(videoId: String): Resolved = resolve(videoId, preferVideo = false)
+
+    private fun audioCacheKeyFor(sessionPrefix: String, cleanId: String): String =
+        "$sessionPrefix|$cleanId|a|a"
+
+    /**
+     * Resuelve el audio de [videoId] en segundo plano para adelantar la
+     * siguiente pista de la cola. Reutiliza la caché y el single-flight de
+     * [resolve], así que si el usuario salta a esa pista mientras se está
+     * prefetcheando no se duplica la petición.
+     */
+    fun prefetchAudio(videoId: String) {
+        val cleanId = videoId.trim()
+        if (!VIDEO_ID.matches(cleanId)) return
+        bgScope.launch {
+            runCatching {
+                val session = ensureSession()
+                val sessionPrefix = session?.cacheKey ?: ANONYMOUS_SESSION
+                val cacheKey = audioCacheKeyFor(sessionPrefix, cleanId)
+                if (validCached(cacheKey) != null) return@runCatching
+                if (inFlightAudioResolves[cacheKey]?.isActive == true) return@runCatching
+                ExtLog.i("YT prefetch inicio id=$cleanId")
+                resolve(cleanId, preferVideo = false)
+                ExtLog.i("YT prefetch listo id=$cleanId")
+            }.onFailure { error ->
+                if (error !is CancellationException) {
+                    ExtLog.w("YT prefetch falló id=$cleanId: ${error.message}")
+                }
+            }
+        }
+    }
+
+    suspend fun resolve(
+        videoId: String,
+        preferVideo: Boolean,
+        maxVideoHeight: Int? = null,
+        videoOnlyProbe: Boolean = false,
+    ): Resolved {
         val cleanId = videoId.trim()
         if (!VIDEO_ID.matches(cleanId)) {
             throw ResolveException("invalid_id", "El identificador '$videoId' no es un vídeo de YouTube")
         }
 
-        // Aplicar la sesión antes de mirar la caché: la misma pista resuelta
-        // con otra cuenta no es la misma respuesta.
         val session = ensureSession()
-        val cacheKey = "${session?.cacheKey ?: ANONYMOUS_SESSION}|$cleanId"
-        cache[cacheKey]?.let { cached ->
-            if (System.currentTimeMillis() < cached.storedAtMs + CACHE_MS &&
-                cached.resolved.expiresAtMs?.let { System.currentTimeMillis() < it - 60_000 } != false
-            ) {
-                return cached.resolved
+        val sessionPrefix = session?.cacheKey ?: ANONYMOUS_SESSION
+        val modeTag = if (preferVideo) "v" else "a"
+        val heightTag = if (preferVideo) (maxVideoHeight ?: "auto") else "a"
+        val cacheKey = "$sessionPrefix|$cleanId|$modeTag|$heightTag"
+        val audioCacheKey = audioCacheKeyFor(sessionPrefix, cleanId)
+
+        validCached(cacheKey)?.let { cached ->
+            if (!preferVideo) warmUpPoToken()
+            return cached
+        }
+        if (preferVideo) {
+            videoUnavailableCache[cacheKey]?.let { failedAt ->
+                if (System.currentTimeMillis() < failedAt + VIDEO_UNAVAILABLE_CACHE_MS) {
+                    if (videoOnlyProbe) {
+                        throw ResolveException("no_video", "El video no tiene stream visual")
+                    }
+                    return resolve(cleanId, preferVideo = false)
+                }
+                videoUnavailableCache.remove(cacheKey)
             }
         }
 
-        return mutex.withLock {
-            cache[cacheKey]?.let { cached ->
-                if (System.currentTimeMillis() < cached.storedAtMs + CACHE_MS &&
-                    cached.resolved.expiresAtMs?.let { System.currentTimeMillis() < it - 60_000 } != false
-                ) {
-                    return@withLock cached.resolved
+        return resolveLocked(
+            cleanId = cleanId,
+            preferVideo = preferVideo,
+            maxVideoHeight = maxVideoHeight,
+            cacheKey = cacheKey,
+            audioCacheKey = audioCacheKey,
+            videoOnlyProbe = videoOnlyProbe,
+        )
+    }
+
+    private suspend fun resolveLocked(
+        cleanId: String,
+        preferVideo: Boolean,
+        maxVideoHeight: Int?,
+        cacheKey: String,
+        audioCacheKey: String,
+        videoOnlyProbe: Boolean = false,
+    ): Resolved {
+        // 1) Lectura rápida de caché sin candado
+        validCached(cacheKey)?.let { cached ->
+            if (!preferVideo) warmUpPoToken()
+            return cached
+        }
+        if (preferVideo) {
+            videoUnavailableCache[cacheKey]?.let { failedAt ->
+                if (System.currentTimeMillis() < failedAt + VIDEO_UNAVAILABLE_CACHE_MS) {
+                    if (videoOnlyProbe) {
+                        throw ResolveException("no_video", "El video no tiene stream visual")
+                    }
+                    validCached(audioCacheKey)?.let { return it }
+                } else {
+                    videoUnavailableCache.remove(cacheKey)
                 }
-                cache.remove(cacheKey)
+            }
+        }
+
+        val inFlightMap = if (preferVideo) inFlightVideoResolves else inFlightAudioResolves
+
+        // 2) Sección crítica mínima: obtener o crear el Deferred compartido
+        val deferred = inFlightMutex.withLock {
+            validCached(cacheKey)?.let { cached ->
+                if (!preferVideo) warmUpPoToken()
+                return cached
             }
 
-            val stream = extractWithRetries(cleanId)
-            if (stream.sabrBootstrap != null) {
-                throw ResolveException(
-                    "sabr_only",
-                    "YouTube solo ofreció un flujo SABR, que Liora no puede reproducir",
-                )
-            }
-            if (stream.audioUrl.isBlank()) {
-                throw ResolveException("no_stream", "YouTube no devolvió una URL de audio")
-            }
+            inFlightMap[cacheKey]?.takeIf { it.isActive }?.let { return@withLock it }
 
-            val headers = stream.headers.toMutableMap()
-            if (stream.requireBoundedRange) {
-                // El descargador pide el fichero entero. Para los clientes que
-                // exigen rangos, se lo decimos ya; el reproductor reemplaza este
-                // valor por el rango exacto que necesite en cada apertura.
-                headers["Range"] = "bytes=0-"
+            lateinit var newDeferred: Deferred<Resolved>
+            newDeferred = bgScope.async {
+                try {
+                    performResolve(
+                        cleanId = cleanId,
+                        preferVideo = preferVideo,
+                        maxVideoHeight = maxVideoHeight,
+                        cacheKey = cacheKey,
+                        audioCacheKey = audioCacheKey,
+                        videoOnlyProbe = videoOnlyProbe,
+                    )
+                } finally {
+                    // Solo remueve si sigue siendo la misma instancia (evita borrar uno más nuevo)
+                    inFlightMap.remove(cacheKey, newDeferred)
+                }
             }
+            inFlightMap[cacheKey] = newDeferred
+            newDeferred
+        }
 
-            val metadata = stream.mediaMetadata
-            val artwork = metadata?.thumbnails
-                ?.maxByOrNull { (it.width ?: 0) * (it.height ?: 0) }
-                ?.url
-            val resolved = Resolved(
-                videoId = cleanId,
-                url = stream.audioUrl,
-                headers = headers,
-                mimeType = stream.mimeType,
-                codecs = stream.codecs,
-                bitrate = stream.bitrate,
-                sampleRate = stream.sampleRate,
-                durationMs = metadata?.durationSeconds?.times(1_000),
-                title = metadata?.title,
-                artist = metadata?.author,
-                artworkUrl = artwork,
-                expiresAtMs = stream.expiresAt?.toEpochMilliseconds(),
-                contentLengthBytes = stream.contentLengthBytes,
-                itag = stream.itag,
-                clientName = stream.clientName,
-                profileId = stream.profileId,
-                requireBoundedRange = stream.requireBoundedRange,
-                loudnessDb = stream.loudnessDb,
-                playbackUrl = stream.playbackTracking?.playbackUrl,
-                watchtimeUrl = stream.playbackTracking?.watchtimeUrl,
+        // 3) Espera cooperativa: si el llamador se cancela (ej. salto de pista),
+        // este await() se cancela inmediatamente sin bloquear al resto.
+        return deferred.await()
+    }
+
+    private suspend fun performResolve(
+        cleanId: String,
+        preferVideo: Boolean,
+        maxVideoHeight: Int?,
+        cacheKey: String,
+        audioCacheKey: String,
+        videoOnlyProbe: Boolean,
+    ): Resolved {
+        val stream = extractWithRetries(
+            videoId = cleanId,
+            preferVideo = preferVideo,
+            maxVideoHeight = maxVideoHeight,
+            cachedAudioFallback = if (preferVideo) validCached(audioCacheKey) else null,
+            allowAudioFallback = !videoOnlyProbe,
+        )
+        if (stream.cachedFallback != null) {
+            if (preferVideo) {
+                videoUnavailableCache[cacheKey] = System.currentTimeMillis()
+            }
+            return stream.cachedFallback
+        }
+
+        val extracted = stream.extracted
+            ?: throw ResolveException("no_stream", "YouTube no devolvió ningún flujo")
+        if (extracted.sabrBootstrap != null) {
+            throw ResolveException(
+                "sabr_only",
+                "YouTube solo ofreció un flujo SABR, que Liora no puede reproducir",
             )
-            cache[cacheKey] = Cached(resolved, System.currentTimeMillis())
-            ExtLog.i(
-                "YT resuelto $cleanId con ${stream.clientName} " +
-                    "(itag ${stream.itag}, ${stream.bitrate ?: 0} bps, ${stream.mimeType ?: "?"})",
-            )
-            resolved
+        }
+        val finalAudioUrl = stream.finalAudioUrl?.takeIf { it.isNotBlank() } ?: extracted.audioUrl
+        if (finalAudioUrl.isBlank()) {
+            throw ResolveException("no_stream", "YouTube no devolvió una URL de audio")
+        }
+
+        val headers = extracted.headers.toMutableMap()
+        if (extracted.requireBoundedRange) {
+            headers["Range"] = "bytes=0-"
+        }
+
+        val metadata = extracted.mediaMetadata
+        val artwork = metadata?.thumbnails
+            ?.maxByOrNull { (it.width ?: 0) * (it.height ?: 0) }
+            ?.url
+        val validVideoUrl = if (preferVideo) {
+            (stream.finalVideoUrl ?: extracted.videoUrl)?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+
+        val resolved = Resolved(
+            videoId = cleanId,
+            url = finalAudioUrl,
+            videoUrl = validVideoUrl,
+            videoMimeType = extracted.videoMimeType,
+            videoCodecs = extracted.videoCodecs,
+            videoBitrate = extracted.videoBitrate,
+            videoWidth = extracted.videoWidth,
+            videoHeight = extracted.videoHeight,
+            availableVideoHeights = extracted.availableVideoHeights.orEmpty(),
+            headers = headers,
+            mimeType = extracted.mimeType,
+            codecs = extracted.codecs,
+            bitrate = extracted.bitrate,
+            sampleRate = extracted.sampleRate,
+            durationMs = metadata?.durationSeconds?.times(1_000),
+            title = metadata?.title,
+            artist = metadata?.author,
+            artworkUrl = artwork,
+            expiresAtMs = extracted.expiresAt?.toEpochMilliseconds(),
+            contentLengthBytes = extracted.contentLengthBytes,
+            itag = extracted.itag,
+            clientName = extracted.clientName,
+            profileId = extracted.profileId,
+            requireBoundedRange = extracted.requireBoundedRange,
+            loudnessDb = extracted.loudnessDb,
+            playbackUrl = extracted.playbackTracking?.playbackUrl,
+            watchtimeUrl = extracted.playbackTracking?.watchtimeUrl,
+        )
+        val now = System.currentTimeMillis()
+        if (!preferVideo) {
+            cache[cacheKey] = Cached(resolved, now)
+        } else if (validVideoUrl != null) {
+            cache[cacheKey] = Cached(resolved, now)
+        } else {
+            videoUnavailableCache[cacheKey] = now
+            cache.putIfAbsent(audioCacheKey, Cached(resolved, now))
+        }
+        val modeTag = if (preferVideo) "v" else "a"
+        ExtLog.i(
+            "YT resuelto $cleanId ($modeTag) con ${extracted.clientName} " +
+                    "(itag ${extracted.itag}, video=${validVideoUrl != null})",
+        )
+        if (!preferVideo) warmUpPoToken()
+        return resolved
+    }
+
+    /**
+     * Cancela una resolución en vuelo para un vídeo concreto.
+     *
+     * Solo debe llamarse cuando la pista anterior ya no es la actual ni un
+     * prefetch que siga haciendo falta. El `await()` de otros llamadores se
+     * cancelará con `CancellationException`, que es lo esperado.
+     */
+    fun cancelResolve(videoId: String) {
+        val cleanId = videoId.trim()
+        if (cleanId.isEmpty()) return
+        val marker = "|$cleanId|"
+        inFlightAudioResolves.entries
+            .filter { (key, _) -> key.contains(marker) }
+            .forEach { (key, deferred) ->
+                if (inFlightAudioResolves.remove(key, deferred)) {
+                    deferred.cancel()
+                }
+            }
+    }
+
+    fun warmUpPoToken() {
+        bgScope.launch {
+            ensureSession()
+            innerTube.visitorData
+                ?.takeIf { it.isNotBlank() }
+                ?.let { poTokens.warmUp(it) }
         }
     }
 
-    // ------------------------------------------------------- sincronización YT Music
+    suspend fun resolveVideo(title: String, artist: String): ProviderTrack? =
+        resolveVideoCandidates(title, artist, limit = 1).firstOrNull()
 
-    /** Crea una playlist real en la biblioteca de la cuenta activa. */
+    /**
+     * Busca la versión en vídeo de [title] de [artist] y devuelve los candidatos
+     * ordenados por probabilidad de ser el videoclip correcto.
+     *
+     * El primer resultado de la búsqueda no siempre es el videoclip: puede ser
+     * un audio automático, una cover, un lyric video o directamente un vídeo
+     * sin stream visual. Quien llama puede probarlos en orden y quedarse con el
+     * primero que realmente tenga vídeo.
+     */
+    suspend fun resolveVideoCandidates(
+        title: String,
+        artist: String,
+        limit: Int = 6,
+    ): List<ProviderTrack> {
+        val cleanTitle = title
+            .replace(Regex("""\s*[\(\[].*?[\)\]]\s*"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (cleanTitle.isEmpty() && artist.isBlank()) return emptyList()
+        // Una sola consulta no siempre encuentra el videoclip: el título de la
+        // ficha puede no coincidir con el del upload oficial (colaboraciones,
+        // "&" frente a "y", el nombre de un artista dentro del título...). Se
+        // prueban varias formulaciones y se fusionan los resultados.
+        val queries = buildList {
+            if (artist.isNotBlank()) {
+                add("$cleanTitle $artist")
+                add("$artist $cleanTitle")
+            } else {
+                add(cleanTitle)
+            }
+            add("$cleanTitle $artist official video".trim())
+            if (cleanTitle.isNotBlank()) add(cleanTitle)
+        }.map { it.replace(Regex("""\s+"""), " ").trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        ExtLog.i("YT resolveVideo buscando: ${queries.joinToString(" | ")}")
+        return runCatching {
+            val seen = LinkedHashMap<String, SearchTrack>()
+            for (query in queries) {
+                val page = runCatching {
+                    searchFiltered(query, SearchFilter.VIDEOS, limit = 12)
+                }.getOrNull() ?: continue
+                ExtLog.i("YT resolveVideo '$query' devolvió ${page.catalog.tracks.size} pistas")
+                for (track in page.catalog.tracks) {
+                    if (seen.putIfAbsent(track.id, track) == null) {
+                        if (seen.size >= 24) break
+                    }
+                }
+                // Con suficientes resultados buenos ya no hace falta seguir
+                // gastando consultas.
+                val strong = seen.values.count {
+                    scoreVideoCandidate(it.title, it.artist, cleanTitle, artist) >= 8
+                }
+                if (strong >= limit) break
+            }
+            val ranked = seen.values
+                .sortedByDescending { scoreVideoCandidate(it.title, it.artist, cleanTitle, artist) }
+            ranked.take(limit).map { st ->
+                ExtLog.i("YT resolveVideo candidato: '${st.title}' (${st.id})")
+                ProviderTrack(
+                    id = st.id,
+                    title = st.title,
+                    artist = st.artist,
+                    album = st.album,
+                    durationMs = st.durationMs,
+                    artworkUrl = st.artworkUrl,
+                    providerId = "ytmusic",
+                )
+            }
+        }.onFailure {
+            ExtLog.e("YT resolveVideo excepción: ${it.message}", it)
+        }.getOrElse { emptyList() }
+    }
+
+    /**
+     * Puntúa un resultado de búsqueda como videoclip oficial.
+     *
+     * Suma por coincidencia de título/artista y por palabras que delatan un
+     * vídeo oficial; resta por versiones que casi nunca traen el vídeo bueno
+     * (karaoke, covers, letras, directos, remixes...).
+     */
+    private fun scoreVideoCandidate(
+        candidateTitle: String,
+        candidateArtist: String,
+        wantedTitle: String,
+        wantedArtist: String,
+    ): Int {
+        val title = normalizeVideoText(candidateTitle)
+        val artist = normalizeVideoText(candidateArtist)
+        val wanted = normalizeVideoText(wantedTitle)
+        val wantedBy = normalizeVideoText(wantedArtist)
+        var score = 0
+        if (wanted.isNotBlank() && title.contains(wanted)) score += 3
+        // Coincidencia por palabras: cubre casos en los que el orden o los
+        // separadores cambian ("Shakira & BZRP" frente a "Shakira, Bizarrap -
+        // BZRP Music Sessions #53"), donde `contains(todo)` falla.
+        val wantedTokens = wanted.split(' ').filter { it.length >= 3 }
+        if (wantedTokens.isNotEmpty()) {
+            val haystack = "$title $artist"
+            val hits = wantedTokens.count { haystack.contains(it) }
+            score += (hits * 6) / wantedTokens.size
+            if (hits == wantedTokens.size) score += 3
+        }
+        if (wantedBy.isNotBlank()) {
+            if (artist.contains(wantedBy) || title.contains(wantedBy)) score += 3
+            if (artist == wantedBy) score += 2
+        }
+        val official = listOf(
+            "official video", "official music video", "video oficial",
+            "musica oficial", "music video",
+        )
+        if (official.any { title.contains(it) }) score += 4
+        if (title.contains("official") || title.contains("oficial")) score += 2
+        val rejects = listOf(
+            "karaoke", "cover", "instrumental", "nightcore", "8d audio", "reaction",
+            "parody", "tutorial", "letra", "lyrics", "traducao", "tradução",
+            "legendado", "ao vivo", "en vivo", "live from", "live at", "remix",
+            "sped up", "slowed", "pitched", "bass boosted", "teaser", "demo", "edit",
+        )
+        if (rejects.any { title.contains(it) }) score -= 8
+        return score
+    }
+
+    private fun normalizeVideoText(value: String): String =
+        java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{Mn}+"), "")
+            .lowercase()
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+
     suspend fun createRemotePlaylist(
         title: String,
         description: String = "",
@@ -523,7 +851,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return id
     }
 
-    /** Cambia nombre, descripción y visibilidad de una playlist sincronizada. */
     suspend fun editRemotePlaylist(
         playlistId: String,
         title: String,
@@ -534,10 +861,14 @@ class YoutubeResolver(private val sessions: SessionStore) {
             ?: "PRIVATE"
         val actions = JSONArray()
             .put(JSONObject().put("action", "ACTION_SET_PLAYLIST_NAME").put("playlistName", title.trim()))
-            .put(JSONObject().put("action", "ACTION_SET_PLAYLIST_DESCRIPTION")
-                .put("playlistDescription", description.trim()))
-            .put(JSONObject().put("action", "ACTION_SET_PLAYLIST_PRIVACY")
-                .put("playlistPrivacy", privacy))
+            .put(
+                JSONObject().put("action", "ACTION_SET_PLAYLIST_DESCRIPTION")
+                    .put("playlistDescription", description.trim()),
+            )
+            .put(
+                JSONObject().put("action", "ACTION_SET_PLAYLIST_PRIVACY")
+                    .put("playlistPrivacy", privacy),
+            )
         authenticatedMusicPost(
             endpoint = "browse/edit_playlist",
             payload = JSONObject()
@@ -548,7 +879,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         clearSessionCaches()
     }
 
-    /** Añade un video de YouTube a una playlist remota. */
     suspend fun addRemotePlaylistTrack(playlistId: String, videoId: String) {
         require(VIDEO_ID.matches(videoId)) { "La canción no tiene un ID de YouTube válido." }
         val action = JSONObject()
@@ -564,11 +894,8 @@ class YoutubeResolver(private val sessions: SessionStore) {
         clearSessionCaches()
     }
 
-    /** Elimina un video de una playlist remota mediante su endpoint de edición. */
     suspend fun removeRemotePlaylistTrack(playlistId: String, videoId: String, setVideoId: String? = null) {
         require(VIDEO_ID.matches(videoId))
-        // YouTube exige el setVideoId de esa aparición concreta (un mismo video
-        // puede estar repetido). Si Liora aún no lo tiene, lo recupera del browse.
         val itemSetId = setVideoId?.takeIf { it.isNotBlank() }
             ?: collectionTracks(playlistId).firstOrNull { it.id == videoId }?.remoteSetVideoId
             ?: throw IllegalStateException("No se pudo identificar esta aparición en la playlist remota.")
@@ -586,7 +913,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         clearSessionCaches()
     }
 
-    /** Elimina una playlist de YouTube Music. */
     suspend fun deleteRemotePlaylist(playlistId: String) {
         authenticatedMusicPost(
             endpoint = "playlist/delete",
@@ -596,7 +922,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         clearSessionCaches()
     }
 
-    /** Marca o desmarca una canción como Me gusta en la cuenta activa. */
     suspend fun setRemoteLiked(videoId: String, liked: Boolean) {
         require(VIDEO_ID.matches(videoId)) { "La canción no tiene un ID de YouTube válido." }
         authenticatedMusicPost(
@@ -606,16 +931,13 @@ class YoutubeResolver(private val sessions: SessionStore) {
         clearSessionCaches()
     }
 
-    /** Identificador que YouTube usa para correlacionar los eventos de una reproducción. */
     fun newPlaybackCpn(): String = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
 
-    /** Envía el evento de inicio que YouTube usa para su historial de reproducciones. */
     suspend fun reportPlaybackStarted(videoId: String, cpn: String) {
         val resolved = resolve(videoId)
         sendPlaybackStat(resolved.playbackUrl, cpn)
     }
 
-    /** Envía una muestra de tiempo escuchado vinculada al mismo CPN del inicio. */
     suspend fun reportPlaybackWatchtime(
         videoId: String,
         startPositionMs: Long,
@@ -659,7 +981,7 @@ class YoutubeResolver(private val sessions: SessionStore) {
             val timestamp = System.currentTimeMillis() / 1000L
             val digest = MessageDigest.getInstance("SHA-1")
                 .digest("$timestamp $it $MUSIC_ORIGIN".toByteArray(Charsets.UTF_8))
-                .joinToString("") { byte -> "%02x".format(Locale.ROOT, byte) }
+                .joinToString("") { b -> "%02x".format(Locale.ROOT, b) }
             "SAPISIDHASH ${timestamp}_$digest"
         }
         runCatching {
@@ -680,13 +1002,12 @@ class YoutubeResolver(private val sessions: SessionStore) {
         }.onFailure { ExtLog.w("YT no se pudo enviar el evento de reproducción: ${it.message}") }
     }
 
-    /** Hace una petición Innertube autenticada, con el alcance real del canal activo. */
     private suspend fun authenticatedMusicPost(endpoint: String, payload: JSONObject): JSONObject {
         val session = ensureSession()
             ?: throw IllegalStateException("Conecta una cuenta de YouTube Music primero.")
         if (!session.isSignedIn) throw IllegalStateException("La sesión de YouTube Music no está activa.")
         val sapisid = session.sapisid?.takeIf { it.isNotBlank() } ?: sapisidOf(session.cookie)
-            ?: throw IllegalStateException("La sesión no tiene una cookie SAPISID válida.")
+        ?: throw IllegalStateException("La sesión no tiene una cookie SAPISID válida.")
         val version = YouTubeClient.WEB_REMIX.clientVersion
         val language = Locale.getDefault().language.ifBlank { "es" }
         val country = Locale.getDefault().country.ifBlank { "MX" }
@@ -708,7 +1029,7 @@ class YoutubeResolver(private val sessions: SessionStore) {
         val timestamp = System.currentTimeMillis() / 1000L
         val digest = MessageDigest.getInstance("SHA-1")
             .digest("$timestamp $sapisid $MUSIC_ORIGIN".toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(Locale.ROOT, it) }
+            .joinToString("") { b -> "%02x".format(Locale.ROOT, b) }
         val response = http.post("$MUSIC_ORIGIN/youtubei/v1/$endpoint?prettyPrint=false") {
             contentType(ContentType.Application.Json)
             header("Accept-Language", "$language-$country,$language;q=0.9,en;q=0.8")
@@ -741,24 +1062,12 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return parsed
     }
 
-    /**
-     * Precarga [videoId] en segundo plano si no está en caché o está por caducar.
-     */
     suspend fun preload(videoId: String) {
         val cleanId = videoId.trim()
         if (!VIDEO_ID.matches(cleanId)) return
         runCatching { resolve(cleanId) }
     }
 
-    /**
-     * Busca canciones en YouTube Music y devuelve solo los datos que necesita
-     * la extensión.
-     *
-     * Se usa el filtro de canciones de YouTube Music: así no aparecen
-     * videoclips, álbumes ni listas sin identificador de vídeo. La respuesta se
-     * pide con el cliente WEB_REMIX y se recorre en Kotlin, sin pasar el JSON
-     * por Rhino.
-     */
     suspend fun search(query: String, limit: Int = 20): List<SearchTrack> {
         val cleanQuery = query.trim()
         if (cleanQuery.isEmpty()) return emptyList()
@@ -803,30 +1112,16 @@ class YoutubeResolver(private val sessions: SessionStore) {
             trimSearchCache()
             ExtLog.i(
                 "YT búsqueda '$cleanQuery' -> ${tracks.size} pistas " +
-                    "en ${now - started} ms (${body.length / 1024} KB)",
+                        "en ${now - started} ms (${body.length / 1024} KB)",
             )
             tracks
         }
     }
 
-    /**
-     * Busca a la vez canciones, álbumes, listas y el artista principal.
-     *
-     * Las cuatro peticiones van en paralelo: el resultado tarda lo que la más
-     * lenta, no la suma. Cada una tiene su propio filtro de YouTube Music y se
-     * parsea en Kotlin, sin pasar el JSON por Rhino. Si una categoría falla,
-     * las demás siguen sirviendo; solo se lanza el error cuando no hay nada
-     * que enseñar.
-     */
     suspend fun searchCatalog(
         query: String,
         limit: Int = 20,
         collectionLimit: Int = 12,
-        /**
-         * Se llama en cuanto llegan las canciones, antes de esperar a los
-         * álbumes, listas y artista. La pantalla pinta los resultados sin
-         * quedarse mirando una plantilla de carga.
-         */
         onTracks: ((List<SearchTrack>) -> Unit)? = null,
     ): SearchCatalog {
         val cleanQuery = query.trim()
@@ -924,25 +1219,15 @@ class YoutubeResolver(private val sessions: SessionStore) {
         trimCatalogCache()
         ExtLog.i(
             "YT catálogo '$cleanQuery' -> ${tracks.size} pistas, " +
-                "${albumList.size} álbumes, ${playlistList.size} listas, " +
-                "artista ${artist?.name ?: "sin identificar"} en ${now - started} ms",
+                    "${albumList.size} álbumes, ${playlistList.size} listas, " +
+                    "artista ${artist?.name ?: "sin identificar"} en ${now - started} ms",
         )
         return catalog
     }
 
-    /**
-     * El catálogo de Inicio de YouTube Music.
-     *
-     * Es el mismo `browse("FEmusic_home")` que usa BitChord: YouTube devuelve
-     * una lista de estanterías (novedades, charts, estados de ánimo, mezclas…)
-     * y aquí se convierten en tarjetas que la pantalla de Inicio puede pintar.
-     */
     suspend fun home(): HomeFeed {
         val started = System.currentTimeMillis()
         val signedIn = ensureSession()?.isSignedIn == true
-        // Cuando hay una sesión válida, FEmusic_home se consulta como WEB_REMIX
-        // autenticado: YouTube decide las mezclas y recomendaciones de esa cuenta.
-        // Sin sesión se conserva el catálogo público.
         val parts = coroutineScope {
             val main = async { partial { shelvesOfPage("FEmusic_home", signedIn) } }
             val releases = async { partial { shelvesOfPage(HOME_NEW_RELEASES, signedIn) } }
@@ -966,12 +1251,11 @@ class YoutubeResolver(private val sessions: SessionStore) {
         val feed = HomeFeed(shelves, main?.getOrNull()?.continuation)
         ExtLog.i(
             "YT inicio -> ${shelves.size} estanterías en " +
-                "${System.currentTimeMillis() - started} ms",
+                    "${System.currentTimeMillis() - started} ms",
         )
         return feed
     }
 
-    /** Las estanterías de una página de navegación concreta, con su token. */
     private suspend fun shelvesOfPage(browseId: String, setLogin: Boolean): HomeFeed {
         val root = parseSearchRoot(
             browseBody(browseId, params = null, continuation = null, setLogin = setLogin),
@@ -981,13 +1265,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return HomeFeed(shelves, continuationToken(root))
     }
 
-    /**
-     * Las estanterías de una ficha de navegación arbitraria.
-     *
-     * Es el mismo recorrido del Inicio, pero con un `browseId` y unos `params`
-     * cualesquiera: así se abren las categorías de estado de ánimo o la página
-     * de un artista sin un parser distinto para cada una.
-     */
     suspend fun browseShelves(browseId: String, params: String? = null): HomeFeed {
         val cleanId = browseId.trim()
         if (cleanId.isEmpty()) return HomeFeed(emptyList(), null)
@@ -1000,7 +1277,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return HomeFeed(shelves, continuationToken(root))
     }
 
-    /** La página siguiente del Inicio. */
     suspend fun moreHome(token: String): HomeFeed {
         val clean = token.trim()
         if (clean.isEmpty()) return HomeFeed(emptyList(), null)
@@ -1012,12 +1288,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return HomeFeed(shelves, continuationToken(root))
     }
 
-    /**
-     * Las sugerencias de texto de YouTube Music.
-     *
-     * Van sin sesión, igual que en BitChord: escribir no debe quedar
-     * registrado en el historial de la cuenta.
-     */
     suspend fun searchSuggestions(query: String): List<String> {
         val clean = query.trim()
         if (clean.length < 2) return emptyList()
@@ -1057,14 +1327,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return parseSuggestions(parseSearchRoot(body))
     }
 
-    /**
-     * Busca con un filtro concreto.
-     *
-     * A diferencia de [searchCatalog], que reparte la consulta en cuatro
-     * peticiones, aquí se pide una sola página con el `params` del filtro,
-     * igual que hace la pestaña de búsqueda de BitChord. [token] permite
-     * pedir la página siguiente sin repetir la consulta.
-     */
     suspend fun searchFiltered(
         query: String,
         filter: SearchFilter,
@@ -1085,7 +1347,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return SearchPage(catalog, continuationToken(root))
     }
 
-    /** Convierte los renderers de una página filtrada en el catálogo de la UI. */
     private fun catalogOf(
         renderers: List<JsonObject>,
         filter: SearchFilter,
@@ -1164,14 +1425,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         }
     }
 
-    /**
-     * Abre un álbum o una lista de YouTube Music y devuelve sus pistas.
-     *
-     * La búsqueda entrega el id de la lista (`OLAK5uy_…` para álbumes). El
-     * endpoint de navegación de YouTube Music espera ese id con el prefijo
-     * `VL`; con él devuelve la ficha y todas las pistas en orden. Se parsea
-     * en Kotlin, igual que la búsqueda, para no meter el JSON en Rhino.
-     */
     suspend fun collectionTracks(collectionId: String, limit: Int = 200): List<SearchTrack> {
         val cleanId = collectionId.trim()
         if (cleanId.isEmpty()) return emptyList()
@@ -1197,6 +1450,7 @@ class YoutubeResolver(private val sessions: SessionStore) {
                 cleanId.startsWith("VL") -> cleanId
                 cleanId.startsWith("MPRE") || cleanId.startsWith("UC") -> cleanId
                 cleanId.startsWith("FEmusic_") -> cleanId
+                cleanId.startsWith("RDAMVM") -> cleanId
                 cleanId == "LM" -> "VLLM"
                 else -> "VL$cleanId"
             }
@@ -1215,8 +1469,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
                 )
                 val renderers = mutableListOf<JsonObject>()
                 collectCollectionRenderers(root, renderers, safeLimit - tracks.size)
-                // Algunas páginas especiales (incluida la biblioteca de canciones)
-                // entregan el mismo renderer de pista sin envolverlo en PlaylistShelf.
                 if (renderers.isEmpty()) {
                     collectSearchRenderers(root, renderers, safeLimit - tracks.size)
                 }
@@ -1233,19 +1485,164 @@ class YoutubeResolver(private val sessions: SessionStore) {
             trimCollectionCache()
             ExtLog.i(
                 "YT colección '$cleanId' -> ${result.size} pistas en " +
-                    "${now - started} ms ($page página(s))",
+                        "${now - started} ms ($page página(s))",
             )
             result
         }
     }
 
     /**
-     * Colecciones guardadas en la biblioteca de la cuenta de YouTube Music.
+     * Radio de YouTube Music para un vídeo (RDAMVM + videoId).
      *
-     * `FEmusic_liked_playlists` contiene playlists guardadas por el usuario;
-     * `FEmusic_liked_albums` es el corpus separado de álbumes guardados.
-     * Las tarjetas se convierten con el mismo parser que Inicio y búsqueda.
+     * La radio no se sirve por /browse: ese endpoint responde 400 para
+     * RDAMVM. Se pide a /next con playlistId RDAMVM..., que devuelve la cola
+     * en playlistPanelVideoRenderer junto con un token de continuación.
      */
+    suspend fun radioTracks(videoId: String, limit: Int = 40): List<SearchTrack> {
+        val cleanId = videoId.trim()
+        if (!VIDEO_ID.matches(cleanId)) return emptyList()
+        val safeLimit = limit.coerceIn(1, 100)
+        ensureSession()
+        val playlistId = "RDAMVM$cleanId"
+        return searchMutex.withLock {
+            val tracks = linkedMapOf<String, SearchTrack>()
+            var continuation: String? = null
+            var page = 0
+            val started = System.currentTimeMillis()
+            while (page < MAX_LIBRARY_PAGES && tracks.size < safeLimit) {
+                val root = parseRadioRoot(
+                    nextRadioBody(
+                        playlistId = playlistId,
+                        continuation = continuation,
+                    ),
+                )
+                collectRadioRenderers(root, tracks, safeLimit)
+                continuation = continuationToken(root)
+                page++
+                if (continuation.isNullOrBlank()) break
+            }
+            val result = tracks.values.take(safeLimit).toList()
+            ExtLog.i(
+                "YT radio '$cleanId' -> ${result.size} pistas en " +
+                        "${System.currentTimeMillis() - started} ms ($page página(s))",
+            )
+            result
+        }
+    }
+
+    private suspend fun nextRadioBody(
+        playlistId: String,
+        continuation: String?,
+    ): String {
+        val response = try {
+            innerTube.next(
+                YouTubeClient.WEB_REMIX,
+                null,
+                playlistId,
+                null,
+                null,
+                if (continuation == null) RADIO_PARAMS else null,
+                continuation,
+            )
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            throw SearchException(
+                "request_failed",
+                "YouTube Music no respondió a la radio: ${error.message}",
+                error,
+            )
+        }
+        val body = try {
+            response.bodyAsTextLimited(MAX_SEARCH_BYTES)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            throw SearchException(
+                "body_failed",
+                "No se pudo leer la radio de YouTube Music: ${error.message}",
+                error,
+            )
+        }
+        if (response.status.value !in 200..299) {
+            throw SearchException(
+                "http_${response.status.value}",
+                "YouTube Music respondió con el código ${response.status.value}",
+            )
+        }
+        return body
+    }
+
+    private fun parseRadioRoot(body: String): JsonElement = try {
+        json.parseToJsonElement(body)
+    } catch (error: Exception) {
+        throw SearchException(
+            "invalid_json",
+            "La respuesta de radio de YouTube Music no es JSON válido",
+            error,
+        )
+    }
+
+    private fun collectRadioRenderers(
+        element: JsonElement,
+        out: MutableMap<String, SearchTrack>,
+        limit: Int,
+    ) {
+        if (out.size >= limit) return
+        when (element) {
+            is JsonObject -> {
+                val renderer = element["playlistPanelVideoRenderer"] as? JsonObject
+                if (renderer != null) {
+                    parseRadioTrack(renderer)?.let { track ->
+                        if (out.size < limit) out.putIfAbsent(track.id, track)
+                    }
+                }
+                for ((key, value) in element) {
+                    if (key == "menu" || key == "menuRenderer") continue
+                    collectRadioRenderers(value, out, limit)
+                    if (out.size >= limit) return
+                }
+            }
+
+            is JsonArray -> {
+                for (value in element) {
+                    collectRadioRenderers(value, out, limit)
+                    if (out.size >= limit) return
+                }
+            }
+
+            else -> Unit
+        }
+    }
+
+    private fun parseRadioTrack(renderer: JsonObject): SearchTrack? {
+        val navigation = renderer["navigationEndpoint"] as? JsonObject
+        val watch = navigation?.get("watchEndpoint") as? JsonObject
+        val id = (renderer["videoId"] as? JsonPrimitive)?.contentOrNull
+            ?.takeIf(String::isNotBlank)
+            ?: (watch?.get("videoId") as? JsonPrimitive)?.contentOrNull
+                ?.takeIf(String::isNotBlank)
+            ?: return null
+        val title = textOf(renderer, "title").trim()
+        if (title.isEmpty()) return null
+        val artist = textOf(renderer, "shortBylineText").trim()
+            .ifEmpty { textOf(renderer, "longBylineText").trim() }
+        val durationMs = parseDuration(textOf(renderer, "lengthText").trim()) ?: 0L
+        val setVideoId = (renderer["playlistSetVideoId"] as? JsonPrimitive)?.contentOrNull
+            ?.takeIf(String::isNotBlank)
+            ?: (watch?.get("playlistSetVideoId") as? JsonPrimitive)?.contentOrNull
+                ?.takeIf(String::isNotBlank)
+        return SearchTrack(
+            id = id,
+            title = title,
+            artist = artist,
+            album = "",
+            durationMs = durationMs,
+            artworkUrl = artworkOf(renderer),
+            remoteSetVideoId = setVideoId,
+        )
+    }
+
     suspend fun libraryPlaylists(limit: Int = 80): List<SearchCollection> =
         libraryCollections("FEmusic_liked_playlists", "playlist", limit)
 
@@ -1283,11 +1680,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return collections.values.take(safeLimit).toList()
     }
 
-    /**
-     * La Biblioteca usa renderers distintos al Inicio: playlists en grid,
-     * álbumes en grid y artistas como filas/listas. Se recorren todos esos
-     * formatos y se conservan las continuaciones de la página.
-     */
     private fun collectLibraryCollections(
         element: JsonElement,
         expectedKind: String,
@@ -1355,7 +1747,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         }
     }
 
-    /** Una petición de búsqueda ya validada. */
     private suspend fun searchBody(query: String, filter: String): String {
         val response = try {
             innerTube.search(
@@ -1380,7 +1771,7 @@ class YoutubeResolver(private val sessions: SessionStore) {
         } catch (error: Exception) {
             throw SearchException(
                 "body_failed",
-                "No se pudo leer la respuesta de YouTube Music: ${error.message}",
+                "No se pudieron leer la respuesta de YouTube Music: ${error.message}",
                 error,
             )
         }
@@ -1393,7 +1784,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return body
     }
 
-    /** Una petición de búsqueda con filtro y, opcionalmente, continuación. */
     private suspend fun searchBodyWithParams(
         query: String,
         params: String?,
@@ -1423,7 +1813,7 @@ class YoutubeResolver(private val sessions: SessionStore) {
         } catch (error: Exception) {
             throw SearchException(
                 "body_failed",
-                "No se pudo leer la respuesta de YouTube Music: ${error.message}",
+                "No se pudieron leer la respuesta de YouTube Music: ${error.message}",
                 error,
             )
         }
@@ -1436,7 +1826,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return body
     }
 
-    /** Una petición de navegación con o sin continuación. */
     private suspend fun browseBody(
         browseId: String,
         params: String?,
@@ -1467,7 +1856,7 @@ class YoutubeResolver(private val sessions: SessionStore) {
         } catch (error: Exception) {
             throw SearchException(
                 "body_failed",
-                "No se pudo leer el catálogo de YouTube Music: ${error.message}",
+                "No se pudieron leer el catálogo de YouTube Music: ${error.message}",
                 error,
             )
         }
@@ -1480,12 +1869,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return body
     }
 
-    /**
-     * Guarda un fallo sin tragarse la cancelación.
-     *
-     * Es importante: si el usuario cambia de búsqueda, la corrutina se cancela
-     * y no debe seguir pintando resultados de la consulta anterior.
-     */
     private suspend fun <T> partial(block: suspend () -> T): Result<T> = try {
         Result.success(block())
     } catch (cancel: CancellationException) {
@@ -1494,12 +1877,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         Result.failure(error)
     }
 
-    /**
-     * Recorre el catálogo de Inicio y convierte cada estantería.
-     *
-     * YouTube anida las estanterías en `sectionListRenderer.contents`; la
-     * continuación usa la misma forma, así que el recorrido vale para las dos.
-     */
     private fun collectHomeShelves(element: JsonElement, out: MutableList<HomeShelf>) {
         if (out.size >= MAX_HOME_SHELVES) return
         when (element) {
@@ -1551,7 +1928,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         }
     }
 
-    /** Convierte los contenidos de una estantería en tarjetas. */
     private fun parseHomeShelf(
         title: String,
         subtitle: String,
@@ -1571,10 +1947,7 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return HomeShelf(cleanTitle, subtitle.trim(), items)
     }
 
-    /** Una tarjeta de Inicio: pista, álbum, lista, artista o categoría. */
     private fun parseHomeItem(renderer: JsonObject): HomeItem? {
-        // Los botones de "Ánimo y géneros" y de la rejilla de categorías no
-        // llevan portada: navegan a una página de estanterías con su `params`.
         val navButton = renderer["musicNavigationButtonRenderer"] as? JsonObject
         if (navButton != null) {
             val title = textOf(navButton, "buttonText").trim()
@@ -1650,7 +2023,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return null
     }
 
-    /** El tipo de una tarjeta, para que la UI sepa cómo abrirla. */
     private fun kindOf(renderer: JsonObject, videoId: String?, browseId: String?): String {
         if (!videoId.isNullOrBlank()) return "track"
         val pageType = browseEndpointOf(renderer)
@@ -1659,12 +2031,11 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return when {
             pageType.contains("ARTIST") || browseId?.startsWith("UC") == true -> "artist"
             pageType.contains("ALBUM") || browseId?.startsWith("MPRE") == true ||
-                browseId?.startsWith("OLAK") == true -> "album"
+                    browseId?.startsWith("OLAK") == true -> "album"
             else -> "playlist"
         }
     }
 
-    /** El id de una ficha navegable, sin el prefijo `VL` de las listas. */
     private fun collectionIdOf(renderer: JsonObject): String? {
         playlistIdOf(renderer)?.let { return normalizeCollectionId(it) }
         val browse = browseIdOf(renderer) ?: return null
@@ -1672,11 +2043,9 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return normalizeCollectionId(browse)
     }
 
-    /** Quita el `VL` que YouTube pone delante del id de una lista. */
     private fun normalizeCollectionId(id: String): String =
         if (id.startsWith("VL") && id.length > 2) id.substring(2) else id
 
-    /** El `browseEndpoint` de un renderer, incluso en onTap/clickCommand. */
     private fun browseEndpointOf(renderer: JsonObject): JsonObject? {
         val containers = listOf(
             renderer["navigationEndpoint"] as? JsonObject,
@@ -1690,7 +2059,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return null
     }
 
-    /** El `browseId` de un renderer, mirando también la portada. */
     private fun browseIdOf(renderer: JsonObject): String? {
         browseEndpointOf(renderer)
             ?.let { (it["browseId"] as? JsonPrimitive)?.contentOrNull }
@@ -1718,7 +2086,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return null
     }
 
-    /** La portada de una tarjeta de dos filas. */
     private fun twoRowArtwork(renderer: JsonObject): String? {
         val thumbnail = renderer["thumbnailRenderer"] as? JsonObject
             ?: renderer["thumbnail"] as? JsonObject
@@ -1731,7 +2098,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
             ?.let { (it as? JsonPrimitive)?.contentOrNull }
     }
 
-    /** El texto de un campo con `simpleText` o `runs`. */
     private fun textOf(parent: JsonObject?, key: String): String {
         val element = parent?.get(key) as? JsonObject ?: return ""
         (element["simpleText"] as? JsonPrimitive)?.contentOrNull?.let { return it }
@@ -1741,7 +2107,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         }.joinToString("")
     }
 
-    /** El token de continuación de una respuesta, si lo hay. */
     private fun continuationToken(element: JsonElement): String? {
         when (element) {
             is JsonObject -> {
@@ -1751,6 +2116,10 @@ class YoutubeResolver(private val sessions: SessionStore) {
                     ?.let { return it }
                 val next = element["nextContinuationData"] as? JsonObject
                 (next?.get("continuation") as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf(String::isNotBlank)
+                    ?.let { return it }
+                val radio = element["nextRadioContinuationData"] as? JsonObject
+                (radio?.get("continuation") as? JsonPrimitive)?.contentOrNull
                     ?.takeIf(String::isNotBlank)
                     ?.let { return it }
                 for (value in element.values) {
@@ -1769,7 +2138,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return null
     }
 
-    /** Las completaciones de texto de `music/get_search_suggestions`. */
     private fun parseSuggestions(element: JsonElement): List<String> {
         val out = mutableListOf<String>()
         fun walk(value: JsonElement) {
@@ -1793,7 +2161,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return out.take(MAX_SUGGESTIONS)
     }
 
-    /** Convierte el JSON de la búsqueda de canciones en pistas. */
     private fun parseTracks(body: String, limit: Int): List<SearchTrack> {
         val renderers = mutableListOf<JsonObject>()
         collectSearchRenderers(parseSearchRoot(body), renderers, limit)
@@ -1804,10 +2171,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
             .toList()
     }
 
-    /**
-     * YouTube alterna entre filas responsivas y tarjetas de dos filas en las
-     * búsquedas filtradas de álbumes/listas. Conserva ambas presentaciones.
-     */
     private fun collectCollectionSearchRenderers(
         element: JsonElement,
         out: MutableList<JsonObject>,
@@ -1831,17 +2194,18 @@ class YoutubeResolver(private val sessions: SessionStore) {
                     collectCollectionSearchRenderers(value, out, limit)
                 }
             }
+
             is JsonArray -> {
                 for (value in element) {
                     if (out.size >= limit) return
                     collectCollectionSearchRenderers(value, out, limit)
                 }
             }
+
             else -> Unit
         }
     }
 
-    /** Convierte el JSON de una búsqueda filtrada en álbumes o listas. */
     private fun parseCollections(
         body: String,
         kind: String,
@@ -1856,7 +2220,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
             .toList()
     }
 
-    /** El artista principal de la búsqueda de artistas. */
     private fun parseArtists(body: String, limit: Int): List<SearchArtist> {
         val renderers = mutableListOf<JsonObject>()
         collectSearchRenderers(parseSearchRoot(body), renderers, limit)
@@ -1867,20 +2230,16 @@ class YoutubeResolver(private val sessions: SessionStore) {
             .toList()
     }
 
-    /** El JSON de búsqueda, o un error estable si YouTube devolvió otra cosa. */
-    private fun parseSearchRoot(body: String): JsonElement {
-        return try {
-            json.parseToJsonElement(body)
-        } catch (error: Exception) {
-            throw SearchException(
-                "invalid_json",
-                "La respuesta de YouTube Music no es JSON válido",
-                error,
-            )
-        }
+    private fun parseSearchRoot(body: String): JsonElement = try {
+        json.parseToJsonElement(body)
+    } catch (error: Exception) {
+        throw SearchException(
+            "invalid_json",
+            "La respuesta de YouTube Music no es JSON válido",
+            error,
+        )
     }
 
-    /** Convierte una tarjeta de álbum/lista, ya sea fila o tarjeta de dos filas. */
     private fun parseCollection(renderer: JsonObject, kind: String): SearchCollection? {
         val responsive = renderer["musicResponsiveListItemRenderer"] as? JsonObject
         val twoRow = renderer["musicTwoRowItemRenderer"] as? JsonObject
@@ -1893,18 +2252,14 @@ class YoutubeResolver(private val sessions: SessionStore) {
             ?.let { (it["pageType"] as? JsonPrimitive)?.contentOrNull }
             .orEmpty()
         val explicitAlbum = pageType.contains("ALBUM", ignoreCase = true) ||
-            browseId?.startsWith("MPRE") == true
+                browseId?.startsWith("MPRE") == true
         val explicitPlaylist = pageType.contains("PLAYLIST", ignoreCase = true)
         val playableCollectionId = playlistId?.let(::normalizeCollectionId)
-        // El filtro de álbumes a veces no entrega pageType/MPRE y solo trae OLAK.
-        // No confundimos una lista PL/RD con un álbum en resultados mixtos.
         val isAlbum = explicitAlbum ||
-            playableCollectionId?.startsWith("OLAK") == true ||
-            browseId?.startsWith("OLAK") == true ||
-            (kind == "album" && !explicitPlaylist && playableCollectionId == null && browseId == null)
+                playableCollectionId?.startsWith("OLAK") == true ||
+                browseId?.startsWith("OLAK") == true ||
+                (kind == "album" && !explicitPlaylist && playableCollectionId == null && browseId == null)
 
-        // Para abrir la colección necesitamos el id reproducible (OLAK/VL),
-        // no la ficha MPRE cuando la respuesta ofrece ambos.
         val id = when {
             isAlbum && playableCollectionId != null -> playableCollectionId
             explicitAlbum && browseId != null -> browseId
@@ -1937,12 +2292,11 @@ class YoutubeResolver(private val sessions: SessionStore) {
         )
     }
 
-    /** Evita publicar un separador o una etiqueta de tipo como nombre de álbum. */
     private fun isUsableCollectionTitle(value: String): Boolean {
         val normalized = normalizeCatalogText(value)
         return normalized.length > 1 &&
-            normalized !in TYPE_LABELS &&
-            normalized !in setOf("y", "and", "or", "unknown", "desconocido")
+                normalized !in TYPE_LABELS &&
+                normalized !in setOf("y", "and", "or", "unknown", "desconocido")
     }
 
     private fun normalizeCatalogText(value: String): String =
@@ -1951,7 +2305,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
             .replace(Regex("[^a-z0-9]+"), " ")
             .trim()
 
-    /** Convierte un renderer de artista en la ficha que usa la cabecera. */
     private fun parseArtist(renderer: JsonObject): SearchArtist? {
         val name = runsOf(renderer, 0).joinToString("").trim()
         if (name.isEmpty()) return null
@@ -1967,13 +2320,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         )
     }
 
-    /**
-     * El id de la lista de un álbum o playlist.
-     *
-     * YouTube Music lo pone en el botón de reproducción de la portada. En
-     * algunas respuestas viene en el menú; se mira también ahí por si cambia
-     * el formato.
-     */
     private fun playlistIdOf(renderer: JsonObject): String? {
         val overlay = renderer["overlay"] as? JsonObject
         val itemOverlay = overlay?.get("musicItemThumbnailOverlayRenderer") as? JsonObject
@@ -2010,11 +2356,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return null
     }
 
-    /**
-     * Recorre la ficha de una colección y recoge solo las pistas de su
-     * estantería. Así no se cuelan las recomendaciones que YouTube añade
-     * debajo del álbum.
-     */
     private fun collectCollectionRenderers(
         element: JsonElement,
         out: MutableList<JsonObject>,
@@ -2029,25 +2370,24 @@ class YoutubeResolver(private val sessions: SessionStore) {
                     collectSearchRenderers(shelf, out, limit)
                     if (out.isNotEmpty()) return
                 }
-                // VLLM y algunas vistas de biblioteca pueden presentar la lista
-                // en un musicShelfRenderer sin el wrapper musicPlaylistShelfRenderer.
                 if (out.isEmpty() && element["musicResponsiveListItemRenderer"] is JsonObject) {
-                    out += element["musicResponsiveListItemRenderer"] as JsonObject
+                    out += element["musicResponsiveListItemRenderer"] as? JsonObject ?: return
                     if (out.size >= limit) return
                 }
                 for (value in element.values) collectCollectionRenderers(value, out, limit)
             }
+
             is JsonArray -> {
                 for (value in element) {
                     if (out.size >= limit) return
                     collectCollectionRenderers(value, out, limit)
                 }
             }
+
             else -> Unit
         }
     }
 
-    /** Recorre el JSON de búsqueda y recoge los renderers de pista. */
     private fun collectSearchRenderers(
         element: JsonElement,
         out: MutableList<JsonObject>,
@@ -2057,30 +2397,32 @@ class YoutubeResolver(private val sessions: SessionStore) {
         when (element) {
             is JsonObject -> {
                 val renderer = element["musicResponsiveListItemRenderer"]
+                    ?: element["videoRenderer"]
+                    ?: element["musicVideoRenderer"]
+                    ?: element["compactVideoRenderer"]
                 if (renderer is JsonObject) {
                     out += renderer
                     if (out.size >= limit) return
                 }
                 for (value in element.values) collectSearchRenderers(value, out, limit)
             }
+
             is JsonArray -> {
                 for (value in element) {
                     if (out.size >= limit) return
                     collectSearchRenderers(value, out, limit)
                 }
             }
+
             else -> Unit
         }
     }
 
-    /** Convierte un `musicResponsiveListItemRenderer` en una pista. */
     private fun parseSearchTrack(renderer: JsonObject): SearchTrack? {
         val id = videoIdOf(renderer) ?: return null
         val title = runsOf(renderer, 0).joinToString("").trim()
         if (title.isEmpty()) return null
 
-        // Una columna puede tener varios artistas enlazados: se reconstruye
-        // primero el texto completo y solo entonces se separa por bullets.
         val pieces = metadataSegmentsOf(renderer, 1)
         val durationIndex = pieces.indexOfFirst { parseDuration(it) != null }
         val durationMs = if (durationIndex >= 0) {
@@ -2109,7 +2451,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         )
     }
 
-    /** Recompone la columna antes de separar artista y álbum. */
     private fun metadataSegmentsOf(renderer: JsonObject, index: Int): List<String> {
         val completeText = runsOf(renderer, index).joinToString("")
             .replace('\u00A0', ' ')
@@ -2124,7 +2465,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
     private fun isMetadataJoiner(value: String): Boolean =
         normalizeCatalogText(value) in setOf("y", "and", "or", "feat", "ft")
 
-    /** Las diferentes partes de texto de una columna del renderer. */
     private fun runsOf(renderer: JsonObject, index: Int): List<String> {
         val flex = renderer["flexColumns"] as? JsonArray ?: return emptyList()
         val column = flex.getOrNull(index) as? JsonObject ?: return emptyList()
@@ -2140,7 +2480,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         }
     }
 
-    /** El identificador del vídeo, venga en la lista o en el botón de play. */
     private fun videoIdOf(renderer: JsonObject): String? {
         val playlist = renderer["playlistItemData"] as? JsonObject
         (playlist?.get("videoId") as? JsonPrimitive)?.contentOrNull
@@ -2152,12 +2491,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
             ?.takeIf(String::isNotBlank)
     }
 
-    /**
-     * Algunas respuestas de Innertube incluyen el tipo de resultado dentro de
-     * la columna que normalmente contiene al artista (p. ej. «Canción»).
-     * Normalizamos diacríticos y contadores antes de aceptar ese texto como
-     * metadato para que nunca se pinte «Canción» como nombre del artista.
-     */
     private fun isMetadataTypeLabel(value: String): Boolean {
         val normalized = Normalizer.normalize(value.trim().lowercase(Locale.ROOT), Normalizer.Form.NFD)
             .replace(Regex("\\p{M}+"), "")
@@ -2169,7 +2502,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         )
     }
 
-    /** La portada de mayor tamaño disponible en cualquiera de los esquemas de thumbnail. */
     private fun artworkOf(renderer: JsonObject): String? {
         data class Candidate(val url: String, val area: Long, val order: Int)
         val candidates = mutableListOf<Candidate>()
@@ -2188,10 +2520,10 @@ class YoutubeResolver(private val sessions: SessionStore) {
                         candidates += Candidate(if (url.startsWith("//")) "https:$url" else url, width * height, order++)
                     }
                     element.forEach { (key, child) ->
-                        // Las URLs de navegación no son imágenes; no recorrerlas.
                         if (key != "navigationEndpoint" && key != "watchEndpoint") collect(child, depth + 1)
                     }
                 }
+
                 is JsonArray -> element.forEach { collect(it, depth + 1) }
                 else -> Unit
             }
@@ -2200,20 +2532,12 @@ class YoutubeResolver(private val sessions: SessionStore) {
         val thumbnailRoots = listOf("thumbnail", "thumbnails", "thumbnailRenderer", "thumbnailDetails")
             .mapNotNull(renderer::get)
         thumbnailRoots.forEach { collect(it, 0) }
-        // Algunas respuestas colocan thumbnails directamente al nivel del renderer.
         if (candidates.isEmpty()) renderer["thumbnail"]?.let { collect(it, 0) }
         return candidates.maxWithOrNull(
             compareBy<Candidate> { it.area }.thenBy { it.order }.thenBy { it.url.length },
         )?.url
     }
 
-    /**
-     * La duración que YouTube pone en la columna fija de una pista.
-     *
-     * Sobre todo aparece en las fichas de álbum y de lista: la segunda
-     * columna solo lleva el artista, y los minutos quedan a la derecha en
-     * `musicResponsiveListItemFixedColumnRenderer`.
-     */
     private fun fixedDurationOf(renderer: JsonObject): Long? {
         val fixed = renderer["fixedColumns"] as? JsonArray ?: return null
         for (column in fixed) {
@@ -2235,7 +2559,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return null
     }
 
-    /** Convierte "5:55" o "1:02:03" en milisegundos. */
     private fun parseDuration(text: String): Long? {
         if (!DURATION.matches(text)) return null
         var seconds = 0L
@@ -2245,7 +2568,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return seconds * 1_000L
     }
 
-    /** Mantiene la caché de búsquedas en un tamaño razonable. */
     private fun trimSearchCache() {
         if (searchCache.size <= MAX_SEARCH_CACHE) return
         searchCache.entries
@@ -2254,7 +2576,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
             .forEach { searchCache.remove(it.key) }
     }
 
-    /** Mantiene la caché de catálogos en un tamaño razonable. */
     private fun trimCatalogCache() {
         if (catalogCache.size <= MAX_SEARCH_CACHE) return
         catalogCache.entries
@@ -2263,7 +2584,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
             .forEach { catalogCache.remove(it.key) }
     }
 
-    /** Mantiene la caché de colecciones en un tamaño razonable. */
     private fun trimCollectionCache() {
         if (collectionCache.size <= MAX_SEARCH_CACHE) return
         collectionCache.entries
@@ -2272,15 +2592,6 @@ class YoutubeResolver(private val sessions: SessionStore) {
             .forEach { collectionCache.remove(it.key) }
     }
 
-    /**
-     * La sesión activa, aplicada al motor de InnerTube.
-     *
-     * La llama el gestor de cuentas después de guardar un alta, un cambio de
-     * canal o un cierre de sesión. Las cachés se tiran aquí mismo: una
-     * resolución o una búsqueda hecha con la cuenta anterior no vale para la
-     * nueva, aunque la cookie sea la misma (dos canales de la misma cuenta
-     * responden cosas distintas).
-     */
     fun onSessionChanged(session: YoutubeSession? = sessions.activeYoutubeSession()) {
         applySessionSnapshot(session)
         clearSessionCaches()
@@ -2299,17 +2610,14 @@ class YoutubeResolver(private val sessions: SessionStore) {
 
     private fun clearSessionCaches() {
         cache.clear()
+        videoUnavailableCache.clear()
+        inFlightAudioResolves.clear()
+        inFlightVideoResolves.clear()
         searchCache.clear()
         catalogCache.clear()
         collectionCache.clear()
     }
 
-    /**
-     * Aplica la sesión si ha cambiado y asegura un visitante.
-     *
-     * El visitante es lo único que InnerTube necesita sin cuenta; se pide una
-     * vez y se conserva hasta que una sesión nueva lo reemplace.
-     */
     private suspend fun ensureSession(): YoutubeSession? {
         val session = sessions.activeYoutubeSession()
         if (session?.cacheKey != appliedSessionKey) {
@@ -2326,67 +2634,135 @@ class YoutubeResolver(private val sessions: SessionStore) {
         return session
     }
 
-    /**
-     * Extrae el audio y reintenta con otros clientes si el CDN rechaza la URL.
-     *
-     * Algunos perfiles devuelven una URL firmada que el CDN luego rechaza.
-     * Cuando pasa, se excluye ese cliente y se vuelve a pedir; InnerTubeX
-     * elige entonces el siguiente perfil disponible.
-     */
-    private suspend fun extractWithRetries(videoId: String): ExtractedStream {
+    private data class ExtractionOutcome(
+        val extracted: ExtractedStream? = null,
+        val cachedFallback: Resolved? = null,
+        val finalAudioUrl: String? = null,
+        val finalVideoUrl: String? = null,
+    )
+
+    private data class ProbedExtraction(
+        val stream: ExtractedStream,
+        val finalAudioUrl: String,
+        val finalVideoUrl: String?,
+    )
+
+    private suspend fun extractWithRetries(
+        videoId: String,
+        preferVideo: Boolean = false,
+        maxVideoHeight: Int? = null,
+        cachedAudioFallback: Resolved? = null,
+        allowAudioFallback: Boolean = true,
+        tokenRetried: Boolean = false,
+    ): ExtractionOutcome {
         var lastError: Throwable? = null
-        for (quality in listOf(AudioQuality.MP4, AudioQuality.AUTO)) {
-            val excluded = mutableSetOf<String>()
-            for (attempt in 0 until MAX_ATTEMPTS) {
-                val stream = try {
-                    extractor.extract(
-                        videoId = videoId,
-                        hints = ContentHints().withStreamCapabilities(
-                            allowHls = false,
-                            allowSabr = false,
-                            allowBoundedRange = true,
-                        ),
-                        excludedClients = excluded.toSet(),
-                        audioQuality = quality,
+        val startMs = System.currentTimeMillis()
+        if (preferVideo) {
+            ExtLog.i("YT video extract inicio id=$videoId maxHeight=$maxVideoHeight timeoutMs=$VIDEO_EXTRACT_TIMEOUT_MS")
+            warmUpPoToken()
+        }
+        val qualities = if (preferVideo) {
+            listOf(AudioQuality.AUTO)
+        } else {
+            listOf(AudioQuality.MP4)
+        }
+        val maxAttempts = if (preferVideo) 2 else MAX_ATTEMPTS
+        val timeoutMs = if (preferVideo) VIDEO_EXTRACT_TIMEOUT_MS else AUDIO_EXTRACT_TIMEOUT_MS
+
+        val candidate = withTimeoutOrNull(timeoutMs) {
+            attemptExtract(
+                videoId = videoId,
+                preferVideo = preferVideo,
+                maxVideoHeight = if (preferVideo) maxVideoHeight else null,
+                qualities = qualities,
+                maxAttempts = maxAttempts,
+                onError = { error ->
+                    lastError = error
+                    ExtLog.w(
+                        "YT ${if (preferVideo) "video" else "audio"} error id=$videoId: " +
+                                "${error::class.simpleName}: ${error.message}",
                     )
-                } catch (error: StreamResolveException) {
-                    lastError = error
-                    val failed = error.diagnostics?.attempts
-                        ?.mapNotNull { it.profileId ?: it.clientName.takeIf(String::isNotBlank) }
-                        ?.toSet()
-                        .orEmpty()
-                    if (failed.isEmpty() || !excluded.addAll(failed)) break
-                    continue
-                } catch (error: Exception) {
-                    lastError = error
-                    break
-                }
+                },
+            )
+        }
 
-                if (stream == null) {
-                    lastError = ResolveException("no_stream", "YouTube no devolvió ningún flujo")
-                    break
-                }
-                if (stream.sabrBootstrap != null || stream.audioUrl.isBlank()) {
-                    lastError = ResolveException("sabr_only", "El flujo no es directo")
-                    break
-                }
+        if (candidate == null && lastError == null) {
+            lastError = ResolveException(
+                "extract_timeout",
+                "La extracción de ${if (preferVideo) "vídeo" else "audio"} agotó ${timeoutMs} ms",
+            )
+        }
 
-                if (probe(stream, cookie = sessions.cookieHeader(SessionStore.YOUTUBE))) {
-                    return stream
+        if (candidate != null) {
+            if (preferVideo) {
+                val cookie = sessions.cookieHeader(SessionStore.YOUTUBE)
+                val probeResult = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+                    probe(candidate.stream, cookie = cookie, preferVideo = true)
                 }
-
+                if (probeResult != null && probeResult.first != null) {
+                    ExtLog.i(
+                        "YT video resuelto y verificado id=$videoId cliente=${candidate.stream.clientName} " +
+                                "en ${System.currentTimeMillis() - startMs} ms",
+                    )
+                    return ExtractionOutcome(
+                        extracted = candidate.stream,
+                        finalAudioUrl = probeResult.first,
+                        finalVideoUrl = probeResult.second,
+                    )
+                }
                 lastError = ResolveException(
-                    "cdn_rejected",
-                    "El CDN rechazó el audio de ${stream.clientName}",
+                    "cdn_probe_timeout",
+                    "La prueba del CDN agotó ${PROBE_TIMEOUT_MS} ms para ${candidate.stream.clientName}",
                 )
-                val profile = stream.profileId.ifBlank { stream.clientName }
-                if (!excluded.add(profile)) break
-                ExtLog.w(
-                    "YT ${stream.clientName} devolvió una URL rechazada; " +
-                        "se prueba otro cliente (intento ${attempt + 1})",
+            } else {
+                return ExtractionOutcome(
+                    extracted = candidate.stream,
+                    finalAudioUrl = candidate.finalAudioUrl,
+                    finalVideoUrl = candidate.finalVideoUrl,
                 )
             }
         }
+
+        // Un rechazo típico de token (403/bot/cdn_rejected con WEB_REMIX)
+        // merece un único reintento con un PoToken fresco y cooldown.
+        if (!tokenRetried && isTokenRejection(lastError)) {
+            val visitor = innerTube.visitorData?.takeIf { it.isNotBlank() }
+            if (visitor != null && poTokens.refreshIfAllowed(visitor)) {
+                ExtLog.w(
+                    "YT token rechazado para $videoId; reintentando extracción una vez",
+                )
+                return extractWithRetries(
+                    videoId = videoId,
+                    preferVideo = preferVideo,
+                    maxVideoHeight = maxVideoHeight,
+                    cachedAudioFallback = cachedAudioFallback,
+                    allowAudioFallback = allowAudioFallback,
+                    tokenRetried = true,
+                )
+            }
+        }
+
+        if (preferVideo) {
+            val elapsedMs = System.currentTimeMillis() - startMs
+            val errSummary = lastError?.let { "${it::class.simpleName}: ${it.message}" }
+                ?: "timeout/sin candidato válido"
+            ExtLog.w(
+                "YT sin stream de vídeo válido para $videoId tras ${elapsedMs} ms " +
+                        "($errSummary); haciendo fallback a audio",
+            )
+            if (cachedAudioFallback != null) {
+                return ExtractionOutcome(cachedFallback = cachedAudioFallback)
+            }
+            if (!allowAudioFallback) {
+                throw lastError ?: ResolveException("no_video", "El video no tiene stream visual")
+            }
+            return extractWithRetries(
+                videoId,
+                preferVideo = false,
+                tokenRetried = tokenRetried,
+            )
+        }
+
         throw when (val error = lastError) {
             is ResolveException -> error
             is StreamResolveException -> ResolveException(
@@ -2402,33 +2778,221 @@ class YoutubeResolver(private val sessions: SessionStore) {
         }
     }
 
-    /**
-     * Pide unos pocos bytes al CDN para comprobar que la URL está viva.
-     *
-     * No vale con mirar solo el código de estado del extractor: una URL
-     * firmada puede seguir pareciendo válida y responder 403 al pedirla. Se
-     * usa el mismo cliente Ktor/OkHttp de InnerTubeX, que reutiliza conexiones
-     * y no se queda esperando como `HttpURLConnection` en algunos CDN.
-     */
-    private suspend fun probe(stream: ExtractedStream, cookie: String?): Boolean {
-        val started = System.currentTimeMillis()
-        val end = if (stream.useRangeChunks) {
-            maxOf(1L, stream.rangeChunkSizeBytes) - 1
-        } else {
-            1L
+    private fun isTokenRejection(error: Throwable?): Boolean {
+        if (error == null) return false
+        val reason = (error as? ResolveException)?.reason.orEmpty()
+        val details = buildString {
+            append(error.message.orEmpty())
+            var cause = error.cause
+            var depth = 0
+            while (cause != null && depth < 4) {
+                append(' ')
+                append(cause.message.orEmpty())
+                cause = cause.cause
+                depth++
+            }
         }
-        return try {
-            val response = http.get(stream.audioUrl) {
-                stream.headers.forEach { (key, value) -> header(key, value) }
-                header("Range", "bytes=0-$end")
-                header("Accept-Encoding", "identity")
-                if (!cookie.isNullOrBlank()) header("Cookie", cookie)
+        val haystack = "$reason $details".lowercase()
+        if (haystack.contains("cdn_rejected") && haystack.contains("web_remix")) return true
+        return haystack.contains("403") ||
+                haystack.contains("forbidden") ||
+                haystack.contains("sign_in") ||
+                haystack.contains("login_required") ||
+                haystack.contains("bot_detected") ||
+                haystack.contains("botguard") ||
+                haystack.contains("not a bot") ||
+                haystack.contains("po_token") ||
+                haystack.contains("potoken")
+    }
+
+    private suspend fun attemptExtract(
+        videoId: String,
+        preferVideo: Boolean,
+        maxVideoHeight: Int?,
+        qualities: List<AudioQuality>,
+        maxAttempts: Int,
+        onError: (Throwable) -> Unit,
+    ): ProbedExtraction? {
+        for (quality in qualities) {
+            val excluded = mutableSetOf<String>()
+            for (attempt in 0 until maxAttempts) {
+                currentCoroutineContext().ensureActive()
+
+                val stream = try {
+                    extractor.extract(
+                        videoId = videoId,
+                        hints = ContentHints(
+                            wantVideo = preferVideo,
+                            maxVideoHeight = if (preferVideo) maxVideoHeight else null,
+                        ).withStreamCapabilities(
+                            allowHls = preferVideo,
+                            allowSabr = false,
+                            allowBoundedRange = true,
+                        ),
+                        excludedClients = excluded.toSet(),
+                        audioQuality = quality,
+                    )
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: StreamResolveException) {
+                    onError(error)
+                    if (preferVideo) {
+                        ExtLog.w("YT video StreamResolveException (${error.reason}): ${error.message}")
+                        error.diagnostics?.attempts?.forEach { diagAttempt ->
+                            ExtLog.w(
+                                "YT diag ${diagAttempt.clientName}/${diagAttempt.profileId}: ${diagAttempt.outcome}",
+                            )
+                        }
+                    }
+                    // Si la causa fue QuickJsException/cipher, no repetir la misma ronda en cada cliente
+                    val msg = error.message.orEmpty()
+                    if (msg.contains("QuickJsException", ignoreCase = true)) {
+                        break
+                    }
+                    val failed = error.diagnostics?.attempts
+                        ?.mapNotNull { it.profileId ?: it.clientName.takeIf(String::isNotBlank) }
+                        ?.toSet()
+                        .orEmpty()
+                    if (failed.isEmpty() || !excluded.addAll(failed)) break
+                    continue
+                } catch (error: Exception) {
+                    onError(error)
+                    break
+                }
+
+                if (stream == null) {
+                    onError(ResolveException("no_stream", "YouTube no devolvió ningún flujo"))
+                    break
+                }
+                if (stream.sabrBootstrap != null || stream.audioUrl.isBlank()) {
+                    onError(ResolveException("sabr_only", "El flujo no es directo"))
+                    break
+                }
+
+                if (preferVideo) {
+                    if (stream.videoUrl.isNullOrBlank()) {
+                        onError(
+                            ResolveException(
+                                "no_video_url",
+                                "${stream.clientName} no devolvió videoUrl",
+                            ),
+                        )
+                        val profile = stream.profileId.ifBlank { stream.clientName }
+                        if (!excluded.add(profile)) break
+                        continue
+                    }
+                    return ProbedExtraction(stream, stream.audioUrl, stream.videoUrl)
+                }
+
+                val cookie = sessions.cookieHeader(SessionStore.YOUTUBE)
+                val probeResult = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+                    probe(stream, cookie = cookie, preferVideo = false)
+                }
+                val finalAudioUrl = probeResult?.first
+                if (finalAudioUrl != null) {
+                    return ProbedExtraction(stream, finalAudioUrl, null)
+                }
+
+                onError(
+                    ResolveException(
+                        "cdn_rejected",
+                        "El CDN rechazó o agotó ${PROBE_TIMEOUT_MS} ms para ${stream.clientName}",
+                    ),
+                )
+                val profile = stream.profileId.ifBlank { stream.clientName }
+                if (!excluded.add(profile)) break
+                ExtLog.w(
+                    "YT ${stream.clientName} devolvió una URL rechazada; " +
+                            "se prueba otro cliente (intento ${attempt + 1})",
+                )
+            }
+        }
+        return null
+    }
+
+    private suspend fun probe(
+        stream: ExtractedStream,
+        cookie: String?,
+        preferVideo: Boolean = false,
+    ): Pair<String?, String?> = coroutineScope {
+        val videoUrl = stream.videoUrl?.takeIf { it.isNotBlank() }
+        if (preferVideo && videoUrl == null) {
+            ExtLog.w("YT ${stream.clientName} no devolvió videoUrl; se prueba otro cliente")
+            return@coroutineScope null to null
+        }
+        val audioDeferred = async { probeUrl(stream.audioUrl, stream, cookie) }
+        val videoDeferred = if (preferVideo && videoUrl != null && videoUrl != stream.audioUrl) {
+            async { probeUrl(videoUrl, stream, cookie) }
+        } else {
+            null
+        }
+        val audioFinal = audioDeferred.await()
+        val videoFinal = if (videoDeferred != null) {
+            videoDeferred.await()
+        } else {
+            videoUrl
+        }
+        if (audioFinal == null || (videoDeferred != null && videoFinal == null)) {
+            null to null
+        } else {
+            audioFinal to videoFinal
+        }
+    }
+
+    private suspend fun probeUrl(
+        targetUrl: String,
+        stream: ExtractedStream,
+        cookie: String?,
+    ): String? {
+        val started = System.currentTimeMillis()
+        val end = 1L
+        var currentUrl = targetUrl
+        for (hop in 0..MAX_PROBE_REDIRECTS) {
+            val response = try {
+                http.get(currentUrl) {
+                    stream.headers.forEach { (key, value) -> header(key, value) }
+                    header("Range", "bytes=0-$end")
+                    header("Accept-Encoding", "identity")
+                    if (!cookie.isNullOrBlank()) header("Cookie", cookie)
+                }
+            } catch (error: Exception) {
+                ExtLog.w(
+                    "YT la prueba del CDN falló tras ${System.currentTimeMillis() - started} ms: " +
+                            error.message,
+                )
+                return null
             }
             val status = response.status.value
+            if (status in 300..399) {
+                val location = response.headers["Location"]
+                response.bodyAsChannel().cancel()
+                if (location.isNullOrBlank()) {
+                    ExtLog.w(
+                        "YT el CDN respondió $status sin Location al probar ${stream.clientName}",
+                    )
+                    return null
+                }
+                val nextUrl = runCatching {
+                    java.net.URI(currentUrl).resolve(location).toString()
+                }.getOrNull()
+                if (nextUrl.isNullOrBlank() || nextUrl == currentUrl) {
+                    ExtLog.w(
+                        "YT el CDN respondió $status con redirección no resoluble al probar " +
+                                "${stream.clientName}",
+                    )
+                    return null
+                }
+                ExtLog.w(
+                    "YT el CDN redirigió $status al probar ${stream.clientName}; " +
+                            "siguiendo redirección (${hop + 1}/$MAX_PROBE_REDIRECTS)",
+                )
+                currentUrl = nextUrl
+                continue
+            }
             if (status !in 200..299) {
                 ExtLog.w("YT el CDN respondió $status al probar ${stream.clientName}")
                 response.bodyAsChannel().cancel()
-                return false
+                return null
             }
             val channel = response.bodyAsChannel()
             val buffer = ByteArray(1)
@@ -2439,81 +3003,58 @@ class YoutubeResolver(private val sessions: SessionStore) {
             }
             ExtLog.i(
                 "YT prueba CDN ${stream.clientName}: $status, $read byte(s) " +
-                    "en ${System.currentTimeMillis() - started} ms",
+                        "en ${System.currentTimeMillis() - started} ms",
             )
-            read > 0
-        } catch (error: Exception) {
-            ExtLog.w(
-                "YT la prueba del CDN falló tras ${System.currentTimeMillis() - started} ms: " +
-                    error.message,
-            )
-            false
+            return if (read > 0) currentUrl else null
         }
+        ExtLog.w(
+            "YT el CDN superó $MAX_PROBE_REDIRECTS redirecciones al probar ${stream.clientName}",
+        )
+        return null
     }
 
-    /** Cierra el cliente HTTP cuando el servicio de extensiones termina. */
     fun close() {
+        bgScope.cancel()
         runCatching { http.close() }
         clearSessionCaches()
     }
 
     private companion object {
         const val MUSIC_ORIGIN = "https://music.youtube.com"
-        const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36"
-
-        /** Marca de caché cuando no hay ninguna cuenta activa. */
+        const val USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36"
         const val ANONYMOUS_SESSION = "anon"
-
-        /** Solo identificadores de vídeo de YouTube. */
         val VIDEO_ID = Regex("^[A-Za-z0-9_-]{11}$")
-
-        /** Una duración de pista: "5:55" o "1:02:03". */
         val DURATION = Regex("^\\d{1,2}(:\\d{2}){1,2}$")
-
-        /** "1.8M plays", "313M de vistas" y equivalentes. */
         val PLAY_COUNT = Regex(
             "^[\\d.,]+\\s*[KMB]?\\s*(de\\s+)?(plays|reproducciones|views|vistas|oyentes|visualizaciones)\\b.*$",
             RegexOption.IGNORE_CASE,
         )
-
-        /** Etiquetas de tipo que no son el artista. */
         val TYPE_LABELS = setOf(
             "song", "video", "album", "artist", "playlist", "single", "episode",
             "cancion", "canciones", "artista", "lista de reproduccion",
             "musique", "chanson", "lied",
         )
-
-        /** Cuántas veces se reintenta con clientes distintos. */
-        const val MAX_ATTEMPTS = 4
-
-        /** Cuánto se reutiliza una resolución antes de volver a pedirla. */
+        const val MAX_ATTEMPTS = 2
+        const val AUDIO_EXTRACT_TIMEOUT_MS = 18_000L
         const val CACHE_MS = 10 * 60 * 1_000L
-
-        /** Cuánto se reutiliza una búsqueda. */
+        const val VIDEO_UNAVAILABLE_CACHE_MS = 2 * 60 * 1_000L
+        const val VIDEO_EXTRACT_TIMEOUT_MS = 30_000L
+        const val PROBE_TIMEOUT_MS = 5_000L
+        const val MAX_PROBE_REDIRECTS = 3
         const val SEARCH_CACHE_MS = 5 * 60 * 1_000L
-
-        /** Filtros de YouTube Music para el resto del catálogo. */
         const val ALBUM_FILTER = "EgWKAQIYAWoMEA4QChADEAQQCRAF"
         const val PLAYLIST_FILTER = "EgWKAQIoAWoMEA4QChADEAQQCRAF"
         const val ARTIST_FILTER = "EgWKAQIgAWoMEA4QChADEAQQCRAF"
-
-        /** Cuántas búsquedas se guardan como máximo. */
         const val MAX_SEARCH_CACHE = 24
-
-        /** Cuántas estanterías y tarjetas se aceptan del Inicio. */
         const val MAX_HOME_SHELVES = 24
         const val MAX_HOME_ITEMS = 30
         const val MAX_LIBRARY_PAGES = 5
-
-        /** Las páginas que completan el Inicio personalizado. */
         const val HOME_NEW_RELEASES = "FEmusic_new_releases"
         const val HOME_CHARTS = "FEmusic_charts"
         const val HOME_EXPLORE = "FEmusic_explore"
-
-        /** Cuántas sugerencias de texto se devuelven. */
         const val MAX_SUGGESTIONS = 10
-
-        /** El máximo de JSON de búsqueda que se acepta. */
         const val MAX_SEARCH_BYTES = 4 * 1024 * 1024
+        const val RADIO_PARAMS = "wAEB8gECeAE%3D"
     }
 }

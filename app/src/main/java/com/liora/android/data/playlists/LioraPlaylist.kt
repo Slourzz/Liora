@@ -2,7 +2,9 @@ package com.liora.android.data.playlists
 
 import android.net.Uri
 import com.liora.android.data.model.Song
+import com.liora.android.data.downloads.*
 import com.liora.android.extensions.model.ProviderTrack
+import com.liora.android.extensions.model.providerTrackSongId
 import java.util.UUID
 
 /**
@@ -38,6 +40,18 @@ data class PlaylistTrack(
         "local:${normalizedKey(title)}|${normalizedKey(artist)}"
     }
 
+    /** Convierte esta entrada en un objeto Song para resolver metadatos y portadas. */
+    fun asSong(): com.liora.android.data.model.Song = com.liora.android.data.model.Song(
+        id = providerTrackSongId(trackId),
+        title = title,
+        artist = artist,
+        album = album,
+        duration = durationMs,
+        contentUri = localUri?.let(android.net.Uri::parse) ?: android.net.Uri.EMPTY,
+        albumArtUri = artworkUrl?.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse),
+        folder = "",
+    )
+
     /** La pista del proveedor, si esta entrada vino del catálogo. */
     fun asProviderTrack(): ProviderTrack? {
         if (providerId.isBlank() || trackId.isBlank()) return null
@@ -51,6 +65,20 @@ data class PlaylistTrack(
             providerId = providerId,
             remoteSetVideoId = remoteSetVideoId,
         )
+    }
+
+    /** ¿Esta pista de la playlist ya está descargada? */
+    fun isMarkedDownloaded(
+        downloadedKeys: Set<String>,
+        downloadedUriByKey: Map<String, String> = emptyMap(),
+    ): Boolean {
+        if (localUri != null) return true
+        val prov = asProviderTrack()
+        if (prov != null && (prov.keys().any { it in downloadedKeys || it in downloadedUriByKey })) return true
+        val keys = com.liora.android.data.downloads.downloadKeys(providerId, trackId, title, artist, album)
+        if (keys.any { it in downloadedKeys || it in downloadedUriByKey }) return true
+        val songKey = "song:" + com.liora.android.data.downloads.normalized(title, artist)
+        return songKey in downloadedKeys || songKey in downloadedUriByKey
     }
 
     companion object {
@@ -103,10 +131,24 @@ data class LioraPlaylist(
     val privacyStatus: String = "PRIVATE",
     val description: String = "",
 ) {
-    /** La portada elegida o, si no hay, la de la primera canción. */
+    /**
+     * Portadas para la carátula automática, en orden de adición.
+     *
+     * Se ordena por [PlaylistTrack.addedAt] para que reordenar las canciones no
+     * cambie la portada generada. La UI decide si usa una sola imagen (1-3
+     * pistas) o un mosaico 2x2 (4 o más).
+     */
+    val autoCoverUrls: List<String?>
+        get() = tracks.sortedBy { it.addedAt }.map { it.artworkUrl }
+
+    /** Portadas automáticas solo si el usuario no eligió una portada propia. */
+    val generatedCoverUrls: List<String?>
+        get() = if (coverPath.isNullOrBlank()) autoCoverUrls else emptyList()
+
+    /** La portada elegida o, si no hay, la de la primera canción añadida. */
     val coverUrl: String?
         get() = coverPath?.takeIf { it.isNotBlank() }
-            ?: tracks.firstOrNull()?.artworkUrl?.takeIf { it.isNotBlank() }
+            ?: autoCoverUrls.firstOrNull()?.takeIf { it.isNotBlank() }
 
     /** La línea corta que resume la lista. */
     val subtitle: String

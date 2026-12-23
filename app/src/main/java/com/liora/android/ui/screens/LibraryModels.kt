@@ -1,5 +1,6 @@
 package com.liora.android.ui.screens
 
+import androidx.compose.runtime.Immutable
 import com.liora.android.data.downloads.DownloadedCollection
 import com.liora.android.data.model.Song
 import com.liora.android.extensions.model.ProviderTrack
@@ -18,6 +19,7 @@ internal enum class LibraryReleaseKind(val label: String) {
  * guardada de un álbum. Los tres caminos se reducen aquí para que la pantalla
  * de detalle no tenga que saber de dónde salió cada fila.
  */
+@Immutable
 internal data class LibraryTrackItem(
     val key: String,
     val title: String,
@@ -39,6 +41,7 @@ internal data class LibraryTrackItem(
 }
 
 /** Un álbum, sencillo o lista guardada en la Biblioteca. */
+@Immutable
 internal data class LibraryReleaseItem(
     val key: String,
     val title: String,
@@ -69,6 +72,7 @@ internal data class LibraryReleaseItem(
 }
 
 /** Un artista reunido a partir de sus fichas en la Biblioteca. */
+@Immutable
 internal data class LibraryArtistItem(
     val name: String,
     val artworkUrl: String?,

@@ -93,7 +93,7 @@ fun ProviderTrack.downloadKey(): String =
 
 /** ¿Esta pista ya está descargada, según las claves que conoce la app? */
 fun ProviderTrack.isMarkedDownloaded(downloadedKeys: Set<String>): Boolean =
-    keys().any { it in downloadedKeys }
+    keys().any { it in downloadedKeys } || ("song:" + normalized(title, artist)) in downloadedKeys
 
 /** Todas las claves que identifican esta pista. */
 fun ProviderTrack.keys(): Set<String> = downloadKeys(
@@ -146,7 +146,7 @@ private fun trackIdKey(id: String): String = "track:$id"
  * Minúsculas, sin acentos y sin signos: «Final Feelings» y «final feelings!»
  * se reconocen como la misma canción.
  */
-private fun normalized(vararg parts: String): String = parts
+internal fun normalized(vararg parts: String): String = parts
     .joinToString("|") { part ->
         Normalizer.normalize(part.trim(), Normalizer.Form.NFD)
             .replace(marksRegex, "")

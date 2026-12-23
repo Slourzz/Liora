@@ -1,11 +1,14 @@
 package com.liora.android.ui.screens
 
+import androidx.compose.animation.core.EaseInOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,46 +27,42 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,36 +70,113 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liora.android.R
-import com.liora.android.data.model.Song
 import com.liora.android.data.model.PlaybackHistoryEntry
+import com.liora.android.data.model.Song
 import com.liora.android.extensions.model.ProviderHomeItem
 import com.liora.android.extensions.model.ProviderHomeShelf
 import com.liora.android.extensions.model.ProviderTrack
 import com.liora.android.ui.components.DownloadProgressRing
 import com.liora.android.ui.components.HomeArtworkTracker
-import com.liora.android.ui.components.LioraGlassPill
 import com.liora.android.ui.components.HomeFeedMoreSkeleton
 import com.liora.android.ui.components.HomeSkeleton
+import com.liora.android.ui.components.LioraGlassMenu
+import com.liora.android.ui.components.LioraGlassMenuItem
+import com.liora.android.ui.components.LioraGlassPill
+import com.liora.android.ui.launch.LocalLaunchIntro
+import com.liora.android.ui.launch.ReportLaunchHomeComposed
+import com.liora.android.ui.launch.feedReveal
+import com.liora.android.ui.launch.launchMarkTarget
+import com.liora.android.ui.launch.launchSkeletonFade
 import com.liora.android.ui.components.LocalHomeArtworkTracker
+import com.liora.android.ui.components.LocalLioraGlassMode
 import com.liora.android.ui.components.LocalShimmerMotionEnabled
+import com.liora.android.ui.components.SmartArtwork
 import com.liora.android.ui.components.SongArtworkBox
 import com.liora.android.ui.components.TopFadeBlur
-import com.liora.android.ui.components.SmartArtwork
 import com.liora.android.ui.components.glassSource
+import com.liora.android.ui.components.lioraMenuAnchor
 import com.liora.android.ui.viewmodel.MusicViewModel
 import com.liora.android.ui.viewmodel.ProviderBrowsePage
+import com.liora.android.ui.viewmodel.ProviderOrigin
 import com.liora.android.ui.viewmodel.UiState
 import com.styropyr0.prismal.sources.PrismalGlassLayer
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazePerformanceMode
+import dev.chrisbanes.haze.HazeProgressive
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.Calendar
+import com.liora.android.ui.components.LioraIcons
+
+private val HomePureBlack = Color(0xFF000000)
+
+private data class HomeColors(
+    val background: Color,
+    val primaryText: Color,
+    val secondaryText: Color,
+    val hairlineBorder: Color,
+    val divider: Color,
+    val avatarBackground: Color,
+    val avatarBorder: Color,
+    val chevronTint: Color,
+)
+
+@Composable
+private fun rememberHomeColors(): HomeColors {
+    val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.background.luminance() < 0.5f
+    return remember(isDark, scheme) {
+        if (isDark) {
+            HomeColors(
+                background = HomePureBlack,
+                primaryText = Color.White,
+                secondaryText = Color.White.copy(alpha = 0.56f),
+                hairlineBorder = Color.White.copy(alpha = 0.11f),
+                divider = Color.White.copy(alpha = 0.08f),
+                avatarBackground = Color(0xFF1A1A1D),
+                avatarBorder = Color.White.copy(alpha = 0.28f),
+                chevronTint = Color.White.copy(alpha = 0.42f),
+            )
+        } else {
+            HomeColors(
+                background = scheme.background,
+                primaryText = scheme.onBackground,
+                secondaryText = scheme.onSurfaceVariant,
+                hairlineBorder = Color.Black.copy(alpha = 0.09f),
+                divider = Color.Black.copy(alpha = 0.08f),
+                avatarBackground = scheme.surfaceVariant,
+                avatarBorder = scheme.outline.copy(alpha = 0.32f),
+                chevronTint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+            )
+        }
+    }
+}
+
+private val HeroBlurHeight = 136.dp
+private val HeroBlurMax = 24.dp
+private const val HeroHeadFadeEnd = 0.45f
+private const val HeroFadeStops = 8
+private val HeroBottomMask = Brush.verticalGradient(
+    colorStops = Array(HeroFadeStops + 1) { index ->
+        val t = index / HeroFadeStops.toFloat()
+        val position = HeroHeadFadeEnd * t
+        position to Color.Black.copy(alpha = EaseInOut.transform(t))
+    },
+)
+
+private data class AlbumGroup(
+    val album: String,
+    val songs: List<Song>,
+)
+
+private fun emptyAlbumGroups(): List<AlbumGroup> = emptyList()
 
 /**
  * La pantalla de inicio.
- *
- * Inicio comparte con Biblioteca una cabecera editorial de título grande y
- * acciones circulares. El contenido prioriza escuchas recientes y accesos
- * rápidos compactos, antes de las estanterías de música.
  */
 @Composable
 fun HomeScreen(
@@ -114,19 +190,21 @@ fun HomeScreen(
     collapseConnection: androidx.compose.ui.input.nestedscroll.NestedScrollConnection,
     onOpenSearch: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
+    pixelStyle: Boolean = false,
 ) {
     val view = androidx.compose.ui.platform.LocalView.current
+    val colors = rememberHomeColors()
+    ReportLaunchHomeComposed()
 
-    // Integración correcta de PerformanceMetricsState para Compose en HomeScreen
     androidx.compose.runtime.DisposableEffect(view) {
-        val metricsStateHolder = androidx.metrics.performance.PerformanceMetricsState.getHolderForHierarchy(view)
-
+        val metricsStateHolder =
+            androidx.metrics.performance.PerformanceMetricsState.getHolderForHierarchy(view)
         metricsStateHolder.state?.putState("CurrentScreen", "HomeScreen")
-
         onDispose {
             metricsStateHolder.state?.removeState("CurrentScreen")
         }
     }
+
     val uiState by viewModel.uiState.collectAsState()
     val currentSong by viewModel.currentSong.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
@@ -137,20 +215,30 @@ fun HomeScreen(
     val providerHomeLoadingMore by viewModel.homeLoadingMore.collectAsState()
     val providerCollection by viewModel.providerCollection.collectAsState()
     val homeBrowse by viewModel.homeBrowse.collectAsState()
+    val openArtistPage by viewModel.openArtistPage.collectAsState()
+    val artistDiscography by viewModel.artistDiscography.collectAsState()
+    val downloadProgress by viewModel.downloadProgress.collectAsState()
+    val downloadedKeys by viewModel.downloadedKeys.collectAsState()
 
-    // Las fichas de colección y de navegación viven encima del Inicio: el
-    // gesto de volver cierra primero la colección y después la ficha.
     androidx.activity.compose.BackHandler(
-        enabled = providerCollection != null || homeBrowse != null,
+        enabled = providerCollection?.origin == ProviderOrigin.HOME ||
+            homeBrowse != null ||
+            openArtistPage != null,
     ) {
         when {
-            providerCollection != null -> viewModel.closeProviderCollection()
+            providerCollection?.origin == ProviderOrigin.HOME -> viewModel.closeProviderCollection()
+            artistDiscography -> viewModel.setArtistDiscography(false)
+            openArtistPage != null -> viewModel.closeArtistPage()
             else -> viewModel.closeHomeBrowse()
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        val openCollection = providerCollection
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
+        val openCollection = providerCollection?.takeIf { it.origin == ProviderOrigin.HOME }
         if (openCollection != null) {
             ProviderCollectionRoute(
                 page = openCollection,
@@ -159,6 +247,7 @@ fun HomeScreen(
                 liquidGlass = liquidGlass,
                 backdrop = backdrop,
                 hazeState = hazeState,
+                collapseConnection = collapseConnection,
             )
             return
         }
@@ -167,6 +256,7 @@ fun HomeScreen(
         if (browsePage != null) {
             ProviderBrowseScreen(
                 page = browsePage,
+                colors = colors,
                 bottomPadding = bottomPadding,
                 liquidGlass = liquidGlass,
                 backdrop = backdrop,
@@ -177,22 +267,48 @@ fun HomeScreen(
             return
         }
 
-        when {
-            !hasPermission -> Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState),
-            ) {
-                PermissionPrompt(
-                    onRequestPermissions = onRequestPermissions,
-                    modifier = Modifier.align(Alignment.Center),
+        val selectedArtist = openArtistPage
+        if (selectedArtist != null) {
+            if (artistDiscography) {
+                ArtistDiscographyScreen(
+                    data = selectedArtist,
+                    bottomPadding = bottomPadding,
+                    liquidGlass = liquidGlass,
+                    backdrop = backdrop,
+                    hazeState = hazeState,
+                    onBack = { viewModel.setArtistDiscography(false) },
+                    onOpenCollection = {
+                        viewModel.openProviderCollection(it, ProviderOrigin.HOME)
+                    },
+                )
+            } else {
+                ArtistProfileScreen(
+                    data = selectedArtist,
+                    bottomPadding = bottomPadding,
+                    downloading = downloadProgress,
+                    downloaded = downloadedKeys,
+                    liquidGlass = liquidGlass,
+                    backdrop = backdrop,
+                    hazeState = hazeState,
+                    onBack = { viewModel.closeArtistPage() },
+                    onOpenDiscography = { viewModel.setArtistDiscography(true) },
+                    onOpenCollection = {
+                        viewModel.openProviderCollection(it, ProviderOrigin.HOME)
+                    },
+                    onPlay = { viewModel.playProviderTrack(it) },
+                    onDownload = { viewModel.downloadProviderTrack(it) },
+                    onAddToQueue = viewModel::addProviderTrackToQueue,
+                    onPlayNext = viewModel::playProviderTrackNext,
                 )
             }
+            return
+        }
 
-            else -> when (val state = uiState) {
+        when (val state = uiState) {
                 is UiState.Loading -> Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .background(colors.background)
                         .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState),
                 ) {
                     HomeSkeleton(
@@ -208,38 +324,66 @@ fun HomeScreen(
                     modifier = Modifier.align(Alignment.Center),
                 )
 
-                is UiState.Success -> HomeContent(
-                    viewModel = viewModel,
-                    songs = state.songs,
-                    currentSong = currentSong,
-                    isPlaying = isPlaying,
-                    playbackHistory = playbackHistory,
-                    avatarUri = avatarUri,
-                    onOpenAccount = viewModel::startYoutubeSignIn,
-                    backdropFrozen = false,
-                    liquidGlass = liquidGlass,
-                    backdrop = backdrop,
-                    hazeState = hazeState,
-                    onOpenDownloads = onOpenDownloads,
-                    onPlay = viewModel::playSong,
-                    providerShelves = providerShelves,
-                    providerLoading = providerHomeLoading,
-                    providerLoadingMore = providerHomeLoadingMore,
-                    onOpenProviderItem = viewModel::openHomeItem,
-                    onLoadMoreProvider = viewModel::loadMoreProviderHome,
-                    collapseConnection = collapseConnection,
-                    bottomPadding = bottomPadding,
-                )
+                is UiState.Success -> if (pixelStyle) {
+                    // El inicio Pixel también alimenta el Haze de la barra
+                    // inferior y del mini reproductor. Sin este `glassSource`
+                    // esas superficies no tienen nada que desenfocar y se ven
+                    // como un color plano.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colors.background)
+                            .glassSource(
+                                liquidGlass = liquidGlass,
+                                backdrop = backdrop,
+                                hazeState = hazeState,
+                            ),
+                    ) {
+                        PixelHomeContent(
+                            songs = state.songs,
+                            currentSong = currentSong,
+                            playbackHistory = playbackHistory,
+                            avatarUri = avatarUri,
+                            providerShelves = providerShelves,
+                            bottomPadding = bottomPadding,
+                            collapseConnection = collapseConnection,
+                            onOpenSearch = onOpenSearch,
+                            onOpenDownloads = onOpenDownloads,
+                            onOpenAccount = viewModel::startYoutubeSignIn,
+                            onPlay = viewModel::playSong,
+                            onPlayHistoryEntry = viewModel::playHistoryEntry,
+                            onOpenProviderItem = viewModel::openHomeItem,
+                        )
+                    }
+                } else {
+                    HomeContent(
+                        viewModel = viewModel,
+                        colors = colors,
+                        songs = state.songs,
+                        currentSong = currentSong,
+                        isPlaying = isPlaying,
+                        playbackHistory = playbackHistory,
+                        avatarUri = avatarUri,
+                        onOpenAccount = viewModel::startYoutubeSignIn,
+                        backdropFrozen = false,
+                        liquidGlass = liquidGlass,
+                        backdrop = backdrop,
+                        hazeState = hazeState,
+                        onOpenDownloads = onOpenDownloads,
+                        onPlay = viewModel::playSong,
+                        providerShelves = providerShelves,
+                        providerLoading = providerHomeLoading,
+                        providerLoadingMore = providerHomeLoadingMore,
+                        onOpenProviderItem = viewModel::openHomeItem,
+                        onLoadMoreProvider = viewModel::loadMoreProviderHome,
+                        collapseConnection = collapseConnection,
+                        bottomPadding = bottomPadding,
+                    )
+                }
             }
         }
-
     }
-}
 
-/**
- * Aísla el progreso de descargas de una colección del árbol de Home.
- * Estos flujos solo se observan mientras la ficha de colección está visible.
- */
 @Composable
 private fun ProviderCollectionRoute(
     page: com.liora.android.ui.viewmodel.ProviderCollectionPage,
@@ -248,6 +392,7 @@ private fun ProviderCollectionRoute(
     liquidGlass: Boolean,
     backdrop: PrismalGlassLayer,
     hazeState: HazeState,
+    collapseConnection: androidx.compose.ui.input.nestedscroll.NestedScrollConnection,
 ) {
     val downloading by viewModel.downloadProgress.collectAsState()
     val downloaded by viewModel.downloadedKeys.collectAsState()
@@ -269,32 +414,28 @@ private fun ProviderCollectionRoute(
     ProviderCollectionScreen(
         page = page,
         bottomPadding = bottomPadding,
+        collapseConnection = collapseConnection,
         downloading = downloading,
         downloaded = downloaded,
         liquidGlass = liquidGlass,
         backdrop = backdrop,
         hazeState = hazeState,
         onBack = { viewModel.closeProviderCollection() },
-        onRetry = { viewModel.openProviderCollection(page.collection) },
+        onRetry = { viewModel.openProviderCollection(page.collection, page.origin) },
         onPlay = playFromCollection,
         onDownload = { viewModel.downloadProviderTrack(it) },
         onDownloadCollection = { viewModel.downloadProviderCollection(page) },
         onAddToQueue = viewModel::addProviderTrackToQueue,
+        onSwipeToLike = viewModel::likeProviderTrack,
+        onDeleteCollection = { viewModel.deleteProviderCollection(page.collection) },
         onPlayNext = viewModel::playProviderTrackNext,
     )
 }
 
-/**
- * El contenido del inicio.
- *
- * La lista real se pinta siempre debajo de la plantilla de carga: así sus
- * tarjetas empiezan a buscar las portadas desde el primer momento. La
- * plantilla se retira cuando el catálogo está listo y no queda ninguna
- * portada pendiente de las que el Inicio tiene en pantalla.
- */
 @Composable
 private fun HomeContent(
     viewModel: MusicViewModel,
+    colors: HomeColors,
     songs: List<Song>,
     currentSong: Song?,
     isPlaying: Boolean,
@@ -317,6 +458,10 @@ private fun HomeContent(
 ) {
     val artworkTracker = remember { HomeArtworkTracker() }
     val listState = rememberLazyListState()
+    // Mientras la intro de arranque está en el aire, Inicio se queda en su
+    // esqueleto (ligero) y el contenido pesado se compone después de aterrizar.
+    val launchIntro = LocalLaunchIntro.current
+    val launchHold = launchIntro != null && launchIntro.plays && !launchIntro.done
     val topFadeAlpha by remember(listState) {
         derivedStateOf {
             if (listState.firstVisibleItemIndex > 0) {
@@ -332,9 +477,6 @@ private fun HomeContent(
     var dataReady by remember { mutableStateOf(false) }
     var revealed by remember { mutableStateOf(false) }
 
-    // Con la plantilla encima, la lista sigue componiendo sus tarjetas y
-    // registrando sus portadas. Se esperan dos fotogramas para que la página
-    // recién llegada y sus tarjetas lleguen a existir antes de decidir.
     LaunchedEffect(providerLoading, providerShelves.size) {
         if (providerLoading) {
             dataReady = false
@@ -349,26 +491,42 @@ private fun HomeContent(
         if (dataReady && artworkTracker.settled) revealed = true
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    LaunchedEffect(revealed, launchIntro) {
+        if (revealed && launchIntro != null) launchIntro.markHomeReady()
+    }
+
+    val showFeed = !launchHold && revealed
+    LaunchedEffect(showFeed, launchIntro) {
+        val intro = launchIntro
+        if (showFeed && intro != null && intro.plays) intro.playFeedReveal()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState),
+                .background(colors.background)
+                .glassSource(
+                    liquidGlass = liquidGlass,
+                    backdrop = backdrop,
+                    hazeState = hazeState,
+                    scrollableState = listState,
+                ),
         ) {
             CompositionLocalProvider(LocalHomeArtworkTracker provides artworkTracker) {
                 HomeFeed(
                     viewModel = viewModel,
+                    colors = colors,
                     listState = listState,
                     songs = songs,
                     currentSong = currentSong,
                     isPlaying = isPlaying,
                     playbackHistory = playbackHistory,
-                    avatarUri = avatarUri,
-                    onOpenAccount = onOpenAccount,
-                    onOpenDownloads = onOpenDownloads,
-                    liquidGlass = liquidGlass,
                     backdrop = backdrop,
-                    hazeState = hazeState,
                     onPlay = onPlay,
                     onPlayHistoryEntry = viewModel::playHistoryEntry,
                     providerShelves = providerShelves,
@@ -377,11 +535,16 @@ private fun HomeContent(
                     onLoadMoreProvider = onLoadMoreProvider,
                     collapseConnection = collapseConnection,
                     bottomPadding = bottomPadding,
-                    allowShimmerMotion = revealed && !backdropFrozen,
+                    // En modo cristal el brillo de carga obliga a regrabar el
+                    // fondo entero y a recomponer cada superficie Prismal en
+                    // cada fotograma; se queda quieto.
+                    allowShimmerMotion = revealed && !backdropFrozen && !liquidGlass,
                 )
             }
 
-            if (!revealed) {
+            if (launchHold || !revealed ||
+                (launchIntro != null && launchIntro.plays && !launchIntro.skeletonGone)
+            ) {
                 HomeSkeleton(
                     includeTopBar = true,
                     includeGreeting = false,
@@ -389,59 +552,82 @@ private fun HomeContent(
                     modifier = Modifier
                         .fillMaxSize()
                         .pointerInput(Unit) {
-                            // La plantilla tapa la página: nada de debajo debe
-                            // responder a un toque mientras siga en pantalla.
                             awaitPointerEventScope {
                                 while (true) {
                                     awaitPointerEvent().changes.forEach { it.consume() }
                                 }
                             }
-                        },
+                        }
+                        .launchSkeletonFade(),
                 )
             }
         }
 
-        // Efecto hermano de la fuente Haze: así nunca se captura a sí mismo.
         TopFadeBlur(
             hazeState = hazeState,
-            pageColor = MaterialTheme.colorScheme.background,
+            pageColor = colors.background,
             alpha = topFadeAlpha,
             modifier = Modifier.align(Alignment.TopCenter),
         )
-        HomeTopActionsPill(
+
+        HomeFloatingAvatarAction(
             viewModel = viewModel,
+            colors = colors,
             avatarUri = avatarUri,
             onOpenAccount = onOpenAccount,
             onOpenDownloads = onOpenDownloads,
-            liquidGlass = liquidGlass,
-            backdrop = backdrop,
-            hazeState = hazeState,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
-                .padding(top = 8.dp, end = 20.dp),
+                .padding(top = 11.dp, end = 20.dp),
         )
     }
 }
 
-/**
- * La lista perezosa del Inicio: cada sección es un elemento y sus carruseles
- * van dentro. Así el inicio no se dibuja entero cuando hay muchas canciones.
- */
+private fun PlaybackHistoryEntry.canonicalTrackKey(): String {
+    val normTitle = title.trim().lowercase()
+    val normArtist = artist.trim().lowercase()
+    if (normTitle.isNotEmpty() && normArtist.isNotEmpty()) {
+        return "track:$normTitle|$normArtist"
+    }
+    providerTrack?.let { return "provider:${it.providerId}:${it.id}" }
+    localSongId?.let { return "local:$it" }
+    return "entry:$key"
+}
+
+private fun PlaybackHistoryEntry.isVideoEntry(localSong: Song?): Boolean {
+    if (localSong != null) return false
+    val art = artworkUrl?.toString()?.lowercase().orEmpty()
+    if ("ytimg.com" in art || "youtube.com/vi/" in art) return true
+    val lowerTitle = title.lowercase()
+    return "(official video)" in lowerTitle ||
+            "(video oficial)" in lowerTitle ||
+            "(vídeo oficial)" in lowerTitle ||
+            "(music video)" in lowerTitle ||
+            "[official video]" in lowerTitle
+}
+
+@Composable
+private fun RevealItem(order: Int, content: @Composable () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .feedReveal(order),
+    ) {
+        content()
+    }
+}
+
 @Composable
 private fun HomeFeed(
     viewModel: MusicViewModel,
+    colors: HomeColors,
     listState: LazyListState,
     songs: List<Song>,
     currentSong: Song?,
     isPlaying: Boolean,
     playbackHistory: List<PlaybackHistoryEntry>,
-    avatarUri: String?,
-    onOpenAccount: () -> Unit,
-    onOpenDownloads: () -> Unit,
-    liquidGlass: Boolean,
     backdrop: PrismalGlassLayer,
-    hazeState: HazeState,
     onPlay: (Song) -> Unit,
     onPlayHistoryEntry: (PlaybackHistoryEntry) -> Unit,
     providerShelves: List<ProviderHomeShelf>,
@@ -455,40 +641,40 @@ private fun HomeFeed(
     val recent = remember(songs) { songs.take(20) }
     val songsById = remember(songs) { songs.associateBy { it.id } }
     val albums by produceState(
-        initialValue = emptyList<Map.Entry<String, List<Song>>>(),
+        initialValue = emptyAlbumGroups(),
         key1 = songs,
     ) {
         value = withContext(Dispatchers.Default) {
-            songs.groupBy { it.album }.entries.take(14).toList()
+            songs.groupBy { it.album }
+                .entries
+                .take(14)
+                .map { AlbumGroup(it.key, it.value) }
         }
     }
-    // La primera estantería de YouTube Music se funde con las canciones
-    // recientes: una local, una recomendada. Así el Inicio enseña las dos
-    // cosas en un solo carrusel y no como dos filas separadas.
-    val recommendationShelf = providerShelves.firstOrNull()
+
     val recordedRecents = remember(playbackHistory, songsById) {
         playbackHistory.asSequence()
             .filter { entry ->
                 entry.providerTrack != null || entry.localSongId?.let(songsById::containsKey) == true
             }
-            .take(8)
+            .distinctBy { it.canonicalTrackKey() }
+            .take(16)
             .map { entry -> HomeCarouselEntry.History(entry, entry.localSongId?.let(songsById::get)) }
             .toList()
     }
-    val hasListeningHistory = recordedRecents.isNotEmpty()
-    val mixedRecents = remember(recordedRecents, recent, recommendationShelf) {
-        if (hasListeningHistory) recordedRecents
-        else mixRecents(
-            songs = recent,
-            recommendations = recommendationShelf?.items.orEmpty(),
-            limit = 8,
-        )
-    }
-    var showQuickPickGrid by rememberSaveable { mutableStateOf(true) }
 
-    // Se mira el final cada vez que llega una página o termina una carga. Si
-    // una página trae pocas estanterías y la lista sigue cerca del final, se
-    // pide la siguiente en vez de quedarse a medias.
+    val videoShelves = remember(providerShelves) {
+        providerShelves.filter { it.isVideoShelf() }
+    }
+    val catalogShelves = remember(providerShelves) {
+        providerShelves.filterNot { it.isVideoShelf() }
+    }
+    val recommendationItems = catalogShelves.firstOrNull()?.items.orEmpty()
+
+    val localRecos = remember(recent) { recent.take(8) }
+    val libraryPreview = remember(recent) { recent.take(16) }
+    val extraCatalogShelves = remember(catalogShelves) { catalogShelves.drop(1) }
+
     val loadMore by rememberUpdatedState(onLoadMoreProvider)
     LaunchedEffect(listState, providerLoadingMore, providerShelves.size) {
         snapshotFlow {
@@ -504,148 +690,894 @@ private fun HomeFeed(
     CompositionLocalProvider(
         LocalShimmerMotionEnabled provides (allowShimmerMotion && !listState.isScrollInProgress),
     ) {
-    Box(modifier = Modifier.fillMaxSize()) {
-    LazyColumn(
-        state = listState,
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background),
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(collapseConnection),
+                contentPadding = PaddingValues(bottom = bottomPadding + 28.dp),
+            ) {
+                var revealOrder = 0
+                item("cabecera", contentType = "greeting_header") {
+                    HomeGreetingHeader(colors = colors)
+                }
+
+                if (songs.isEmpty() && providerShelves.isEmpty()) {
+                    val emptyOrder = revealOrder++
+                    item("vacio", contentType = "empty_state") {
+                        RevealItem(order = emptyOrder) {
+                            EmptyState(
+                                title = "Todavía no hay canciones",
+                                message = "Copia música a tu teléfono y vuelve a abrir Liora.",
+                                modifier = Modifier.padding(top = 24.dp),
+                            )
+                        }
+                    }
+                    return@LazyColumn
+                }
+
+                if (recommendationItems.isNotEmpty()) {
+                    val headerOrder = revealOrder++
+                    val rowOrder = revealOrder++
+                    item("recomendaciones-cabecera", contentType = "section_title") {
+                        RevealItem(order = headerOrder) {
+                            SectionTitle(
+                                title = "Recomendaciones para ti",
+                                colors = colors,
+                                topPadding = 12.dp,
+                            )
+                        }
+                    }
+                    item("recomendaciones", contentType = "hero_carousel") {
+                        RevealItem(order = rowOrder) {
+                            RecommendationRow(
+                                items = recommendationItems,
+                                colors = colors,
+                                onOpenProviderItem = onOpenProviderItem,
+                            )
+                        }
+                    }
+                } else if (recent.isNotEmpty()) {
+                    val headerOrder = revealOrder++
+                    val rowOrder = revealOrder++
+                    item("recomendaciones-cabecera", contentType = "section_title") {
+                        RevealItem(order = headerOrder) {
+                            SectionTitle(
+                                title = "Recomendaciones para ti",
+                                colors = colors,
+                                topPadding = 12.dp,
+                            )
+                        }
+                    }
+                    item("recomendaciones", contentType = "hero_carousel") {
+                        RevealItem(order = rowOrder) {
+                            LocalRecommendationRow(
+                                songs = localRecos,
+                                colors = colors,
+                                onPlay = onPlay,
+                            )
+                        }
+                    }
+                }
+
+                if (recordedRecents.isNotEmpty()) {
+                    val headerOrder = revealOrder++
+                    val rowOrder = revealOrder++
+                    item("recientes-cabecera", contentType = "section_title") {
+                        RevealItem(order = headerOrder) {
+                            SectionTitle(
+                                title = "Reproducido recientemente",
+                                colors = colors,
+                            )
+                        }
+                    }
+                    item("recientes", contentType = "paged_columns") {
+                        RevealItem(order = rowOrder) {
+                            HistoryPagedColumns(
+                                entries = recordedRecents,
+                                colors = colors,
+                                currentSong = currentSong,
+                                isPlaying = isPlaying,
+                                backdrop = backdrop,
+                                viewModel = viewModel,
+                                onPlayHistoryEntry = onPlayHistoryEntry,
+                            )
+                        }
+                    }
+                } else if (recent.isNotEmpty() && recommendationItems.isNotEmpty()) {
+                    val headerOrder = revealOrder++
+                    val rowOrder = revealOrder++
+                    item("biblioteca-cabecera", contentType = "section_title") {
+                        RevealItem(order = headerOrder) {
+                            SectionTitle(
+                                title = "De tu biblioteca",
+                                colors = colors,
+                            )
+                        }
+                    }
+                    item("biblioteca", contentType = "paged_columns") {
+                        RevealItem(order = rowOrder) {
+                            LibraryPagedColumns(
+                                songs = libraryPreview,
+                                colors = colors,
+                                currentSong = currentSong,
+                                isPlaying = isPlaying,
+                                backdrop = backdrop,
+                                viewModel = viewModel,
+                                onPlay = onPlay,
+                            )
+                        }
+                    }
+                }
+
+                if (albums.isNotEmpty()) {
+                    val headerOrder = revealOrder++
+                    val rowOrder = revealOrder++
+                    item("albumes-cabecera", contentType = "section_title") {
+                        RevealItem(order = headerOrder) {
+                            SectionTitle(
+                                title = "Álbumes y sencillos",
+                                colors = colors,
+                            )
+                        }
+                    }
+                    item("albumes", contentType = "square_cards_row") {
+                        RevealItem(order = rowOrder) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                items(
+                                    items = albums,
+                                    key = { "album-${it.album}" },
+                                    contentType = { "album_square_card" },
+                                ) { group ->
+                                    val firstSong = group.songs.first()
+                                    val kindLabel = if (group.songs.size == 1) "Sencillo" else "Álbum"
+                                    val onAlbumClick = remember(firstSong.id) { { onPlay(firstSong) } }
+                                    SongSquareCard(
+                                        song = firstSong,
+                                        colors = colors,
+                                        title = group.album,
+                                        subtitle = "$kindLabel • ${firstSong.artist}",
+                                        onClick = onAlbumClick,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                videoShelves.forEach { shelf ->
+                    val headerOrder = revealOrder++
+                    val rowOrder = revealOrder++
+                    item(key = "videos-cabecera-${shelf.title}", contentType = "section_title") {
+                        RevealItem(order = headerOrder) {
+                            SectionTitle(
+                                title = shelf.title.ifBlank { "Videos musicales" },
+                                colors = colors,
+                                subtitle = shelf.subtitle,
+                            )
+                        }
+                    }
+                    item(key = "videos-${shelf.title}", contentType = "video_cards_row") {
+                        RevealItem(order = rowOrder) {
+                            VideoShelfRow(
+                                items = shelf.items,
+                                colors = colors,
+                                onOpenProviderItem = onOpenProviderItem,
+                            )
+                        }
+                    }
+                }
+
+                extraCatalogShelves.forEach { shelf ->
+                    val headerOrder = revealOrder++
+                    val rowOrder = revealOrder++
+                    item(key = "yt-title-${shelf.title}", contentType = "section_title") {
+                        RevealItem(order = headerOrder) {
+                            SectionTitle(
+                                title = shelf.title,
+                                colors = colors,
+                                subtitle = shelf.subtitle,
+                            )
+                        }
+                    }
+                    item(key = "yt-shelf-${shelf.title}", contentType = "square_cards_row") {
+                        RevealItem(order = rowOrder) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                items(
+                                    items = shelf.items,
+                                    key = { item ->
+                                        "yt-${item.track?.id ?: item.collection?.id ?: item.title}"
+                                    },
+                                    contentType = { "provider_home_card" },
+                                ) { item ->
+                                    val itemKey = item.track?.id ?: item.collection?.id ?: item.title
+                                    val onCardClick = remember(itemKey) { { onOpenProviderItem(item) } }
+                                    ProviderHomeCard(
+                                        item = item,
+                                        colors = colors,
+                                        onClick = onCardClick,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (providerLoadingMore) {
+                    item("yt-mas", contentType = "loading_skeleton") {
+                        HomeFeedMoreSkeleton(modifier = Modifier.padding(top = 2.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun ProviderHomeShelf.isVideoShelf(): Boolean {
+    val normalized = title.lowercase()
+    return normalized.contains("video") || normalized.contains("vídeo")
+}
+
+private fun greetForHour(hour: Int): String = when (hour) {
+    in 5..11 -> "Buenos días"
+    in 12..18 -> "Buenas tardes"
+    else -> "Buenas noches"
+}
+
+@Composable
+private fun HomeGreetingHeader(colors: HomeColors) {
+    val greeting = remember {
+        greetForHour(Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
+    }
+    Row(
         modifier = Modifier
-            .fillMaxSize()
-            .nestedScroll(collapseConnection),
-        contentPadding = PaddingValues(bottom = bottomPadding + 24.dp),
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(start = 20.dp, end = 68.dp, top = 12.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        item("cabecera") {
-            MusicScreenHeader(
-                title = "Escuchar Ahora",
-                avatarUri = avatarUri,
-                viewModel = viewModel,
-                onOpenAccount = onOpenAccount,
-                onOpenDownloads = onOpenDownloads,
-                showActions = false,
+        Icon(
+            painter = painterResource(R.drawable.ic_notification_liora),
+            contentDescription = null,
+            tint = colors.primaryText,
+            modifier = Modifier
+                .size(26.dp)
+                .launchMarkTarget(),
+        )
+        Text(
+            text = greeting,
+            color = colors.primaryText,
+            fontSize = 27.sp,
+            lineHeight = 31.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.4).sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Desenfoque progresivo inferior con Haze 2.0 (`hazeBlur`):
+ * mantiene nítidos los dos tercios superiores de la portada y difumina de forma
+ * luminosa la parte inferior preservando los colores del álbum.
+ */
+@Composable
+private fun BoxScope.HeroFrostedBottomBlur(
+    cardHazeState: HazeState,
+) {
+    val glassEnabled = LocalLioraGlassMode.current
+
+    if (glassEnabled) {
+        val blurStyle = remember {
+            HazeBlurStyle {
+                blurEnabled(true)
+                blurRadius(HeroBlurMax)
+                noiseFactor(0f)
+                backgroundColor(Color.Transparent)
+                colorEffects(emptyList())
+                progressive(
+                    HazeProgressive.verticalGradient(
+                        easing = EaseInOut,
+                        startIntensity = 0f,
+                        endIntensity = 1f,
+                    ),
+                )
+                mask(HeroBottomMask)
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(HeroBlurHeight)
+                .hazeBlur(
+                    input = HazeInput.Sources(cardHazeState),
+                    style = blurStyle,
+                    performanceMode = HazePerformanceMode.Performance,
+                    expandLayerBounds = true,
+                ),
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .height(HeroBlurHeight)
+            .background(
+                Brush.verticalGradient(
+                    0.0f to Color.Transparent,
+                    0.38f to Color.Black.copy(alpha = if (glassEnabled) 0.12f else 0.24f),
+                    0.72f to Color.Black.copy(alpha = if (glassEnabled) 0.28f else 0.56f),
+                    1.0f to Color.Black.copy(alpha = if (glassEnabled) 0.44f else 0.78f),
+                ),
+            ),
+    )
+}
+
+@Composable
+private fun BoxScope.HeroThreeLineCaption(
+    topArtist: String,
+    title: String,
+    bottomMeta: String,
+) {
+    Column(
+        modifier = Modifier
+            .align(Alignment.BottomStart)
+            .fillMaxWidth()
+            .padding(horizontal = 15.dp, vertical = 14.dp),
+    ) {
+        if (topArtist.isNotBlank()) {
+            Text(
+                text = topArtist,
+                color = Color.White.copy(alpha = 0.82f),
+                fontSize = 12.5.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+        }
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = 17.sp,
+            lineHeight = 20.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.2).sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (bottomMeta.isNotBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = bottomMeta,
+                color = Color.White.copy(alpha = 0.72f),
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
 
-        if (mixedRecents.isEmpty() && providerShelves.isEmpty()) {
-            item("vacio") {
-                EmptyState(
-                    title = "Todavía no hay canciones",
-                    message = "Copia música a tu teléfono y vuelve a abrir Liora.",
-                    modifier = Modifier.padding(top = 24.dp),
-                )
+private val RecommendationCardWidth = 248.dp
+private val RecommendationCardHeight = 316.dp
+private val RecommendationCardShape = RoundedCornerShape(14.dp)
+
+private fun ProviderHomeItem.extractHeroLabels(): Triple<String, String, String> {
+    val trackArtist = track?.artist?.trim().orEmpty()
+    val rawSub = subtitle.trim()
+    val parts = rawSub.split("•", "·").map { it.trim() }.filter { it.isNotEmpty() }
+
+    if (trackArtist.isNotEmpty()) {
+        val metaParts = parts.filterNot { it.equals(trackArtist, ignoreCase = true) }
+        val bottomMeta = if (metaParts.isNotEmpty()) metaParts.joinToString(" • ") else "Sencillo"
+        return Triple(trackArtist, title, bottomMeta)
+    }
+
+    return when {
+        parts.size >= 3 -> Triple(parts[0], title, parts.drop(1).joinToString(" • "))
+        parts.size == 2 -> {
+            val firstLower = parts[0].lowercase()
+            val isTypePrefix = firstLower in setOf("sencillo", "álbum", "album", "ep", "playlist", "lista", "canción")
+            if (isTypePrefix) {
+                Triple(parts[1], title, parts[0])
+            } else {
+                Triple(parts[0], title, parts[1])
             }
-            return@LazyColumn
         }
+        parts.size == 1 -> Triple(parts[0], title, "")
+        else -> Triple("", title, "")
+    }
+}
 
-        // "Recientes" va primero, como el Recently Played de la app de
-        // referencia, y lleva dentro tanto las canciones locales como la
-        // primera estantería de recomendaciones de YouTube Music.
-        if (mixedRecents.isNotEmpty()) {
-            item("recientes-cabecera") {
-                RecentsHeader(
-                    title = if (hasListeningHistory) "Recientes" else "Para ti",
-                    subtitle = if (hasListeningHistory) "Retoma lo último que escuchaste" else "Tu música y recomendaciones",
-                    quickPickGrid = showQuickPickGrid,
-                    onToggleLayout = { showQuickPickGrid = !showQuickPickGrid },
+@Composable
+private fun RecommendationRow(
+    items: List<ProviderHomeItem>,
+    colors: HomeColors,
+    onOpenProviderItem: (ProviderHomeItem) -> Unit,
+) {
+    val rowState = rememberLazyListState()
+    val flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState)
+
+    LazyRow(
+        state = rowState,
+        flingBehavior = flingBehavior,
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        items(
+            items = items,
+            key = { item -> "reco-${item.track?.id ?: item.collection?.id ?: item.title}" },
+            contentType = { "reco_hero_card" },
+        ) { item ->
+            val itemKey = item.track?.id ?: item.collection?.id ?: item.title
+            val onItemClick = remember(itemKey) { { onOpenProviderItem(item) } }
+            RecommendationHeroCard(
+                item = item,
+                colors = colors,
+                onClick = onItemClick,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecommendationHeroCard(
+    item: ProviderHomeItem,
+    colors: HomeColors,
+    onClick: () -> Unit,
+) {
+    val (artistLine, mainTitle, metaLine) = remember(item) { item.extractHeroLabels() }
+    val cardHazeState = remember { HazeState() }
+
+    Box(
+        modifier = Modifier
+            .width(RecommendationCardWidth)
+            .height(RecommendationCardHeight)
+            .clip(RecommendationCardShape)
+            .border(0.5.dp, colors.hairlineBorder, RecommendationCardShape)
+            .clickable(onClick = onClick),
+    ) {
+        ProviderArtwork(
+            artworkUrl = largeProviderArtwork(item.artworkUrl, 1024),
+            iconSize = 52.dp,
+            maxSizePx = 1024,
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(state = cardHazeState),
+        )
+        HeroFrostedBottomBlur(cardHazeState = cardHazeState)
+        HeroThreeLineCaption(
+            topArtist = artistLine,
+            title = mainTitle,
+            bottomMeta = metaLine,
+        )
+    }
+}
+
+@Composable
+private fun LocalRecommendationRow(
+    songs: List<Song>,
+    colors: HomeColors,
+    onPlay: (Song) -> Unit,
+) {
+    val rowState = rememberLazyListState()
+    val flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState)
+
+    LazyRow(
+        state = rowState,
+        flingBehavior = flingBehavior,
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        items(songs, key = { song -> "reco-local-${song.id}" }) { song ->
+            val cardHazeState = remember { HazeState() }
+            Box(
+                modifier = Modifier
+                    .width(RecommendationCardWidth)
+                    .height(RecommendationCardHeight)
+                    .clip(RecommendationCardShape)
+                    .border(0.5.dp, colors.hairlineBorder, RecommendationCardShape)
+                    .clickable { onPlay(song) },
+            ) {
+                SongArtworkBox(
+                    song = song,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .hazeSource(state = cardHazeState),
+                )
+                HeroFrostedBottomBlur(cardHazeState = cardHazeState)
+                HeroThreeLineCaption(
+                    topArtist = song.artist,
+                    title = song.title,
+                    bottomMeta = song.album.ifBlank { "Sencillo" },
                 )
             }
-            item("recientes") {
-                if (showQuickPickGrid) {
-                    MixedRecentCards(
-                        entries = mixedRecents,
-                        onPlay = onPlay,
-                        onOpenProviderItem = onOpenProviderItem,
-                        onPlayHistoryEntry = onPlayHistoryEntry,
-                    )
-                } else {
-                    MixedRecentList(
-                        entries = mixedRecents,
-                        currentSong = currentSong,
+        }
+    }
+}
+
+private data class HomeRowAction(
+    val label: String,
+    val icon: ImageVector,
+    val onClick: () -> Unit,
+)
+
+private val RecentArtworkHeight = 52.dp
+private val RecentSongArtworkWidth = 52.dp
+private val RecentVideoArtworkWidth = 92.dp
+
+@Composable
+private fun HistoryPagedColumns(
+    entries: List<HomeCarouselEntry.History>,
+    colors: HomeColors,
+    currentSong: Song?,
+    isPlaying: Boolean,
+    backdrop: PrismalGlassLayer,
+    viewModel: MusicViewModel,
+    onPlayHistoryEntry: (PlaybackHistoryEntry) -> Unit,
+) {
+    val pages = remember(entries) { entries.chunked(4) }
+    val rowState = rememberLazyListState()
+    val flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState)
+
+    LazyRow(
+        state = rowState,
+        flingBehavior = flingBehavior,
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        items(
+            items = pages,
+            key = { group -> "hist-col-" + group.joinToString("_") { it.key } },
+        ) { columnEntries ->
+            Column(
+                modifier = Modifier.fillParentMaxWidth(0.86f),
+            ) {
+                columnEntries.forEachIndexed { index, entry ->
+                    val localSong = entry.localSong
+                    val providerTrack = entry.entry.providerTrack
+                    val isVideo = remember(entry) { entry.entry.isVideoEntry(localSong) }
+                    val artworkWidth = if (isVideo) RecentVideoArtworkWidth else RecentSongArtworkWidth
+                    val actions = buildList {
+                        if (localSong != null) {
+                            add(HomeRowAction("Reproducir a continuación", LioraIcons.Default.PlayArrow) {
+                                viewModel.playSongNext(localSong)
+                            })
+                            add(HomeRowAction("Añadir a la cola", LioraIcons.Default.Add) {
+                                viewModel.addSongToQueue(localSong)
+                            })
+                        } else if (providerTrack != null) {
+                            add(HomeRowAction("Reproducir a continuación", LioraIcons.Default.PlayArrow) {
+                                viewModel.playProviderTrackNext(providerTrack)
+                            })
+                            add(HomeRowAction("Añadir a la cola", LioraIcons.Default.Add) {
+                                viewModel.addProviderTrackToQueue(providerTrack)
+                            })
+                        }
+                    }
+                    HomeListRow(
+                        title = entry.entry.title,
+                        subtitle = entry.entry.artist,
+                        colors = colors,
+                        isCurrent = localSong != null && localSong.id == currentSong?.id,
                         isPlaying = isPlaying,
-                        onPlay = onPlay,
-                        onOpenProviderItem = onOpenProviderItem,
-                        onPlayHistoryEntry = onPlayHistoryEntry,
-                    )
-                }
-            }
-        }
-
-        // El resto del catálogo de YouTube Music sigue debajo en filas
-        // compactas. La primera estantería ya vive dentro de Recents.
-        providerShelves.forEachIndexed { shelfIndex, shelf ->
-            if (shelfIndex > 0 || hasListeningHistory) {
-                item(key = "yt-title-${shelf.title}") {
-                    SectionTitle(
-                        title = shelf.title,
-                        subtitle = shelf.subtitle,
-                    )
-                }
-                item(key = "yt-shelf-${shelf.title}") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        showDivider = index < columnEntries.lastIndex,
+                        dividerStartPadding = 4.dp + artworkWidth + 13.dp,
+                        onClick = { onPlayHistoryEntry(entry.entry) },
+                        backdrop = backdrop,
+                        actions = actions,
                     ) {
-                        items(
-                            items = shelf.items,
-                            key = { item ->
-                                "yt-${item.track?.id ?: item.collection?.id ?: item.title}"
-                            },
-                        ) { item ->
-                            ProviderHomeCard(
-                                item = item,
-                                onClick = { onOpenProviderItem(item) },
+                        if (localSong != null) {
+                            SongArtworkBox(
+                                song = localSong,
+                                modifier = Modifier
+                                    .width(artworkWidth)
+                                    .height(RecentArtworkHeight)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(0.5.dp, colors.hairlineBorder, RoundedCornerShape(8.dp)),
+                            )
+                        } else {
+                            SmartArtwork(
+                                source = entry.entry.artworkUrl,
+                                iconSize = 20.dp,
+                                maxSizePx = if (isVideo) 260 else 144,
+                                modifier = Modifier
+                                    .width(artworkWidth)
+                                    .height(RecentArtworkHeight)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(0.5.dp, colors.hairlineBorder, RoundedCornerShape(8.dp)),
                             )
                         }
                     }
                 }
             }
         }
+    }
+}
 
-        if (providerLoadingMore) {
-            item("yt-mas") {
-                HomeFeedMoreSkeleton(modifier = Modifier.padding(top = 2.dp))
-            }
-        }
+@Composable
+private fun LibraryPagedColumns(
+    songs: List<Song>,
+    colors: HomeColors,
+    currentSong: Song?,
+    isPlaying: Boolean,
+    backdrop: PrismalGlassLayer,
+    viewModel: MusicViewModel,
+    onPlay: (Song) -> Unit,
+) {
+    val pages = remember(songs) { songs.chunked(4) }
+    val rowState = rememberLazyListState()
+    val flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState)
 
-        if (songs.isEmpty()) return@LazyColumn
-
-        item("escuchadas-cabecera") { SectionTitle(title = "De tu biblioteca") }
-        item("escuchadas") {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
+    LazyRow(
+        state = rowState,
+        flingBehavior = flingBehavior,
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        items(
+            items = pages,
+            key = { group -> "lib-col-" + group.joinToString("_") { it.id.toString() } },
+        ) { columnSongs ->
+            Column(
+                modifier = Modifier.fillParentMaxWidth(0.86f),
             ) {
-                items(recent.take(14), key = { "played-${it.id}" }) { song ->
-                    SongSquareCard(song = song, subtitle = song.artist, onClick = { onPlay(song) })
-                }
-            }
-        }
-
-        if (albums.isNotEmpty()) {
-            item("albumes-cabecera") { SectionTitle(title = "Álbumes") }
-            item("albumes") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
-                ) {
-                    items(albums, key = { "album-${it.key}" }) { (album, songs) ->
-                        SongSquareCard(
-                            song = songs.first(),
-                            title = album,
-                            subtitle = "${songs.size} canciones",
-                            onClick = { onPlay(songs.first()) },
+                columnSongs.forEachIndexed { index, song ->
+                    HomeListRow(
+                        title = song.title,
+                        subtitle = song.artist,
+                        colors = colors,
+                        isCurrent = song.id == currentSong?.id,
+                        isPlaying = isPlaying,
+                        showDivider = index < columnSongs.lastIndex,
+                        onClick = { onPlay(song) },
+                        backdrop = backdrop,
+                        actions = listOf(
+                            HomeRowAction("Reproducir a continuación", LioraIcons.Default.PlayArrow) {
+                                viewModel.playSongNext(song)
+                            },
+                            HomeRowAction("Añadir a la cola", LioraIcons.Default.Add) {
+                                viewModel.addSongToQueue(song)
+                            },
+                        ),
+                    ) {
+                        SongArtworkBox(
+                            song = song,
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(0.5.dp, colors.hairlineBorder, RoundedCornerShape(8.dp)),
                         )
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun HomeListRow(
+    title: String,
+    subtitle: String,
+    colors: HomeColors,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+    backdrop: PrismalGlassLayer,
+    actions: List<HomeRowAction>,
+    dividerStartPadding: Dp = 69.dp,
+    artwork: @Composable () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    var menuAnchor by remember { mutableStateOf(Rect.Zero) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onClick)
+                .padding(vertical = 6.dp, horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            artwork()
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 13.dp, end = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = title,
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary else colors.primaryText,
+                    fontSize = 15.5.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    color = colors.secondaryText,
+                    fontSize = 13.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (isCurrent && isPlaying) {
+                Icon(
+                    imageVector = LioraIcons.Default.GraphicEq,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .padding(end = 4.dp)
+                        .size(18.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .lioraMenuAnchor { menuAnchor = it }
+                    .clip(CircleShape)
+                    .clickable { menuOpen = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = LioraIcons.Default.MoreVert,
+                    contentDescription = "Más opciones",
+                    tint = colors.primaryText.copy(alpha = 0.78f),
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = dividerStartPadding, end = 4.dp),
+                thickness = 0.5.dp,
+                color = colors.divider,
+            )
+        }
     }
+
+    if (menuOpen) {
+        LioraGlassMenu(
+            expanded = true,
+            onDismissRequest = { menuOpen = false },
+            anchorBounds = menuAnchor,
+            backdrop = backdrop,
+            width = 244.dp,
+        ) {
+            actions.forEach { action ->
+                LioraGlassMenuItem(
+                    text = action.label,
+                    textColor = MaterialTheme.colorScheme.onSurface,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = action.icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = {
+                        menuOpen = false
+                        action.onClick()
+                    },
+                )
+            }
+        }
     }
 }
 
-/**
- * La foto de la cuenta, si la hay.
- *
- * Se baja en segundo plano: mientras llega se ve el icono de perfil.
- */
+@Composable
+private fun VideoShelfRow(
+    items: List<ProviderHomeItem>,
+    colors: HomeColors,
+    onOpenProviderItem: (ProviderHomeItem) -> Unit,
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        items(
+            items = items,
+            key = { item -> "video-${item.track?.id ?: item.collection?.id ?: item.title}" },
+            contentType = { "video_card" },
+        ) { item ->
+            val itemKey = item.track?.id ?: item.collection?.id ?: item.title
+            val onVideoClick = remember(itemKey) { { onOpenProviderItem(item) } }
+            VideoCard(item = item, colors = colors, onClick = onVideoClick)
+        }
+    }
+}
+
+@Composable
+private fun VideoCard(
+    item: ProviderHomeItem,
+    colors: HomeColors,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .width(256.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(bottom = 4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(144.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .border(0.5.dp, colors.hairlineBorder, RoundedCornerShape(12.dp)),
+        ) {
+            ProviderArtwork(
+                artworkUrl = item.artworkUrl,
+                iconSize = 34.dp,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.48f))
+                    .border(0.5.dp, Color.White.copy(alpha = 0.24f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = LioraIcons.Default.PlayArrow,
+                    contentDescription = "Reproducir vídeo",
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+        Text(
+            text = item.title,
+            color = colors.primaryText,
+            fontSize = 14.5.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        if (item.subtitle.isNotBlank()) {
+            Text(
+                text = item.subtitle,
+                color = colors.secondaryText,
+                fontSize = 12.5.sp,
+                lineHeight = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 @Composable
 private fun rememberAccountPhoto(avatarUri: String?): ImageBitmap? {
     val context = LocalContext.current
@@ -666,10 +1598,65 @@ private fun rememberAccountPhoto(avatarUri: String?): ImageBitmap? {
     return photo
 }
 
-/**
- * Cabecera compartida de Inicio y Biblioteca: título principal grande y
- * acciones compactas que se mantienen en el mismo orden en ambas pantallas.
- */
+@Composable
+private fun HomeFloatingAvatarAction(
+    viewModel: MusicViewModel,
+    colors: HomeColors,
+    avatarUri: String?,
+    onOpenAccount: () -> Unit,
+    onOpenDownloads: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeDownloads by viewModel.activeDownloads.collectAsState()
+    val downloadsProgress by viewModel.downloadProgress.collectAsState()
+    val downloading = activeDownloads.isNotEmpty()
+    val progress = remember(activeDownloads, downloadsProgress) {
+        if (activeDownloads.isEmpty()) 0f
+        else activeDownloads.keys.map { downloadsProgress[it] ?: 0f }.average().toFloat()
+    }
+
+    Box(
+        modifier = modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .border(
+                width = 1.dp,
+                color = colors.avatarBorder,
+                shape = CircleShape,
+            )
+            .background(colors.avatarBackground)
+            .clickable(onClick = if (downloading) onOpenDownloads else onOpenAccount),
+        contentAlignment = Alignment.Center,
+    ) {
+        val photo = rememberAccountPhoto(avatarUri)
+        if (photo != null) {
+            Image(
+                bitmap = photo,
+                contentDescription = "Foto de la cuenta",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape),
+            )
+        } else {
+            Icon(
+                imageVector = LioraIcons.Default.AccountCircle,
+                contentDescription = "Abrir cuenta",
+                tint = colors.primaryText.copy(alpha = 0.85f),
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        if (downloading) {
+            DownloadProgressRing(
+                progress = progress,
+                size = 38.dp,
+                color = MaterialTheme.colorScheme.primary,
+                strokeWidth = 2.2.dp,
+            )
+        }
+    }
+}
+
 @Composable
 internal fun MusicScreenHeader(
     title: String,
@@ -693,8 +1680,6 @@ internal fun MusicScreenHeader(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            // Permite alinear el título de Biblioteca con el encabezado grande
-            // de Ajustes sin mover el encabezado de Inicio.
             .padding(top = topPadding)
             .height(62.dp)
             .padding(horizontal = 20.dp)
@@ -720,8 +1705,6 @@ internal fun MusicScreenHeader(
                     onClick = onOpenDownloads,
                 )
             } else {
-                // En Biblioteca las acciones viven en una pastilla flotante,
-                // fuera de glassSource, para no capturar su propio backdrop.
                 Box(
                     modifier = Modifier
                         .size(38.dp)
@@ -731,7 +1714,7 @@ internal fun MusicScreenHeader(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = ImageVector.vectorResource(R.drawable.ic_solar_history_bold),
+                        imageVector = ImageVector.vectorResource(LioraIcons.Res.SolarHistoryBold),
                         contentDescription = "Historial",
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(21.dp),
@@ -746,11 +1729,6 @@ internal fun MusicScreenHeader(
     }
 }
 
-/**
- * Acciones flotantes de Biblioteca. La pastilla está anclada al viewport
- * (no al LazyColumn), por lo que permanece fija mientras el contenido pasa
- * por detrás. No usa animaciones de escala ni comportamiento elástico.
- */
 @Composable
 internal fun LibraryTopActionsPill(
     avatarUri: String?,
@@ -761,9 +1739,6 @@ internal fun LibraryTopActionsPill(
     hazeState: HazeState,
     modifier: Modifier = Modifier,
 ) {
-    // El material pertenece al contenedor completo: ambos accesos quedan
-    // integrados en una única superficie Prismal, sin cristal individual ni
-    // animación elástica en los botones. La pastilla sigue anclada al viewport.
     LioraGlassPill(
         liquidGlass = liquidGlass,
         backdrop = backdrop,
@@ -782,7 +1757,7 @@ internal fun LibraryTopActionsPill(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = ImageVector.vectorResource(R.drawable.ic_solar_history_bold),
+                imageVector = ImageVector.vectorResource(LioraIcons.Res.SolarHistoryBold),
                 contentDescription = "Historial",
                 tint = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(27.dp),
@@ -808,94 +1783,7 @@ internal fun LibraryTopActionsPill(
                 )
             } else {
                 Icon(
-                    imageVector = Icons.Default.AccountCircle,
-                    contentDescription = "Abrir cuenta",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-        }
-        Spacer(modifier = Modifier.width(6.dp))
-    }
-}
-
-/**
- * Pastilla flotante de Inicio: misma superficie y geometría que Biblioteca,
- * cambiando el acceso de Historial por Descargas y su progreso real.
- */
-@Composable
-private fun HomeTopActionsPill(
-    viewModel: MusicViewModel,
-    avatarUri: String?,
-    onOpenAccount: () -> Unit,
-    onOpenDownloads: () -> Unit,
-    liquidGlass: Boolean,
-    backdrop: PrismalGlassLayer,
-    hazeState: HazeState,
-    modifier: Modifier = Modifier,
-) {
-    val activeDownloads by viewModel.activeDownloads.collectAsState()
-    val downloadsProgress by viewModel.downloadProgress.collectAsState()
-    val downloading = activeDownloads.isNotEmpty()
-    val progress = remember(activeDownloads, downloadsProgress) {
-        if (activeDownloads.isEmpty()) 0f
-        else activeDownloads.keys.map { downloadsProgress[it] ?: 0f }.average().toFloat()
-    }
-
-    LioraGlassPill(
-        liquidGlass = liquidGlass,
-        backdrop = backdrop,
-        hazeState = hazeState,
-        modifier = modifier.height(44.dp),
-        shape = RoundedCornerShape(50),
-        nonGlassBackground = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
-        nonGlassBorder = MaterialTheme.colorScheme.outline.copy(alpha = 0.24f),
-    ) {
-        Spacer(modifier = Modifier.width(6.dp))
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onOpenDownloads),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (downloading) {
-                DownloadProgressRing(
-                    progress = progress,
-                    size = 32.dp,
-                    color = MaterialTheme.colorScheme.primary,
-                    strokeWidth = 2.dp,
-                )
-            }
-            Icon(
-                imageVector = Icons.Default.Download,
-                contentDescription = if (downloading) "Descargas en curso" else "Descargas",
-                tint = if (downloading) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(21.dp),
-            )
-        }
-        Spacer(modifier = Modifier.width(10.dp))
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onOpenAccount),
-            contentAlignment = Alignment.Center,
-        ) {
-            val photo = rememberAccountPhoto(avatarUri)
-            if (photo != null) {
-                Image(
-                    bitmap = photo,
-                    contentDescription = "Foto de la cuenta",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape),
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Default.AccountCircle,
+                    imageVector = LioraIcons.Default.AccountCircle,
                     contentDescription = "Abrir cuenta",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(22.dp),
@@ -934,7 +1822,7 @@ private fun AccountAvatarButton(
             )
         } else {
             Icon(
-                imageVector = Icons.Default.AccountCircle,
+                imageVector = LioraIcons.Default.AccountCircle,
                 contentDescription = "Abrir cuenta",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(22.dp),
@@ -943,13 +1831,6 @@ private fun AccountAvatarButton(
     }
 }
 
-/**
- * El botón de descargas del inicio.
- *
- * En reposo es un círculo con la flecha de descarga, hermano del avatar. Mientras
- * hay una descarga en curso, el aro se va llenando con el progreso real de todas
- * las pistas activas; al tocarlo se abre el menú de descargas.
- */
 @Composable
 private fun DownloadsButton(
     downloading: Boolean,
@@ -977,14 +1858,14 @@ private fun DownloadsButton(
                 strokeWidth = 2.5.dp,
             )
             Icon(
-                imageVector = Icons.Default.Download,
+                imageVector = LioraIcons.Default.Download,
                 contentDescription = "Descargando",
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(14.dp),
             )
         } else {
             Icon(
-                imageVector = Icons.Default.Download,
+                imageVector = LioraIcons.Default.Download,
                 contentDescription = "Descargas",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(21.dp),
@@ -993,61 +1874,6 @@ private fun DownloadsButton(
     }
 }
 
-/** La cabecera de "Recents", con el botón de cambiar de disposición. */
-@Composable
-private fun RecentsHeader(
-    title: String,
-    subtitle: String,
-    quickPickGrid: Boolean,
-    onToggleLayout: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .padding(top = 22.dp, bottom = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = title,
-                color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.ExtraBold,
-            )
-            Text(
-                text = subtitle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.68f))
-                .clickable(onClick = onToggleLayout),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = if (quickPickGrid) Icons.AutoMirrored.Rounded.List else Icons.Rounded.GridView,
-                contentDescription = if (quickPickGrid) "Cambiar a lista" else "Cambiar a cuadrícula",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
-}
-
-/**
- * Una entrada del carrusel de Recents: una canción local o una recomendación
- * de YouTube Music.
- */
 private sealed interface HomeCarouselEntry {
     val key: String
 
@@ -1058,7 +1884,7 @@ private sealed interface HomeCarouselEntry {
     data class Remote(val item: ProviderHomeItem) : HomeCarouselEntry {
         override val key: String
             get() = "recent-remote-" +
-                (item.track?.id ?: item.collection?.id ?: item.title)
+                    (item.track?.id ?: item.collection?.id ?: item.title)
     }
 
     data class History(
@@ -1069,527 +1895,100 @@ private sealed interface HomeCarouselEntry {
     }
 }
 
-/**
- * Mezcla las canciones locales con la primera estantería de YouTube Music.
- *
- * Entra una local y una remota por turnos. Si una de las dos listas se acaba
- * antes, las restantes de la otra siguen en su orden.
- */
-private fun mixRecents(
-    songs: List<Song>,
-    recommendations: List<ProviderHomeItem>,
-    limit: Int = 24,
-): List<HomeCarouselEntry> {
-    if (recommendations.isEmpty()) {
-        return songs.take(limit).map { HomeCarouselEntry.Local(it) }
-    }
-    if (songs.isEmpty()) {
-        return recommendations.take(limit).map { HomeCarouselEntry.Remote(it) }
-    }
-    val mixed = ArrayList<HomeCarouselEntry>(limit)
-    var songIndex = 0
-    var recommendationIndex = 0
-    while (mixed.size < limit &&
-        (songIndex < songs.size || recommendationIndex < recommendations.size)
-    ) {
-        if (songIndex < songs.size) {
-            mixed += HomeCarouselEntry.Local(songs[songIndex++])
-        }
-        if (mixed.size < limit && recommendationIndex < recommendations.size) {
-            mixed += HomeCarouselEntry.Remote(recommendations[recommendationIndex++])
-        }
-    }
-    return mixed
-}
-
-/**
- * El carrusel mezclado en modo lista: bloques de cuatro, como antes.
- *
- * Cada fila es una canción local o una recomendación; el orden mezclado se
- * conserva al pasar de un modo al otro.
- */
-@Composable
-private fun MixedRecentList(
-    entries: List<HomeCarouselEntry>,
-    currentSong: Song?,
-    isPlaying: Boolean,
-    onPlay: (Song) -> Unit,
-    onOpenProviderItem: (ProviderHomeItem) -> Unit,
-    onPlayHistoryEntry: (PlaybackHistoryEntry) -> Unit,
-) {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        items(
-            items = entries.chunked(4),
-            key = { block -> "recent-block-${block.first().key}" },
-        ) { block ->
-            Column(
-                modifier = Modifier.fillParentMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                block.forEach { entry ->
-                    when (entry) {
-                        is HomeCarouselEntry.Local -> LocalRecentRow(
-                            song = entry.song,
-                            currentSong = currentSong,
-                            isPlaying = isPlaying,
-                            onPlay = onPlay,
-                        )
-
-                        is HomeCarouselEntry.Remote -> ProviderRecentRow(
-                            item = entry.item,
-                            onClick = { onOpenProviderItem(entry.item) },
-                        )
-
-                        is HomeCarouselEntry.History -> HistoryRecentRow(
-                            entry = entry,
-                            onClick = { onPlayHistoryEntry(entry.entry) },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** Una fila de lista con una canción del teléfono. */
-@Composable
-private fun LocalRecentRow(
-    song: Song,
-    currentSong: Song?,
-    isPlaying: Boolean,
-    onPlay: (Song) -> Unit,
-) {
-    val playing = currentSong?.id == song.id && isPlaying
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(50.dp)
-            .clip(RoundedCornerShape(10.dp)),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        SongArtworkBox(
-            song = song,
-            modifier = Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .clickable { onPlay(song) },
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .clickable { onPlay(song) }
-                .padding(start = 10.dp),
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Text(
-                text = song.title,
-                color = if (playing) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-                fontSize = 14.sp,
-                lineHeight = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = song.artist,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 11.sp,
-                lineHeight = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-/** Una fila de lista con una recomendación de YouTube Music. */
-@Composable
-private fun ProviderRecentRow(
-    item: ProviderHomeItem,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(50.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ProviderArtwork(
-            artworkUrl = item.artworkUrl,
-            iconSize = 20.dp,
-            maxSizePx = 128,
-            modifier = Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(7.dp)),
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 10.dp),
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Text(
-                text = item.title,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 14.sp,
-                lineHeight = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (item.subtitle.isNotBlank()) {
-                Text(
-                    text = item.subtitle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 11.sp,
-                    lineHeight = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-/** Cuadrícula compacta de accesos rápidos, con el lenguaje visual de BitChord. */
-@Composable
-private fun MixedRecentCards(
-    entries: List<HomeCarouselEntry>,
-    onPlay: (Song) -> Unit,
-    onOpenProviderItem: (ProviderHomeItem) -> Unit,
-    onPlayHistoryEntry: (PlaybackHistoryEntry) -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
-    ) {
-        entries.chunked(2).forEach { pair ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                pair.forEach { entry ->
-                    when (entry) {
-                        is HomeCarouselEntry.Local -> RecentQuickPick(
-                            title = entry.song.title,
-                            subtitle = entry.song.artist,
-                            modifier = Modifier.weight(1f),
-                            onClick = { onPlay(entry.song) },
-                        ) {
-                            SongArtworkBox(
-                                song = entry.song,
-                                modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)),
-                            )
-                        }
-                        is HomeCarouselEntry.Remote -> RecentQuickPick(
-                            title = entry.item.title,
-                            subtitle = entry.item.subtitle,
-                            modifier = Modifier.weight(1f),
-                            onClick = { onOpenProviderItem(entry.item) },
-                        ) {
-                            ProviderArtwork(
-                                artworkUrl = entry.item.artworkUrl,
-                                iconSize = 20.dp,
-                                maxSizePx = 144,
-                                modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)),
-                            )
-                        }
-                        is HomeCarouselEntry.History -> RecentQuickPick(
-                            title = entry.entry.title,
-                            subtitle = entry.entry.artist,
-                            modifier = Modifier.weight(1f),
-                            onClick = { onPlayHistoryEntry(entry.entry) },
-                        ) {
-                            if (entry.localSong != null) {
-                                SongArtworkBox(
-                                    song = entry.localSong,
-                                    modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)),
-                                )
-                            } else {
-                                SmartArtwork(
-                                    source = entry.entry.artworkUrl,
-                                    iconSize = 20.dp,
-                                    maxSizePx = 144,
-                                    modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)),
-                                )
-                            }
-                        }
-                    }
-                }
-                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
-            }
-        }
-    }
-}
-
-@Composable
-private fun RecentQuickPick(
-    title: String,
-    subtitle: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-    artwork: @Composable () -> Unit,
-) {
-    Row(
-        modifier = modifier
-            .height(72.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f))
-            .clickable(onClick = onClick)
-            .padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
-    ) {
-        artwork()
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Text(
-                text = title,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 12.sp,
-                lineHeight = 14.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subtitle.ifBlank { "Liora" },
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun HistoryRecentRow(
-    entry: HomeCarouselEntry.History,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().height(50.dp)
-            .clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (entry.localSong != null) {
-            SongArtworkBox(entry.localSong, Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
-        } else {
-            SmartArtwork(
-                source = entry.entry.artworkUrl,
-                iconSize = 20.dp,
-                maxSizePx = 128,
-                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)),
-            )
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(entry.entry.title, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(entry.entry.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-/** Una canción local en tarjeta grande. */
-@Composable
-private fun LargeRecentCard(
-    song: Song,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .width(248.dp)
-            .height(276.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick),
-    ) {
-        SongArtworkBox(song = song, modifier = Modifier.fillMaxSize())
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.54f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = 0.78f),
-                    ),
-                ),
-        )
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(14.dp),
-        ) {
-            Text(
-                text = song.title,
-                color = Color.White,
-                fontSize = 18.sp,
-                lineHeight = 21.sp,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = song.artist,
-                color = Color.White.copy(alpha = 0.82f),
-                fontSize = 13.sp,
-                lineHeight = 16.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-/**
- * La tarjeta grande del Inicio: la portada ocupa todo el bloque y el título
- * se lee sobre un degradado, como el hero de la app de referencia.
- */
-@Composable
-private fun ProviderHeroCard(
-    item: ProviderHomeItem,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .width(248.dp)
-            .height(276.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick),
-    ) {
-        ProviderArtwork(
-            artworkUrl = item.artworkUrl,
-            iconSize = 46.dp,
-            modifier = Modifier.fillMaxSize(),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.52f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = 0.80f),
-                    ),
-                ),
-        )
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(16.dp),
-        ) {
-            Text(
-                text = item.title,
-                color = Color.White,
-                fontSize = 20.sp,
-                lineHeight = 24.sp,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (item.subtitle.isNotBlank()) {
-                Text(
-                    text = item.subtitle,
-                    color = Color.White.copy(alpha = 0.82f),
-                    fontSize = 13.sp,
-                    lineHeight = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-/**
- * Una tarjeta cuadrada con su título y su subtítulo.
- *
- * La usan las tres secciones de carrusel: así hay un solo componente.
- */
 @Composable
 private fun SongSquareCard(
     song: Song,
+    colors: HomeColors,
     subtitle: String,
     onClick: () -> Unit,
     title: String = song.title,
 ) {
     Column(
         modifier = Modifier
-            .width(138.dp)
-            .clickable(onClick = onClick),
+            .width(160.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(bottom = 4.dp),
     ) {
         SongArtworkBox(
             song = song,
             modifier = Modifier
-                .size(138.dp)
-                .clip(RoundedCornerShape(11.dp)),
+                .size(160.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .border(0.5.dp, colors.hairlineBorder, RoundedCornerShape(11.dp)),
         )
         Text(
             text = title,
-            color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 13.sp,
-            lineHeight = 16.sp,
-            fontWeight = FontWeight.Bold,
+            color = colors.primaryText,
+            fontSize = 14.5.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 7.dp),
+            modifier = Modifier.padding(top = 8.dp),
         )
         Text(
             text = subtitle,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 11.sp,
-            lineHeight = 14.sp,
+            color = colors.secondaryText,
+            fontSize = 12.5.sp,
+            lineHeight = 15.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-/** El título de una sección. */
 @Composable
 private fun SectionTitle(
     title: String,
+    colors: HomeColors,
     subtitle: String = "",
+    topPadding: Dp = 22.dp,
     onClick: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 20.dp)
-            .padding(top = 22.dp, bottom = 10.dp),
+            .padding(top = topPadding, bottom = 10.dp)
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onClick)
+                } else {
+                    Modifier
+                },
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 20.sp,
-                lineHeight = 24.sp,
-                fontWeight = FontWeight.ExtraBold,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = title,
+                    color = colors.primaryText,
+                    fontSize = 19.sp,
+                    lineHeight = 23.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.25f).sp,
+                )
+                if (onClick != null) {
+                    Icon(
+                        imageVector = LioraIcons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.chevronTint,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
             if (subtitle.isNotBlank()) {
                 Text(
                     text = subtitle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp,
+                    color = colors.secondaryText,
+                    fontSize = 12.5.sp,
                     lineHeight = 15.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1599,41 +1998,43 @@ private fun SectionTitle(
     }
 }
 
-/** Una tarjeta del catálogo de YouTube Music en el Inicio. */
 @Composable
 private fun ProviderHomeCard(
     item: ProviderHomeItem,
+    colors: HomeColors,
     onClick: () -> Unit,
 ) {
     Column(
         modifier = Modifier
-            .width(138.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .clickable(onClick = onClick),
+            .width(160.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(bottom = 4.dp),
     ) {
         ProviderArtwork(
             artworkUrl = item.artworkUrl,
-            iconSize = 30.dp,
+            iconSize = 34.dp,
             modifier = Modifier
-                .size(138.dp)
-                .clip(RoundedCornerShape(11.dp)),
+                .size(160.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .border(0.5.dp, colors.hairlineBorder, RoundedCornerShape(11.dp)),
         )
         Text(
             text = item.title,
-            color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 13.sp,
-            lineHeight = 16.sp,
-            fontWeight = FontWeight.Bold,
+            color = colors.primaryText,
+            fontSize = 14.5.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 7.dp),
+            modifier = Modifier.padding(top = 8.dp),
         )
         if (item.subtitle.isNotBlank()) {
             Text(
                 text = item.subtitle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
+                color = colors.secondaryText,
+                fontSize = 12.5.sp,
+                lineHeight = 15.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1651,7 +2052,7 @@ private fun PermissionPrompt(
         modifier = modifier.padding(horizontal = 32.dp),
     ) {
         Icon(
-            imageVector = Icons.Default.LibraryMusic,
+            imageVector = LioraIcons.Default.LibraryMusic,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
         )
@@ -1659,6 +2060,7 @@ private fun PermissionPrompt(
         Text(
             text = "Liora necesita permiso para leer tu música",
             style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(16.dp))
@@ -1681,6 +2083,7 @@ private fun EmptyState(
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(6.dp))
@@ -1693,13 +2096,10 @@ private fun EmptyState(
     }
 }
 
-/**
- * La ficha de navegación del Inicio: la página de un artista o una
- * categoría de estado de ánimo, con sus estanterías y el botón de volver.
- */
 @Composable
 private fun ProviderBrowseScreen(
     page: ProviderBrowsePage,
+    colors: HomeColors,
     bottomPadding: Dp,
     liquidGlass: Boolean,
     backdrop: PrismalGlassLayer,
@@ -1707,13 +2107,17 @@ private fun ProviderBrowseScreen(
     onBack: () -> Unit,
     onOpenItem: (ProviderHomeItem) -> Unit,
 ) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(colors.background)
                 .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState),
         ) {
-            // La barra queda fija; el contenido desplazable comienza debajo.
             Spacer(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1752,13 +2156,14 @@ private fun ProviderBrowseScreen(
                         item(key = "browse-title-${shelf.title}") {
                             SectionTitle(
                                 title = shelf.title,
+                                colors = colors,
                                 subtitle = shelf.subtitle,
                             )
                         }
                         item(key = "browse-shelf-${shelf.title}") {
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                contentPadding = PaddingValues(horizontal = 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 items(
                                     items = shelf.items,
@@ -1766,10 +2171,19 @@ private fun ProviderBrowseScreen(
                                         "browse-${item.track?.id ?: item.collection?.id ?: item.title}"
                                     },
                                 ) { item ->
-                                    ProviderHomeCard(
-                                        item = item,
-                                        onClick = { onOpenItem(item) },
-                                    )
+                                    if (shelf.isVideoShelf()) {
+                                        VideoCard(
+                                            item = item,
+                                            colors = colors,
+                                            onClick = { onOpenItem(item) },
+                                        )
+                                    } else {
+                                        ProviderHomeCard(
+                                            item = item,
+                                            colors = colors,
+                                            onClick = { onOpenItem(item) },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1778,10 +2192,9 @@ private fun ProviderBrowseScreen(
             }
         }
 
-        // El blur cubre el borde superior, pero los controles se dibujan encima.
         TopFadeBlur(
             hazeState = hazeState,
-            pageColor = MaterialTheme.colorScheme.background,
+            pageColor = colors.background,
             modifier = Modifier.align(Alignment.TopCenter),
         )
 
@@ -1795,14 +2208,14 @@ private fun ProviderBrowseScreen(
         ) {
             IconButton(onClick = onBack) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    imageVector = LioraIcons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Volver",
-                    tint = MaterialTheme.colorScheme.onBackground,
+                    tint = colors.primaryText,
                 )
             }
             Text(
                 text = page.title,
-                color = MaterialTheme.colorScheme.onBackground,
+                color = colors.primaryText,
                 fontSize = 20.sp,
                 lineHeight = 24.sp,
                 fontWeight = FontWeight.ExtraBold,

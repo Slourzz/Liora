@@ -261,6 +261,7 @@ fun LioraGlassMenuItem(
     textColor: Color = Color.Unspecified,
     selectedColor: Color = Color.Unspecified,
     leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
 ) {
     val isLightTheme = !isSystemInDarkTheme()
     val resolvedTextColor =
@@ -299,6 +300,9 @@ fun LioraGlassMenuItem(
         if (selected) {
             Spacer(Modifier.width(8.dp))
             MenuCheckmark(color = resolvedSelectedColor)
+        } else if (trailingIcon != null) {
+            Spacer(Modifier.width(8.dp))
+            trailingIcon()
         }
     }
 }

@@ -50,9 +50,12 @@ internal fun ProviderCollection.isSingleRelease(): Boolean {
  * variantes mayores cambiando el sufijo de tamaño. Si la URL no trae ese
  * sufijo, se deja tal cual.
  */
-internal fun largeProviderArtwork(url: String?, size: Int = 544): String? {
+internal fun largeProviderArtwork(url: String?, size: Int = 1024): String? {
     if (url.isNullOrBlank()) return null
-    return url.replace(Regex("=w\\d+-h\\d+"), "=w$size-h$size")
+    return url
+        .replace(Regex("=w\\d+-h\\d+([^\$&]*)"), "=w$size-h$size$1")
+        .replace(Regex("=s\\d+([^\$&]*)"), "=s$size$1")
+        .replace(Regex("hqdefault\\.jpg"), "maxresdefault.jpg")
 }
 
 private val YEAR = Regex("^\\d{4}$")

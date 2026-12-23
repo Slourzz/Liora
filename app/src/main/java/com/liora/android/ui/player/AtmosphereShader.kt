@@ -102,8 +102,11 @@ half4 main(float2 fragCoord) {
 }
 """
 
-/** Milisegundos entre pasos del flujo: veinte por segundo bastan y sobran. */
-internal const val AtmosphereStepMs = 50L
+/**
+ * Milisegundos entre pasos del flujo. El campo se mueve despacio, pero a 20
+ * pasos por segundo el ojo nota el escalonado; se refresca a ~60.
+ */
+internal const val AtmosphereStepMs = 16L
 
 /**
  * A qué fracción de la pantalla se pinta el fondo antes de estirarlo. El campo

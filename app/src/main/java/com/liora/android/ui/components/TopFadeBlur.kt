@@ -53,8 +53,10 @@ fun TopFadeBlur(
     pageColor: Color,
     modifier: Modifier = Modifier,
     alpha: Float = 1f,
+    force: Boolean = false,
 ) {
-    if (!LocalLioraGlassMode.current || alpha <= 0f) return
+    if (!force && (!LocalLioraGlassMode.current || alpha <= 0f)) return
+    if (alpha <= 0f) return
 
     val statusBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val fadeHeight = statusBarHeight + 52.dp + FadeRun

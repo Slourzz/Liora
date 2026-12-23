@@ -1,12 +1,19 @@
 package com.liora.android.extensions
 
 import android.content.Context
+import android.content.res.AssetManager
 import android.util.Log
+import com.liora.android.data.apple.AppleMusicAccountRepository
+import com.liora.android.data.apple.AppleMusicPlaylistRepository
+import com.liora.android.data.canvas.SpotifyCanvasRepository
 import com.liora.android.data.prefs.LioraPrefs
+import com.liora.android.data.spotify.SpotifyPlaylistRepository
+import com.liora.android.extensions.art.AnimatedArtworkCache
 import com.liora.android.extensions.audio.AudioSourceAdapter
 import com.liora.android.extensions.audio.DownloadManager
 import com.liora.android.extensions.install.ExtensionInstaller
 import com.liora.android.extensions.install.PackageValidator
+import com.liora.android.extensions.model.AnimatedArtwork
 import com.liora.android.extensions.model.ExtensionException
 import com.liora.android.extensions.model.ExtensionManifest
 import com.liora.android.extensions.model.ProviderType
@@ -26,6 +33,9 @@ import com.liora.android.extensions.runtime.JsExtensionRuntime
 import com.liora.android.extensions.youtube.YoutubeResolver
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
 /**
@@ -62,7 +72,7 @@ class ExtensionsService(
     val sessions = SessionStore(appContext)
 
     /** El resolutor nativo de YouTube Music, compartido por las extensiones. */
-    val youtube = YoutubeResolver(sessions)
+    val youtube = YoutubeResolver(sessions, appContext)
 
     /** Login, validación y selección de las cuentas/canales de YouTube Music. */
     val accounts = AccountManager(sessions, youtube)
@@ -106,6 +116,46 @@ class ExtensionsService(
 
     /** El adaptador que traduce las fuentes de los proveedores a Media3. */
     val audio = AudioSourceAdapter(appContext)
+
+    /** La caché de portadas animadas, compartida por toda la app. */
+    private val animatedArtworkCache = AnimatedArtworkCache(appContext)
+
+    /**
+     * El Canvas original de Spotify.
+     *
+     * Vive aquí, junto a las extensiones, porque es otra fuente de portada
+     * animada: el reproductor solo ve [AnimatedArtwork] y no le importa si
+     * vino de una extensión o de la sesión de Spotify del usuario.
+     */
+    val spotifyCanvas = SpotifyCanvasRepository(appContext, prefs)
+
+    /** Lee las playlists de la cuenta de Spotify para importarlas a Liora. */
+    val spotifyPlaylists = SpotifyPlaylistRepository(
+        getJson = spotifyCanvas::authorizedApiGet,
+        postPathfinder = spotifyCanvas::authorizedPathfinderPost,
+        getPublicHtml = spotifyCanvas::publicGet,
+        getWebLibraryJson = spotifyCanvas::harvestLibraryJson,
+    )
+
+    /** Lee playlists y álbumes públicos de Apple Music a partir de su enlace web. */
+    val appleMusicPlaylists = AppleMusicPlaylistRepository(
+        getPublicHtml = spotifyCanvas::publicGet,
+        developerTokenProvider = { sessions.appleMusicSession()?.developerToken },
+        userTokenProvider = { sessions.appleMusicSession()?.userToken },
+    )
+
+    /** Valida la sesión de cuenta de Apple Music antes de guardarla. */
+    val appleMusicAccount = AppleMusicAccountRepository()
+
+    private val _revision = MutableStateFlow(0)
+
+    /**
+     * Sube cuando una extensión se activa o desactiva.
+     *
+     * La interfaz la observa para volver a resolver la portada animada de la
+     * canción actual sin reiniciar la app.
+     */
+    val revision: StateFlow<Int> = _revision.asStateFlow()
 
     // ------------------------------------------------------------- repositorios
 
@@ -155,9 +205,15 @@ class ExtensionsService(
 
     /** Quita una extensión y la descarga del registro. */
     suspend fun uninstall(extensionId: String) = withContext(Dispatchers.IO) {
+        if (isBundled(extensionId)) {
+            // Una extensión de serie no debe volver sola al siguiente arranque.
+            prefs.removedBundledExtensions = prefs.removedBundledExtensions + extensionId
+        }
         registry.find(extensionId)?.runtime?.unload()
         registry.unregister(extensionId)
         installer.remove(extensionId)
+        animatedArtworkCache.clear()
+        _revision.value = _revision.value + 1
     }
 
     /** Activa o desactiva una extensión sin desinstalarla. */
@@ -168,6 +224,12 @@ class ExtensionsService(
         } else {
             prefs.disabledExtensions + extensionId
         }
+        // Un «no hay portada animada» guardado mientras estaba apagada no
+        // puede impedir que se busque ahora que está encendida.
+        if (registry.find(extensionId)?.types?.contains(ProviderType.ARTWORK) == true) {
+            animatedArtworkCache.clear()
+        }
+        _revision.value = _revision.value + 1
     }
 
     /** ¿Está activada una extensión? */
@@ -216,6 +278,109 @@ class ExtensionsService(
         return installer.installed().firstOrNull { it.id == extensionId }
     }
 
+    // ------------------------------------------------------- portadas animadas
+
+    /**
+     * La portada animada de una canción, si hay una extensión activa que la
+     * sepa dar.
+     *
+     * La búsqueda se cachea por canción: ni el reproductor ni la interfaz
+     * vuelven a preguntar al proveedor cada vez que se pinta la portada.
+     */
+    suspend fun animatedArtwork(
+        title: String,
+        artist: String,
+        album: String,
+    ): AnimatedArtwork? {
+        // Sin proveedor activo no se toca la caché: apagar la extensión debe
+        // quitar la animación al instante.
+        val available = providers(ProviderType.ARTWORK)
+        if (available.isEmpty()) return null
+        return animatedArtworkCache.resolve(title, artist, album) {
+            providers.animatedArtwork(title, artist, album)
+        }
+    }
+
+    /** Vacía la caché de portadas animadas. */
+    fun clearAnimatedArtworkCache() = animatedArtworkCache.clear()
+
+    // ------------------------------------------------------- extensiones de serie
+
+    /**
+     * Copia las extensiones que vienen dentro del APK, si les falta.
+     *
+     * Solo se siembra una extensión integrada cuando no está instalada y el
+     * usuario no la ha quitado. Si cambia la versión empaquetada, se
+     * actualiza sola; los ajustes y el estado activado/desactivado viven en
+     * las preferencias y no se tocan.
+     */
+    private fun seedBundledExtensions() {
+        val assets: AssetManager = appContext.assets
+        val bundled = runCatching { assets.list(BUNDLED_ROOT)?.toList().orEmpty() }
+            .getOrDefault(emptyList())
+        var updated = false
+        for (id in bundled) {
+            if (id in prefs.removedBundledExtensions) continue
+            val manifestText = runCatching {
+                assets.open("$BUNDLED_ROOT/$id/${PackageValidator.MANIFEST_NAME}")
+                    .bufferedReader()
+                    .use { it.readText() }
+            }.getOrNull() ?: continue
+            val bundledManifest = runCatching { ExtensionManifest.parse(manifestText) }
+                .getOrElse { error ->
+                    Log.w("LioraExt", "La extensión integrada '$id' no es válida: ${error.message}")
+                    null
+                } ?: continue
+
+            val target = installer.directoryOf(bundledManifest.id)
+            val current = File(target, PackageValidator.MANIFEST_NAME)
+                .takeIf { it.exists() }
+                ?.let { file ->
+                    runCatching { ExtensionManifest.parse(file.readText()) }.getOrNull()
+                }
+            if (current != null && current.version == bundledManifest.version) continue
+
+            runCatching {
+                if (target.exists()) target.deleteRecursively()
+                copyAssetTree("$BUNDLED_ROOT/$id", target)
+                updated = true
+                Log.i("LioraExt", "Extensión integrada preparada: ${bundledManifest.id} ${bundledManifest.version}")
+            }.onFailure { error ->
+                Log.w("LioraExt", "No se pudo preparar la extensión integrada '$id': ${error.message}")
+            }
+        }
+        // Una versión nueva de una extensión de serie puede cambiar lo que
+        // responde: las respuestas guardadas de la anterior ya no valen.
+        if (updated) animatedArtworkCache.clear()
+    }
+
+    /** Copia un directorio de assets a disco, respetando su estructura. */
+    private fun copyAssetTree(assetPath: String, target: File) {
+        val assets = appContext.assets
+        val children = assets.list(assetPath).orEmpty()
+        if (children.isEmpty()) {
+            // Es un fichero (o un directorio vacío): se copia tal cual.
+            target.parentFile?.mkdirs()
+            if (!target.exists() || target.isDirectory) {
+                runCatching {
+                    assets.open(assetPath).use { input ->
+                        target.outputStream().use { output -> input.copyTo(output) }
+                    }
+                }
+            }
+            return
+        }
+        target.mkdirs()
+        for (child in children) {
+            copyAssetTree("$assetPath/$child", File(target, child))
+        }
+    }
+
+    /** ¿Esta extensión viene dentro del APK? */
+    private fun isBundled(extensionId: String): Boolean = runCatching {
+        appContext.assets.list("$BUNDLED_ROOT/$extensionId")?.isNotEmpty() == true
+    }.getOrDefault(false)
+
     /**
      * Carga las extensiones instaladas.
      *
@@ -223,6 +388,7 @@ class ExtensionsService(
      * y, si falla, se anota su error sin impedir que las demás funcionen.
      */
     suspend fun loadInstalled(): List<ProviderEntry> = withContext(Dispatchers.IO) {
+        seedBundledExtensions()
         val loaded = mutableListOf<ProviderEntry>()
         for (manifest in installer.installed()) {
             if (manifest.id.equals(BUILTIN_YOUTUBE_ID, ignoreCase = true)) {
@@ -237,6 +403,10 @@ class ExtensionsService(
             val entry = load(manifest)
             loaded += entry
         }
+        // Las extensiones ya están disponibles: quien tuviera una canción
+        // sonando antes de que terminara la carga puede volver a resolver su
+        // portada animada.
+        _revision.value = _revision.value + 1
         loaded
     }
 
@@ -360,6 +530,9 @@ class ExtensionsService(
 
     private companion object {
         const val BUILTIN_YOUTUBE_ID = "ytmusic"
+
+        /** Dónde viven las extensiones que el APK trae consigo. */
+        const val BUNDLED_ROOT = "extensions"
     }
 
 }

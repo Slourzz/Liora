@@ -73,6 +73,14 @@ import kotlin.math.sign
  *   defaults to iOS-style blue (`#0088FF` light / `#0091FF` dark). Pass any [Color]
  *   (e.g. [Color.Black]) to override.
  * @param specular The specular setting for the base pill
+ * @param containerColor Surface fill drawn over the glass. When `null`, uses the
+ *   Prismal default derived from [isDarkTheme] (or the system when `null`).
+ * @param isDarkTheme Forces the light/dark palette used by [containerColor] and the
+ *   selection droplet. Pass the app theme so the bar follows the in-app setting
+ *   instead of the phone mode.
+ * @param depthEffect Passed through to the lens refraction.
+ * @param chromaticAberration Dispersion strength of the refracting edge.
+ * @param depthShadow Drop shadow beneath the glass; pass `null` to disable.
  */
 @Composable
 fun PrismalGlassBottomTabs(
@@ -86,12 +94,18 @@ fun PrismalGlassBottomTabs(
     tintDropletContent: Boolean = true,
     dropletContentTint: Color? = null,
     specular: (() -> PrismalSpecular?)? = { PrismalSpecular.Default },
+    containerColor: Color? = null,
+    isDarkTheme: Boolean? = null,
+    depthEffect: Boolean = false,
+    chromaticAberration: Float = 0f,
+    depthShadow: (() -> PrismalDepthShadow?)? = { PrismalDepthShadow.Default },
     content: @Composable RowScope.() -> Unit
 ) {
-    val isLightTheme = !isSystemInDarkTheme()
+    val darkMode = isDarkTheme ?: isSystemInDarkTheme()
+    val isLightTheme = !darkMode
     val effectiveDropletTint = dropletContentTint ?: if (isLightTheme) Color(0xFF0088FF) else Color(0xFF0091FF)
-    val containerColor = if (isLightTheme) Color(0xFFFAFAFA).copy(0.4f)
-    else Color(0xFF121212).copy(0.4f)
+    val effectiveContainerColor = containerColor ?: if (darkMode) Color(0xFF121212).copy(0.4f)
+    else Color(0xFFFAFAFA).copy(0.4f)
 
     val tabsBackdrop = rememberPrismalGlassLayer()
     val dropletBackdrop = rememberPrismalMergedSource(backdrop, tabsBackdrop)
@@ -212,16 +226,19 @@ fun PrismalGlassBottomTabs(
                                 luminance = luminance(),
                                 blurRadiusPx = with(density) { 8.dp.toPx() },
                                 refractionHeightPx = with(density) { 24.dp.toPx() },
-                                refractionAmountPx = with(density) { 24.dp.toPx() }
+                                refractionAmountPx = with(density) { 24.dp.toPx() },
+                                depthEffect = depthEffect,
+                                chromaticAberration = chromaticAberration
                             )
                         },
+                        depthShadow = depthShadow,
                         layerBlock = {
                             val progress = dampedDragAnimation.pressProgress
                             val scale = lerp(1f, 1f + 16.dp.toPx() / size.width, progress)
                             scaleX = scale
                             scaleY = scale
                         },
-                        onDrawSurface = { drawRect(containerColor) }
+                        onDrawSurface = { drawRect(effectiveContainerColor) }
                     )
                     .then(interactivePrismalSpecular.modifier)
                     .height(64.dp)
@@ -250,14 +267,17 @@ fun PrismalGlassBottomTabs(
                                 luminance = luminance(),
                                 blurRadiusPx = with(density) { 8.dp.toPx() },
                                 refractionHeightPx = with(density) { 24.dp.toPx() } * progress,
-                                refractionAmountPx = with(density) { 24.dp.toPx() } * progress
+                                refractionAmountPx = with(density) { 24.dp.toPx() } * progress,
+                                depthEffect = depthEffect,
+                                chromaticAberration = chromaticAberration
                             )
                         },
                         specular = {
                             val progress = dampedDragAnimation.pressProgress
                             PrismalSpecular.Default.copy(alpha = progress)
                         },
-                        onDrawSurface = { drawRect(containerColor) }
+                        depthShadow = depthShadow,
+                        onDrawSurface = { drawRect(effectiveContainerColor) }
                     )
                     .then(interactivePrismalSpecular.modifier)
                     .height(56.dp)

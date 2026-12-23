@@ -40,6 +40,16 @@ class LyricsStore(context: Context) {
     private val directory = File(context.filesDir, DirectoryName)
 
     /**
+     * Marca de la limpieza única de traducciones antiguas. Las versiones
+     * anteriores podían guardar un párrafo entero como traducción de la
+     * primera línea; esas traducciones ya no valen.
+     */
+    private val translationFixMarker = File(context.filesDir, "letras/.translations-v2")
+
+    @Volatile
+    private var translationsChecked = false
+
+    /**
      * Lo que hay guardado con [song], o null si todavía no se ha buscado (o si
      * lo guardado ya no sirve).
      */
@@ -75,6 +85,56 @@ class LyricsStore(context: Context) {
             lines = lines,
             attribution = root.optJSONObject(AttributionKey).toAttribution(),
         )
+    }
+
+    /**
+     * Limpia una sola vez las traducciones guardadas por versiones anteriores.
+     *
+     * El fallo hacía que ML Kit devolviera todo un lote como un párrafo y la
+     * traducción acabara entera en la primera línea. Como esas traducciones ya
+     * estaban escritas junto a la letra, no basta con arreglar el traductor:
+     * hay que soltarlas para que se vuelvan a generar bien. La letra original
+     * se conserva; solo se pierde la traducción vieja.
+     */
+    suspend fun invalidateLegacyTranslations() {
+        if (translationsChecked) return
+        withContext(Dispatchers.IO) {
+            if (translationsChecked) return@withContext
+            if (translationFixMarker.isFile) {
+                translationsChecked = true
+                return@withContext
+            }
+            runCatching {
+                directory.listFiles()?.forEach { file ->
+                    if (!file.isFile || !file.name.endsWith(".json")) return@forEach
+                    val root = runCatching {
+                        JSONObject(file.readText(StandardCharsets.UTF_8))
+                    }.getOrNull() ?: return@forEach
+                    if (root.optInt(FormatVersionKey, 0) != FormatVersion) return@forEach
+                    val lines = root.optJSONArray(LinesKey) ?: return@forEach
+                    var changed = false
+                    for (index in 0 until lines.length()) {
+                        val line = lines.optJSONObject(index) ?: continue
+                        if (line.has("translation")) {
+                            line.remove("translation")
+                            changed = true
+                        }
+                        if (line.has("transliteration")) {
+                            line.remove("transliteration")
+                            changed = true
+                        }
+                    }
+                    if (changed) {
+                        file.writeText(root.toString(), StandardCharsets.UTF_8)
+                    }
+                }
+                // La caché del traductor también contiene el resultado viejo.
+                File(directory.parentFile, "traducciones").deleteRecursively()
+                translationFixMarker.parentFile?.mkdirs()
+                translationFixMarker.writeText("2", StandardCharsets.UTF_8)
+                translationsChecked = true
+            }
+        }
     }
 
     /** Guarda [result] con la pista, para no volver a buscarlo. */

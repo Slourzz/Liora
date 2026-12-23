@@ -41,12 +41,28 @@ class LocalAudioDecoder(private val context: Context) {
         }
     }
 
+    fun createExtractor(uri: Uri, mediaDataSource: android.media.MediaDataSource?): MediaExtractor {
+        if (uri.scheme in listOf("http", "https")) {
+            require(mediaDataSource != null) { "Streaming HTTP requiere OkHttpMediaDataSource" }
+        }
+        android.util.Log.i(
+            "LioraAutoMix",
+            "createExtractor: uri=${uri.scheme}://${uri.host}, usingCustomSource=${mediaDataSource != null}"
+        )
+        return MediaExtractor().apply {
+            if (mediaDataSource != null) {
+                setDataSource(mediaDataSource)
+            } else {
+                setDataSource(context, uri, null)
+            }
+        }
+    }
+
     /** Sondeo rápido de duración para una pista aún sin analizar. */
-    fun playableDurationUs(uri: Uri): Long? {
-        require(uri.scheme in listOf("content", "file"))
-        val extractor = MediaExtractor()
+    fun playableDurationUs(uri: Uri, mediaDataSource: android.media.MediaDataSource? = null): Long? {
+        require(uri.scheme in listOf("content", "file", "http", "https"))
+        val extractor = createExtractor(uri, mediaDataSource)
         try {
-            setDataSourceSafely(extractor, uri)
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)
                     ?.startsWith("audio/") == true
@@ -81,15 +97,15 @@ class LocalAudioDecoder(private val context: Context) {
         onProgress: suspend (Float) -> Unit = {},
         // Análisis/mezcla: el seek conserva el reloj PCM absoluto.
         seekToUs: Long = 0,
+        mediaDataSource: android.media.MediaDataSource? = null,
     ) {
-        require(uri.scheme in listOf("content", "file")) {
-            "AutoMix analiza archivos locales"
+        require(uri.scheme in listOf("content", "file", "http", "https")) {
+            "AutoMix analiza archivos locales o streaming HTTP"
         }
         require(seekToUs in 0..3_600_000_000L)
-        val extractor = MediaExtractor()
+        val extractor = createExtractor(uri, mediaDataSource)
         var codec: MediaCodec? = null
         try {
-            setDataSourceSafely(extractor, uri)
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)
                     ?.startsWith("audio/") == true
@@ -108,13 +124,18 @@ class LocalAudioDecoder(private val context: Context) {
                         }
                     ) {
                         (head.get(head.position() + 10).toInt() and 255) or
-                            ((head.get(head.position() + 11).toInt() and 255) shl 8)
+                                ((head.get(head.position() + 11).toInt() and 255) shl 8)
                     } else {
                         null
                     }
                 }
             } else {
                 null
+            }
+            val encoderDelay = if (mime != "audio/opus" && inputFormat.containsKey(MediaFormat.KEY_ENCODER_DELAY)) {
+                inputFormat.getInteger(MediaFormat.KEY_ENCODER_DELAY).coerceAtLeast(0)
+            } else {
+                0
             }
             // Preroll real de códecs y del sinc. Los formatos sin seek
             // conservan la decodificación secuencial, no un reloj inventado.
@@ -141,6 +162,7 @@ class LocalAudioDecoder(private val context: Context) {
             var announced = false
             val scratch = FloatArray(32_768)
             var decodedFrames = 0L
+            var framesToTrim = if (!sought) encoderDelay else 0
             var lastProgress = -1f
 
             suspend fun accept(buffer: ByteBuffer, ptsUs: Long) {
@@ -149,7 +171,8 @@ class LocalAudioDecoder(private val context: Context) {
                         require(ptsUs >= 0 && ptsUs < seekToUs) {
                             "El decoder no conservó un inicio anterior al cue"
                         }
-                        (ptsUs * (rate / 1_000_000.0)).roundToLong() + (opusPreSkip ?: 0)
+                        ((ptsUs * (rate / 1_000_000.0)).roundToLong() - encoderDelay + (opusPreSkip ?: 0))
+                            .coerceAtLeast(0L)
                     } else {
                         0L
                     }
@@ -181,8 +204,8 @@ class LocalAudioDecoder(private val context: Context) {
                                 ((buffer.get().toInt() and 255) - 128) / 128f
                             AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
                                 val v = (buffer.get().toInt() and 255) or
-                                    ((buffer.get().toInt() and 255) shl 8) or
-                                    (buffer.get().toInt() shl 16)
+                                        ((buffer.get().toInt() and 255) shl 8) or
+                                        (buffer.get().toInt() shl 16)
                                 v / 8388608f
                             }
                             AudioFormat.ENCODING_PCM_32BIT ->
@@ -191,11 +214,26 @@ class LocalAudioDecoder(private val context: Context) {
                         }
                         require(scratch[i].isFinite()) { "Muestras PCM no finitas" }
                     }
-                    decodedFrames += count / channels
-                    require(decodedFrames <= rate * 3_600L) {
-                        "Límite del analizador: 60 minutos"
+                    val frameCount = count / channels
+                    if (framesToTrim > 0) {
+                        val trim = minOf(framesToTrim, frameCount)
+                        framesToTrim -= trim
+                        val remainingFrames = frameCount - trim
+                        if (remainingFrames <= 0) continue
+                        val remainingSamples = remainingFrames * channels
+                        scratch.copyInto(scratch, destinationOffset = 0, startIndex = trim * channels, endIndex = count)
+                        decodedFrames += remainingFrames
+                        require(decodedFrames <= rate * 3_600L) {
+                            "Límite del analizador: 60 minutos"
+                        }
+                        onPcm(scratch, remainingSamples)
+                    } else {
+                        decodedFrames += frameCount
+                        require(decodedFrames <= rate * 3_600L) {
+                            "Límite del analizador: 60 minutos"
+                        }
+                        onPcm(scratch, count)
                     }
-                    onPcm(scratch, count)
                 }
                 val progress = if (duration > 0) {
                     (decodedFrames * 1_000_000.0 / rate / duration)

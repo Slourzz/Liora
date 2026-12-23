@@ -17,7 +17,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!--- Vibración de las paradas (detentes) del slider de cristal y elementos de la app -->
+    <!-- Vibración de las paradas (detentes) del slider de cristal y elementos de la app -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
@@ -31,10 +31,15 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.LioraAndroid">
 
+        <!-- Permite medir el rendimiento de la app Release por ADB
+             (gfxinfo/Perfetto) sin hacerla depurable. -->
+        <profileable android:shell="true" />
+
         <!-- Actividad principal: ya no declara el filtro LAUNCHER,
              ese lo aportan los alias de icono de abajo. -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:exported="true" />
 
         <!-- ================= Selector de icono =================
@@ -44,10 +49,52 @@
              ==================================================== -->
         <activity-alias
             android:name=".icon.Glass"
-            android:enabled="true"
+            android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher"
             android:roundIcon="@mipmap/ic_launcher_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".icon.Monochromatic"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_monochromatic"
+            android:roundIcon="@mipmap/ic_launcher_monochromatic"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".icon.Duotone"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:label="@string/app_name"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".icon.Predeterminado"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_predeterminado"
+            android:roundIcon="@mipmap/ic_launcher_predeterminado"
             android:label="@string/app_name"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -141,6 +188,18 @@
             android:name=".service.DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Permite compartir archivos de letras mediante FileProvider -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
     </application>
 
 </manifest>

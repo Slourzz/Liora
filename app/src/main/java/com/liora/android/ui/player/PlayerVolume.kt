@@ -28,10 +28,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.VolumeDown
-import androidx.compose.material.icons.rounded.VolumeUp
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +40,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -56,6 +55,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlin.math.roundToInt
+import com.liora.android.ui.icons.LioraSoftSpeaker
 
 /** Levanta un poco los tonos oscuros para que el acento siga legible sobre el player. */
 private fun brightenVolumeAccent(color: Color): Color = Color(
@@ -84,15 +84,11 @@ internal fun PlayerVolumeBar(
     }
     var isInteracting by remember { mutableStateOf(false) }
 
-    val iconTint by animateColorAsState(
-        targetValue = accentColor?.let(::brightenVolumeAccent)
-            ?: Color.White,
-        animationSpec = tween(durationMillis = 360, easing = LinearEasing),
-        label = "color dominante de iconos de volumen",
-    )
+    val baseAccent = accentColor ?: Color(0xFF6A5E78)
+    val uiTint = lerp(Color.White, baseAccent, 0.36f)
 
     val trackHeight by animateDpAsState(
-        targetValue = if (isInteracting) 11.dp else 7.dp,
+        targetValue = if (isInteracting) 11.dp else 7.5.dp,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMedium,
@@ -160,19 +156,20 @@ internal fun PlayerVolumeBar(
         animationSpec = tween(durationMillis = 120, easing = LinearEasing),
         label = "volumen multimedia",
     )
+    val volumeFraction = animatedVolume.coerceIn(0f, 1f)
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(30.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(
-            imageVector = Icons.Rounded.VolumeDown,
-            contentDescription = "Bajar volumen",
-            tint = iconTint,
-            modifier = Modifier.size(18.dp),
+        LioraSoftSpeaker(
+            level = 0f,
+            muted = false,
+            tint = uiTint.copy(alpha = 0.55f),
+            height = 18.dp,
         )
 
         Box(
@@ -239,23 +236,23 @@ internal fun PlayerVolumeBar(
                     .fillMaxWidth()
                     .height(trackHeight)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.20f)),
+                    .background(uiTint.copy(alpha = 0.18f)),
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(animatedVolume.coerceIn(0f, 1f))
+                        .fillMaxWidth(volumeFraction)
                         .height(trackHeight)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.76f)),
+                        .background(uiTint.copy(alpha = 0.78f)),
                 )
             }
         }
 
-        Icon(
-            imageVector = Icons.Rounded.VolumeUp,
-            contentDescription = "Subir volumen",
-            tint = iconTint,
-            modifier = Modifier.size(18.dp),
+        LioraSoftSpeaker(
+            level = volumeFraction,
+            muted = volumeFraction <= 0.001f,
+            tint = uiTint.copy(alpha = 0.55f),
+            height = 18.dp,
         )
     }
 }

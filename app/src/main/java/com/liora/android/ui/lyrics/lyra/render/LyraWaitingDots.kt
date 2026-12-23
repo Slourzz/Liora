@@ -46,14 +46,54 @@ internal fun LyraWaitingDots(
     positionMs: Double,
     isPlaying: Boolean,
     /*
-     * Nivel Simple: la coreografía completa de AMLL (respiración del grupo
-     * y encendido secuencial en tres tramos), sin muelles ni halo.
+     * Nivel Simple: la coreografía de AMLL (encendido secuencial en tres
+     * tramos), sin respiración, sin muelles ni halo.
      */
     simpleStyle: Boolean = false,
+    /*
+     * Nivel Normal: la coreografía COMPLETA de AMLL — entrada, espera
+     * (respiración del grupo + encendido secuencial) y salida — con las
+     * medidas AMLL (LYRA_AMLL_DOT_*). Exagerado sigue con los muelles Spicy.
+     */
+    normalStyle: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val density =
         LocalDensity.current
+
+    val amllNormal =
+        normalStyle &&
+                !simpleStyle
+
+    val useAmll =
+        simpleStyle ||
+                normalStyle
+
+    /*
+     * Medidas: Normal usa las de AMLL; Simple y Exagerado conservan las suyas.
+     */
+    val dotDiameterDp =
+        if (amllNormal) {
+            LYRA_AMLL_DOT_DIAMETER
+        } else {
+            LYRA_DOT_DIAMETER
+        }
+
+    val dotGapDp =
+        if (amllNormal) {
+            LYRA_AMLL_DOT_GAP
+        } else {
+            LYRA_DOT_GAP
+        }
+
+    val canvasContentWidth =
+        if (amllNormal) {
+            dotDiameterDp * 3 +
+                    dotGapDp * 2 +
+                    LYRA_AMLL_DOT_TRAILING_ROOM
+        } else {
+            LYRA_DOT_CANVAS_WIDTH
+        }
 
     /*
      * Entrada y salida al estilo de AMLL.
@@ -81,17 +121,17 @@ internal fun LyraWaitingDots(
         )
 
     var groupVisual by
-        remember(
-            gap.startMs,
-            gap.endMs,
-        ) {
-            mutableStateOf(
-                LyraDotsGroupVisual(
-                    scale = 1f,
-                    opacity = 0f,
-                ),
-            )
-        }
+    remember(
+        gap.startMs,
+        gap.endMs,
+    ) {
+        mutableStateOf(
+            LyraDotsGroupVisual(
+                scale = 1f,
+                opacity = 0f,
+            ),
+        )
+    }
 
     val latestPositionMs =
         rememberUpdatedState(
@@ -148,8 +188,8 @@ internal fun LyraWaitingDots(
     }
 
     /*
-     * El estado del modo Simple: una función pura del reloj — la misma
-     * coreografía de AMLL (breathing + tres tramos de encendido) sin muelles.
+     * Estado AMLL: una función pura del reloj. Normal añade la respiración
+     * del grupo durante la espera; Simple no.
      */
     val amllState =
         remember(
@@ -157,28 +197,30 @@ internal fun LyraWaitingDots(
             gap.endMs,
             dotAnimationEndMs,
             enterHoldMs,
+            amllNormal,
         ) {
             LyraAmllDotsState(
                 gapStartMs = gap.startMs,
                 enterHoldMs = enterHoldMs,
                 bodyEndMs = dotAnimationEndMs,
+                breathing = amllNormal,
             )
         }
 
-    val latestSimpleStyle =
+    val latestAmllStyle =
         rememberUpdatedState(
-            simpleStyle,
+            useAmll,
         )
 
     val dotDiameterPx =
         with(density) {
-            LYRA_DOT_DIAMETER
+            dotDiameterDp
                 .toPx()
         }
 
     val dotGapPx =
         with(density) {
-            LYRA_DOT_GAP
+            dotGapDp
                 .toPx()
         }
 
@@ -201,7 +243,7 @@ internal fun LyraWaitingDots(
     val canvasWidthPx =
         with(density) {
             (
-                    LYRA_DOT_CANVAS_WIDTH +
+                    canvasContentWidth +
                             LYRA_DOT_CANVAS_HEADROOM
                     )
                 .toPx()
@@ -311,11 +353,11 @@ internal fun LyraWaitingDots(
                 }
 
             if (
-                latestSimpleStyle.value
+                latestAmllStyle.value
             ) {
                 /*
-                 * Nivel Simple: todo sale de resolver el reloj contra la
-                 * coreografía de AMLL —sin muelles y sin halo—.
+                 * Niveles Simple y Normal: todo sale de resolver el reloj
+                 * contra la coreografía de AMLL —sin muelles y sin halo—.
                  */
                 val snapshot =
                     amllState.snapshot(
@@ -333,7 +375,7 @@ internal fun LyraWaitingDots(
                             glow = 0f,
                             opacity =
                                 snapshot.dotOpacities[
-                                        dotIndex
+                                    dotIndex
                                 ],
                         )
                     }
@@ -385,7 +427,7 @@ internal fun LyraWaitingDots(
             modifier =
                 Modifier
                     .width(
-                        LYRA_DOT_CANVAS_WIDTH +
+                        canvasContentWidth +
                                 LYRA_DOT_CANVAS_HEADROOM,
                     )
                     .height(
@@ -1140,6 +1182,23 @@ private val LYRA_DOT_GAP =
     2.dp
 
 /*
+ * Medidas del nivel Normal (estilo AMLL), tomadas del CSS real:
+ *   .interludeDots { gap: 0.18em }  y  cada punto: width/height 0.3em.
+ * Son relativas al tamaño de la letra. Con una letra de ~33 sp salen
+ * 10 dp de diámetro y 6 dp de separación. Ajusta con:
+ *   diámetro = 0.30 × tamaño de letra,  separación = 0.18 × tamaño de letra.
+ */
+private val LYRA_AMLL_DOT_DIAMETER =
+    14.dp
+
+private val LYRA_AMLL_DOT_GAP =
+    3.dp
+
+/** Holgura a la derecha de los tres puntos dentro del lienzo. */
+private val LYRA_AMLL_DOT_TRAILING_ROOM =
+    7.dp
+
+/*
  * Ya no necesitamos 62dp.
  * Los puntos reales son pequeños y esto es overlay.
  */
@@ -1212,7 +1271,7 @@ private const val LYRA_DOTS_MIN_DURATION_MS =
     300.0
 
 /* ─────────────────────────────────────────────
- * MODO SIMPLE — interlude-dots.ts de AMLL, portado
+ * ESTILO AMLL (Simple y Normal) — interlude-dots.ts de AMLL, portado
  * ─────────────────────────────────────────────
  */
 
@@ -1220,7 +1279,7 @@ private const val LYRA_DOTS_MIN_DURATION_MS =
 private const val LYRA_AMLL_DOT3_TRAILING_MS =
     750.0
 
-/** El cuerpo entero dura un ciclo u otro coherente (BREATHE_BASE_PERIOD_MS). */
+/** Periodo base de la respiración (BREATHE_BASE_PERIOD_MS de AMLL). */
 private const val LYRA_AMLL_BREATHE_BASE_PERIOD_MS =
     4000.0
 
@@ -1257,46 +1316,75 @@ private data class LyraAmllDotsSnapshot(
 
 /** La curva de la respiración del grupo de AMLL (breathingProgress). */
 private fun lyraAmllBreathingProgress(
-    cycleT: Double,
+    t: Double,
 ): Double {
-    if (
-        cycleT <=
-        0.0
-    ) {
+    if (t <= 0.0) {
         return 0.0
     }
 
-    if (
-        cycleT >=
-        1.0
-    ) {
+    if (t >= 1.0) {
         return 1.0
     }
 
     val angle =
         4.0 *
                 PI *
-                cycleT
+                t
 
     val s =
         sin(angle)
 
     val c =
         cos(angle)
-    return cycleT -
-            0.084 *
-                    s +
-            0.008 *
-                    (
-                            1.0 -
-                                    c
-                            ) +
-            0.0046 *
-                    s *
-                    (
-                            c -
-                                    s
-                            )
+
+    return t -
+            0.084 * s +
+            0.008 * (1.0 - c) +
+            0.0046 * s * (c - s)
+}
+
+/**
+ * Escala del grupo durante la espera (modo "breathe" de AMLL): sube de 1.0 a
+ * 1.25 en la primera mitad del ciclo y vuelve a 1.0 en la segunda, siguiendo
+ * la curva breathingProgress (arranque y llegada suaves).
+ */
+private fun lyraAmllBreatheScale(
+    internalMs: Double,
+    periodMs: Double,
+): Float {
+    val cycleT =
+        (
+                internalMs %
+                        periodMs
+                ) /
+                periodMs
+
+    val progress =
+        lyraAmllBreathingProgress(
+            cycleT,
+        )
+
+    val maxScale =
+        LYRA_DOTS_MAX_SCALE
+
+    return if (progress <= 0.5) {
+        (
+                1.0 +
+                        (progress / 0.5) *
+                        (maxScale - 1.0)
+                )
+            .toFloat()
+    } else {
+        (
+                maxScale -
+                        (
+                                (progress - 0.5) /
+                                        0.5
+                                ) *
+                        (maxScale - 1.0)
+                )
+            .toFloat()
+    }
 }
 
 /** Fracción de encendido de un punto en un instante (computeDotFraction). */
@@ -1368,27 +1456,30 @@ private fun lyraAmllDotOpacity(
                             LYRA_AMLL_DOT_ACTIVE_OPACITY -
                                     LYRA_AMLL_DOT_INACTIVE_OPACITY
                             ) *
-                            fraction
-                            .coerceIn(
-                                0.0,
-                                1.0,
-                            )
+                    fraction
+                        .coerceIn(
+                            0.0,
+                            1.0,
+                        )
             )
         .toFloat()
 }
 
 /**
- * La coreografía completa de AMLL para el nivel Simple, como una función
- * pura del reloj: respiración del grupo, encendido secuencial en tramos
- * (dos puntos completos y el tercero a media luz), salida en dos fases con
+ * La coreografía completa de AMLL, como una función pura del reloj:
+ * entrada del grupo, espera (respiración + encendido secuencial en tramos:
+ * dos puntos completos y el tercero a media luz), salida en dos fases con
  * la cola del tercer punto, y espera tenue cuando el hueco es corto.
  * Cero muelles: la misma matemática resuelta cada fotograma.
+ *
+ * [breathing] activa la respiración del grupo durante la espera (nivel Normal).
  */
 private class LyraAmllDotsState(
     private val gapStartMs: Double,
     /** Fin del cuerpo del espectáculo (la salida completa vive después). */
     private val bodyEndMs: Double,
     private val enterHoldMs: Double,
+    private val breathing: Boolean,
 ) {
     /** Duración del cuerpo entre el fin de la espera de entrada y la salida. */
     private val bodyMs =
@@ -1405,24 +1496,42 @@ private class LyraAmllDotsState(
         bodyMs <
                 LYRA_AMLL_FALLBACK_THRESHOLD_MS
 
-    /** Periodo de la respiración: un ciclo base o los múltiplos que quepan. */
+    /**
+     * Periodo de la respiración (AMLL): bodyMs / max(1, floor(bodyMs / 4000)).
+     * Cada ciclo dura al menos 4 s y el cuerpo termina justo en escala 1.0,
+     * que es donde arranca la salida.
+     */
     private val breathePeriodMs =
-        if (fallbackHold) {
+        if (bodyMs <= 0.0) {
             LYRA_AMLL_BREATHE_BASE_PERIOD_MS
         } else {
-            val breatheCycles =
-                maxOf(
-                    1.0,
-                    (
-                            bodyMs /
-                                    LYRA_AMLL_BREATHE_BASE_PERIOD_MS
-                            ).floorToLong()
-                            .toDouble(),
-                )
-
             bodyMs /
-                    breatheCycles
+                    maxOf(
+                        1.0,
+                        (
+                                bodyMs /
+                                        LYRA_AMLL_BREATHE_BASE_PERIOD_MS
+                                ).floorToLong()
+                            .toDouble(),
+                    )
         }
+
+    /** Factor de respiración del grupo; 1 si el estilo no respira. */
+    private fun breatheFactor(
+        internalMs: Double,
+    ): Float {
+        return if (
+            breathing &&
+            !fallbackHold
+        ) {
+            lyraAmllBreatheScale(
+                internalMs,
+                breathePeriodMs,
+            )
+        } else {
+            1f
+        }
+    }
 
     /** Tramos de encendido: (cuerpo + cola del tercero) / 3, redondeado. */
     private val segmentMs =
@@ -1444,7 +1553,7 @@ private class LyraAmllDotsState(
         } else {
             bodyMs -
                     segmentMs *
-                            2.0
+                    2.0
         }
 
     /** La fracción a la que llega el tercer punto antes de la salida. */
@@ -1624,12 +1733,12 @@ private class LyraAmllDotsState(
                         lyraAmllDotPacked(
                             dotIndex = 2,
                             fraction =
-                                    dot3Target +
-                                            (
-                                                    1.0 -
-                                                            dot3Target
-                                                    ) *
-                                            trailing,
+                                dot3Target +
+                                        (
+                                                1.0 -
+                                                        dot3Target
+                                                ) *
+                                        trailing,
                             internalMs = internalMs,
                         ),
                     ),
@@ -1673,9 +1782,13 @@ private class LyraAmllDotsState(
             )
         }
 
-
-
-        val scale = 1f
+        /*
+         * Respiración del grupo (solo Normal), fórmula clásica de AMLL.
+         */
+        val scale =
+            breatheFactor(
+                internalMs,
+            )
 
         return LyraAmllDotsSnapshot(
             groupVisual =

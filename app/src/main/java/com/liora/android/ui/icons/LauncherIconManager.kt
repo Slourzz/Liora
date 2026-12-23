@@ -17,7 +17,7 @@ object LauncherIconManager {
         val packageManager = context.packageManager
         return IconStyle.entries.firstOrNull { style ->
             isEnabled(packageManager, context, style)
-        } ?: IconStyle.Glass
+        } ?: IconStyle.Monochromatic
     }
 
     /**
@@ -53,6 +53,6 @@ object LauncherIconManager {
         PackageManager.COMPONENT_ENABLED_STATE_DISABLED -> false
         // Sin estado explícito manda lo declarado en el manifiesto,
         // donde solo Glass viene habilitado.
-        else -> style == IconStyle.Glass
+        else -> style == IconStyle.Monochromatic
     }
 }

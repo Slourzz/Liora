@@ -10,12 +10,17 @@ import com.liora.android.data.downloads.DownloadedTrack
 import com.liora.android.data.downloads.providerTrackFromJson
 import com.liora.android.data.downloads.providerTracksFromJson
 import com.liora.android.data.downloads.providerTracksJson
+import com.liora.android.data.model.Song
 import com.liora.android.data.playlists.LioraPlaylist
 import com.liora.android.data.playlists.PlaylistTrack
 import com.liora.android.extensions.model.ProviderTrack
 import com.liora.android.data.lyrics.TranslationLanguages
 import org.json.JSONArray
 import org.json.JSONObject
+import com.liora.android.ui.onboarding.CURRENT_ONBOARDING_VERSION
+import com.liora.android.ui.onboarding.CURRENT_TERMS_VERSION
+import com.liora.android.ui.onboarding.OnboardingPrefsSnapshot
+import com.liora.android.ui.onboarding.YtMusicChoice
 
 /**
  * Preferencias locales de Liora (SharedPreferences, sin dependencias extra).
@@ -43,6 +48,38 @@ class LioraPrefs(context: Context) {
             }
         }
         set(value) = prefs.edit().putString(KEY_APP_STYLE, value.name).apply()
+
+    /**
+     * Los temas de color están activos. Cuando están apagados se usa el tema
+     * simple (grises neutros, [AppStyle.Glass]), sin seguir el fondo de
+     * pantalla ni la portada de la canción.
+     *
+     * Si la clave no existe todavía se deduce del estilo guardado para que
+     * quien ya tenía Glass siga viendo el tema simple y quien tenía Material
+     * You o Dinámico conserve sus colores.
+     */
+    var themesEnabled: Boolean
+        get() = if (prefs.contains(KEY_THEMES_ENABLED)) {
+            prefs.getBoolean(KEY_THEMES_ENABLED, true)
+        } else {
+            appStyle != AppStyle.Glass
+        }
+        set(value) = prefs.edit().putBoolean(KEY_THEMES_ENABLED, value).apply()
+
+    /**
+     * Usa los elementos de cristal líquido (Prismal) en la interfaz. Cuando
+     * está apagado, los mismos elementos se pintan con Haze.
+     *
+     * Si la clave no existe todavía se deduce del estilo guardado: el antiguo
+     * estilo Glass lo tenía activo y los demás no.
+     */
+    var liquidGlassEnabled: Boolean
+        get() = if (prefs.contains(KEY_LIQUID_GLASS_ENABLED)) {
+            prefs.getBoolean(KEY_LIQUID_GLASS_ENABLED, true)
+        } else {
+            appStyle == AppStyle.Glass
+        }
+        set(value) = prefs.edit().putBoolean(KEY_LIQUID_GLASS_ENABLED, value).apply()
 
     /** Activa el ensanchamiento estéreo psicoacústico del reproductor. */
     var spatialAudio: Boolean
@@ -82,6 +119,29 @@ class LioraPrefs(context: Context) {
         return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
+    /**
+     * De dónde salen las portadas de las canciones.
+     *
+     * - [CoverProvider.AppleMusic]: catálogo de Apple Music (iTunes).
+     * - [CoverProvider.YouTubeMusic]: búsqueda de YouTube Music (por defecto).
+     */
+    var coverProvider: CoverProvider
+        get() {
+            val saved = prefs.getString(KEY_COVER_PROVIDER, null)
+            return CoverProvider.entries.firstOrNull { it.name == saved }
+                ?: CoverProvider.YouTubeMusic
+        }
+        set(value) = prefs.edit().putString(KEY_COVER_PROVIDER, value.name).apply()
+
+    /** Observa el proveedor de portadas para refrescar las carátulas ya pintadas. */
+    fun watchCoverProvider(onChange: (CoverProvider) -> Unit): () -> Unit {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == KEY_COVER_PROVIDER) onChange(coverProvider)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
     /** Tema de la app: claro, oscuro o el que tenga el teléfono. */
     var appThemeMode: AppThemeMode
         get() {
@@ -98,6 +158,18 @@ class LioraPrefs(context: Context) {
                 ?: PlayerBackground.Kawarp
         }
         set(value) = prefs.edit().putString(KEY_PLAYER_BACKGROUND, value.name).apply()
+
+    /** Animacion de la portada de Liora. */
+    var coverTransitionStyle: CoverTransitionStyle
+        get() = runCatching {
+            CoverTransitionStyle.valueOf(
+                prefs.getString("cover_transition_style", CoverTransitionStyle.Simple.name)
+                    ?: CoverTransitionStyle.Simple.name,
+            )
+        }.getOrDefault(CoverTransitionStyle.Simple)
+        set(value) {
+            prefs.edit().putString("cover_transition_style", value.name).apply()
+        }
 
     /** Alterna entre la portada cuadrada y el diseño panorámico del reproductor. */
     var playerFullBleedArtwork: Boolean
@@ -150,6 +222,7 @@ class LioraPrefs(context: Context) {
      * Ahora es el de la app, el español. Cuando llegue el selector global de
      * idioma de Liora, será ese selector quien lo sincronice con aquí.
      */
+
     var lyricsTranslationLanguage: String
         get() = prefs.getString(
             KEY_LYRICS_TRANSLATION_LANGUAGE,
@@ -158,6 +231,29 @@ class LioraPrefs(context: Context) {
         set(value) = prefs.edit()
             .putString(KEY_LYRICS_TRANSLATION_LANGUAGE, value)
             .apply()
+
+    /**
+     * Activa la traducción y romanización local con Gemma 3 1B.
+     * Si está en false, Liora usa el flujo estándar con ML Kit.
+     */
+    var lyricsEnhancedTranslation: Boolean
+        get() = prefs.getBoolean(KEY_LYRICS_ENHANCED_TRANSLATION, false)
+        set(value) = prefs.edit()
+            .putBoolean(KEY_LYRICS_ENHANCED_TRANSLATION, value)
+            .apply()
+
+    /**
+     * Fuente de letras elegida en «Cambiar fuente» (`null` = automática).
+     * El id es estable (`LyricsRepository.Provider*` o `"spicy"`) y se
+     * recuerda entre sesiones; al elegir «Automático» se borra la clave.
+     */
+    var lyricsSourceId: String?
+        get() = prefs.getString(KEY_LYRICS_SOURCE, null)
+        set(value) {
+            val editor = prefs.edit()
+            if (value.isNullOrBlank()) editor.remove(KEY_LYRICS_SOURCE) else editor.putString(KEY_LYRICS_SOURCE, value)
+            editor.apply()
+        }
 
     /**
      * Carpetas de audio que Liora no debe mostrar ni reproducir. Se guardan por
@@ -214,6 +310,43 @@ class LioraPrefs(context: Context) {
     /** Índice de la canción actual dentro de [lastLocalQueue]. */
     val lastLocalQueueIndex: Int
         get() = prefs.getInt(KEY_LAST_LOCAL_QUEUE_INDEX, -1)
+
+    /**
+     * Copia persistente de la última canción local reproducida.
+     *
+     * Permite pintar el mini reproductor al instante al abrir la app, sin
+     * esperar a que MediaStore vuelva a leer toda la biblioteca (o aunque la
+     * sesión se haya conservado tras una actualización).
+     */
+    val lastLocalTrack: Song?
+        get() {
+            val raw = runCatching { prefs.getString(KEY_LAST_LOCAL_TRACK, null) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: return null
+            return runCatching {
+                val item = JSONObject(raw)
+                val title = item.optString("title")
+                if (title.isBlank()) return null
+                val contentUri = item.optString("contentUri")
+                val albumArtUri = item.optString("albumArtUri")
+                Song(
+                    id = item.optLong("id", 0L),
+                    title = title,
+                    artist = item.optString("artist"),
+                    album = item.optString("album"),
+                    duration = item.optLong("duration", 0L),
+                    contentUri = android.net.Uri.parse(contentUri.ifBlank { "content://" }),
+                    albumArtUri = albumArtUri.takeIf { it.isNotBlank() }
+                        ?.let(android.net.Uri::parse),
+                    folder = item.optString("folder"),
+                    systemSound = item.optBoolean("systemSound", false),
+                    spotifyTrackId = item.optString("spotifyTrackId").ifBlank { null },
+                    dateModified = item.optLong("dateModified", 0L),
+                    albumArtist = item.optString("albumArtist"),
+                )
+            }.getOrNull()
+        }
 
     /**
      * La pista de un proveedor que estaba sonando.
@@ -277,6 +410,40 @@ class LioraPrefs(context: Context) {
         set(value) = prefs.edit()
             .putStringSet(KEY_DISABLED_EXTENSIONS, value.toSet())
             .apply()
+
+    /**
+     * Las extensiones integradas que el usuario ha quitado a propósito.
+     *
+     * Liora trae algunas extensiones de serie (por ejemplo, las portadas
+     * animadas). Se siembran al arrancar si faltan, pero esta lista evita que
+     * una que el usuario desinstaló vuelva a aparecer sola.
+     */
+    var removedBundledExtensions: Set<String>
+        get() = prefs.getStringSet(KEY_REMOVED_BUNDLED_EXTENSIONS, emptySet()).orEmpty().toSet()
+        set(value) = prefs.edit()
+            .putStringSet(KEY_REMOVED_BUNDLED_EXTENSIONS, value.toSet())
+            .apply()
+
+    /**
+     * El canvas de Spotify está activo.
+     *
+     * Necesita además la cookie de sesión ([spotifySessionCookie]); sin ella
+     * el proveedor no hace ninguna petición y Liora usa la portada animada de
+     * Apple o la carátula quieta.
+     */
+    var spotifyCanvasEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SPOTIFY_CANVAS_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_SPOTIFY_CANVAS_ENABLED, value).apply()
+
+    /**
+     * La cookie `sp_dc` de la sesión de Spotify del usuario.
+     *
+     * Se obtiene del WebView de inicio de sesión y se guarda aquí para pedir
+     * el token con el que Spotify sirve el canvas. Nunca se envía a Liora.
+     */
+    var spotifySessionCookie: String
+        get() = prefs.getString(KEY_SPOTIFY_SESSION_COOKIE, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_SPOTIFY_SESSION_COOKIE, value).apply()
 
     /**
      * Los ajustes que el usuario ha puesto a cada extension.
@@ -671,9 +838,10 @@ class LioraPrefs(context: Context) {
         playing: Boolean,
         queue: List<Long> = emptyList(),
         queueIndex: Int = -1,
+        song: Song? = null,
     ) {
         val queueJson = JSONArray().apply { queue.forEach { put(it) } }
-        prefs.edit()
+        val editor = prefs.edit()
             .putLong(KEY_LAST_SONG_ID, songId)
             .putLong(KEY_LAST_POSITION_MS, positionMs)
             .putBoolean(KEY_LAST_PLAYING, playing)
@@ -684,8 +852,28 @@ class LioraPrefs(context: Context) {
             .remove(KEY_LAST_PROVIDER_QUEUE_INDEX)
             .remove(KEY_LAST_MIXED_QUEUE)
             .remove(KEY_LAST_MIXED_QUEUE_INDEX)
-            .apply()
+        if (song != null) {
+            editor.putString(KEY_LAST_LOCAL_TRACK, localTrackJson(song))
+        } else {
+            editor.remove(KEY_LAST_LOCAL_TRACK)
+        }
+        editor.apply()
     }
+
+    private fun localTrackJson(song: Song): String = JSONObject()
+        .put("id", song.id)
+        .put("title", song.title)
+        .put("artist", song.artist)
+        .put("album", song.album)
+        .put("duration", song.duration)
+        .put("contentUri", song.contentUri.toString())
+        .put("albumArtUri", song.albumArtUri?.toString().orEmpty())
+        .put("folder", song.folder)
+        .put("systemSound", song.systemSound)
+        .put("spotifyTrackId", song.spotifyTrackId.orEmpty())
+        .put("dateModified", song.dateModified)
+        .put("albumArtist", song.albumArtist)
+        .toString()
 
     /**
      * Guarda la reproducción de una pista de proveedor.
@@ -710,6 +898,7 @@ class LioraPrefs(context: Context) {
             .putInt(KEY_LAST_PROVIDER_QUEUE_INDEX, queueIndex)
             .remove(KEY_LAST_LOCAL_QUEUE)
             .remove(KEY_LAST_LOCAL_QUEUE_INDEX)
+            .remove(KEY_LAST_LOCAL_TRACK)
             .remove(KEY_LAST_MIXED_QUEUE)
             .remove(KEY_LAST_MIXED_QUEUE_INDEX)
             .apply()
@@ -738,13 +927,14 @@ class LioraPrefs(context: Context) {
             .putInt(KEY_LAST_MIXED_QUEUE_INDEX, queueIndex)
             .remove(KEY_LAST_LOCAL_QUEUE)
             .remove(KEY_LAST_LOCAL_QUEUE_INDEX)
+            .remove(KEY_LAST_LOCAL_TRACK)
             .remove(KEY_LAST_PROVIDER_TRACK)
             .remove(KEY_LAST_PROVIDER_QUEUE)
             .remove(KEY_LAST_PROVIDER_QUEUE_INDEX)
             .apply()
     }
 
-    /** Segundos de crossfade entre pistas cuando AutoMix está activo. 0 = desactivado. */
+    /** Segundos de crossfade fijo entre pistas. 0 = desactivado. */
     var crossfadeSeconds: Int
         get() = prefs.getInt(KEY_CROSSFADE_SECONDS, 0)
         set(value) = prefs.edit().putInt(KEY_CROSSFADE_SECONDS, value).apply()
@@ -763,12 +953,157 @@ class LioraPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_SKIP_SILENCE, false)
         set(value) = prefs.edit().putBoolean(KEY_SKIP_SILENCE, value).apply()
 
+    /** Observa "Omitir silencios" para aplicarlo al reproductor en caliente. */
+    fun watchSkipSilence(onChange: (Boolean) -> Unit): () -> Unit {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == KEY_SKIP_SILENCE) onChange(skipSilence)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    /** Pausa la reproducción cuando el volumen multimedia del teléfono llega a 0. */
+    var pauseOnZeroVolume: Boolean
+        get() = prefs.getBoolean(KEY_PAUSE_ON_ZERO_VOLUME, false)
+        set(value) = prefs.edit().putBoolean(KEY_PAUSE_ON_ZERO_VOLUME, value).apply()
+
+    /** Observa la preferencia de pausa al volumen 0 para aplicarla en caliente. */
+    fun watchPauseOnZeroVolume(onChange: (Boolean) -> Unit): () -> Unit {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == KEY_PAUSE_ON_ZERO_VOLUME) onChange(pauseOnZeroVolume)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
     /** Presupuesto de CPU para el análisis de AutoMix (Beat This!, detecto de beats). */
     var automixPerformanceMode: AutomixPerformanceMode
         get() = runCatching {
             AutomixPerformanceMode.valueOf(prefs.getString(KEY_AUTOMIX_PERFORMANCE_MODE, null) ?: AutomixPerformanceMode.Balanced.name)
         }.getOrDefault(AutomixPerformanceMode.Balanced)
         set(value) = prefs.edit().putString(KEY_AUTOMIX_PERFORMANCE_MODE, value.name).apply()
+
+    fun onboardingSnapshot(): OnboardingPrefsSnapshot = OnboardingPrefsSnapshot(
+        onboardingVersion = prefs.getInt(KEY_ONBOARDING_VERSION, 0),
+        onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false),
+        welcomeSeen = prefs.getBoolean(KEY_WELCOME_SEEN, false),
+        termsAcceptedVersion = prefs.getInt(KEY_TERMS_ACCEPTED_VERSION, 0),
+        ytMusicChoice = YtMusicChoice.entries.firstOrNull {
+            it.name == prefs.getString(KEY_YTMUSIC_CHOICE, null)
+        } ?: YtMusicChoice.Pending,
+        localPermissionGranted = prefs.getBoolean(KEY_LOCAL_PERMISSION_GRANTED, false),
+        localSkipped = prefs.getBoolean(KEY_LOCAL_SKIPPED, false),
+        localFoldersConfigured = prefs.getBoolean(KEY_LOCAL_FOLDERS_CONFIGURED, false),
+        importStepSeen = prefs.getBoolean(KEY_IMPORT_STEP_SEEN, false),
+    )
+
+    fun setWelcomeSeen(seen: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_WELCOME_SEEN, seen)
+            .putInt(KEY_ONBOARDING_VERSION, CURRENT_ONBOARDING_VERSION)
+            .apply()
+    }
+
+    fun markTermsAccepted(version: Int = CURRENT_TERMS_VERSION) {
+        prefs.edit().putInt(KEY_TERMS_ACCEPTED_VERSION, version).apply()
+    }
+
+    fun setYtMusicChoice(choice: YtMusicChoice) {
+        prefs.edit().putString(KEY_YTMUSIC_CHOICE, choice.name).apply()
+    }
+
+    fun setLocalPermissionResult(granted: Boolean, skipped: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_LOCAL_PERMISSION_GRANTED, granted)
+            .putBoolean(KEY_LOCAL_SKIPPED, skipped)
+            .apply()
+    }
+
+    fun setLocalFoldersConfigured(configured: Boolean) {
+        prefs.edit().putBoolean(KEY_LOCAL_FOLDERS_CONFIGURED, configured).apply()
+    }
+
+    fun setImportStepSeen(seen: Boolean) {
+        prefs.edit().putBoolean(KEY_IMPORT_STEP_SEEN, seen).apply()
+    }
+
+    /**
+     * No pisa KEY_TUTORIAL_COMPLETED si el usuario ya había hecho el tutorial
+     * en una versión igual o superior y solo repitió la configuración inicial.
+     */
+    fun markOnboardingCompleted(version: Int = CURRENT_ONBOARDING_VERSION) {
+        val editor = prefs.edit()
+            .putInt(KEY_ONBOARDING_VERSION, version)
+            .putBoolean(KEY_IMPORT_STEP_SEEN, true)
+            .putBoolean(KEY_ONBOARDING_COMPLETED, true)
+        if (!prefs.contains(KEY_TUTORIAL_COMPLETED)) {
+            editor.putBoolean(KEY_TUTORIAL_COMPLETED, false)
+        }
+        editor.apply()
+    }
+
+    fun resetOnboardingOnly() {
+        prefs.edit()
+            .remove(KEY_ONBOARDING_VERSION)
+            .remove(KEY_WELCOME_SEEN)
+            .remove(KEY_TERMS_ACCEPTED_VERSION)
+            .remove(KEY_YTMUSIC_CHOICE)
+            .remove(KEY_LOCAL_SKIPPED)
+            .remove(KEY_LOCAL_PERMISSION_GRANTED)
+            .remove(KEY_LOCAL_FOLDERS_CONFIGURED)
+            .remove(KEY_IMPORT_STEP_SEEN)
+            .remove(KEY_ONBOARDING_COMPLETED)
+            .apply()
+    }
+
+    fun isTutorialCompleted(currentVersion: Int = CURRENT_TUTORIAL_VERSION): Boolean =
+        prefs.getBoolean(KEY_TUTORIAL_COMPLETED, false) &&
+            prefs.getInt(KEY_TUTORIAL_VERSION, 0) >= currentVersion
+
+    fun markTutorialCompleted(version: Int = CURRENT_TUTORIAL_VERSION) {
+        prefs.edit()
+            .putInt(KEY_TUTORIAL_VERSION, version)
+            .putBoolean(KEY_TUTORIAL_COMPLETED, true)
+            .putBoolean(KEY_TUTORIAL_REPLAY_REQUESTED, false)
+            .apply()
+    }
+
+    fun requestTutorialReplay() {
+        prefs.edit().putBoolean(KEY_TUTORIAL_REPLAY_REQUESTED, true).apply()
+    }
+
+    fun consumeTutorialReplayRequest(): Boolean {
+        val requested = prefs.getBoolean(KEY_TUTORIAL_REPLAY_REQUESTED, false)
+        if (requested) {
+            prefs.edit().putBoolean(KEY_TUTORIAL_REPLAY_REQUESTED, false).apply()
+        }
+        return requested
+    }
+
+    fun notificationPermissionRequestedOnPlay(): Boolean =
+        prefs.getBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED_ON_PLAY, false)
+
+    fun markNotificationPermissionRequestedOnPlay() {
+        prefs.edit().putBoolean(KEY_NOTIFICATION_PERMISSION_REQUESTED_ON_PLAY, true).apply()
+    }
+
+    fun resetOnboardingAndTutorial() {
+        prefs.edit()
+            .remove(KEY_ONBOARDING_VERSION)
+            .remove(KEY_WELCOME_SEEN)
+            .remove(KEY_TERMS_ACCEPTED_VERSION)
+            .remove(KEY_YTMUSIC_CHOICE)
+            .remove(KEY_LOCAL_SKIPPED)
+            .remove(KEY_LOCAL_PERMISSION_GRANTED)
+            .remove(KEY_LOCAL_FOLDERS_CONFIGURED)
+            .remove(KEY_IMPORT_STEP_SEEN)
+            .remove(KEY_ONBOARDING_COMPLETED)
+            .remove(KEY_TUTORIAL_VERSION)
+            .remove(KEY_TUTORIAL_COMPLETED)
+            .remove(KEY_TUTORIAL_REPLAY_REQUESTED)
+            .remove(KEY_NOTIFICATION_PERMISSION_REQUESTED_ON_PLAY)
+            .apply()
+    }
 
     companion object {
         /** Tamaños de caché que ofrece Ajustes, en MB. */
@@ -782,7 +1117,10 @@ class LioraPrefs(context: Context) {
         }
 
         private const val KEY_APP_STYLE = "app_style"
+        private const val KEY_THEMES_ENABLED = "themes_enabled"
+        private const val KEY_LIQUID_GLASS_ENABLED = "liquid_glass_enabled"
         private const val KEY_APP_THEME_MODE = "app_theme_mode"
+        private const val KEY_COVER_PROVIDER = "cover_provider_v2"
         private const val KEY_PLAYER_BACKGROUND = "player_background"
         private const val KEY_PLAYER_FULL_BLEED_ARTWORK = "player_full_bleed_artwork"
         private const val KEY_SPATIAL_AUDIO = "spatial_audio"
@@ -792,6 +1130,8 @@ class LioraPrefs(context: Context) {
         private const val KEY_LYRICS_SHOW_ROMANIZATION = "lyrics_show_romanization"
         private const val KEY_LYRICS_SHOW_TRANSLATION = "lyrics_show_translation"
         private const val KEY_LYRICS_TRANSLATION_LANGUAGE = "lyrics_translation_language"
+        private const val KEY_LYRICS_ENHANCED_TRANSLATION = "lyrics_enhanced_translation"
+        private const val KEY_LYRICS_SOURCE = "lyrics_source"
 
         /** Clave del antiguo interruptor; se lee solo para migrar el estilo. */
         private const val KEY_LIQUID_GLASS = "liquid_glass"
@@ -802,6 +1142,7 @@ class LioraPrefs(context: Context) {
         private const val KEY_LAST_SONG_ID = "last_song_id"
         private const val KEY_LAST_POSITION_MS = "last_position_ms"
         private const val KEY_LAST_PLAYING = "last_playing"
+        private const val KEY_LAST_LOCAL_TRACK = "last_local_track"
         private const val KEY_LAST_PROVIDER_TRACK = "last_provider_track"
         private const val KEY_LAST_PROVIDER_QUEUE = "last_provider_queue"
         private const val KEY_LAST_PROVIDER_QUEUE_INDEX = "last_provider_queue_index"
@@ -811,7 +1152,10 @@ class LioraPrefs(context: Context) {
         private const val KEY_LAST_MIXED_QUEUE_INDEX = "last_mixed_queue_index"
         private const val KEY_EXTENSION_REPOSITORIES = "extension_repositories"
         private const val KEY_DISABLED_EXTENSIONS = "disabled_extensions"
+        private const val KEY_REMOVED_BUNDLED_EXTENSIONS = "removed_bundled_extensions"
         private const val KEY_EXTENSION_SETTINGS = "extension_settings"
+        private const val KEY_SPOTIFY_CANVAS_ENABLED = "spotify_canvas_enabled"
+        private const val KEY_SPOTIFY_SESSION_COOKIE = "spotify_session_cookie"
         private const val KEY_DOWNLOAD_FOLDER_URI = "download_folder_uri"
         private const val KEY_DOWNLOAD_FOLDER_PATH = "download_folder_path"
         private const val KEY_DOWNLOAD_FOLDER_LABEL = "download_folder_label"
@@ -824,7 +1168,25 @@ class LioraPrefs(context: Context) {
         private const val KEY_CROSSFADE_SECONDS = "crossfade_seconds"
         private const val KEY_SMART_FADE = "smart_fade_enabled"
         private const val KEY_SKIP_SILENCE = "skip_silence"
+        private const val KEY_PAUSE_ON_ZERO_VOLUME = "pause_on_zero_volume"
         private const val KEY_AUTOMIX_PERFORMANCE_MODE = "automix_performance_mode"
+
+        const val CURRENT_TUTORIAL_VERSION = 1
+
+        private const val KEY_ONBOARDING_VERSION = "onboarding_version"
+        private const val KEY_WELCOME_SEEN = "welcome_seen"
+private const val KEY_TERMS_ACCEPTED_VERSION = "terms_accepted_version"
+        private const val KEY_YTMUSIC_CHOICE = "ytmusic_choice"
+        private const val KEY_LOCAL_SKIPPED = "local_skipped"
+        private const val KEY_LOCAL_PERMISSION_GRANTED = "local_permission_granted"
+        private const val KEY_LOCAL_FOLDERS_CONFIGURED = "local_folders_configured"
+        private const val KEY_IMPORT_STEP_SEEN = "import_step_seen"
+        private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
+        private const val KEY_TUTORIAL_VERSION = "tutorial_version"
+        private const val KEY_TUTORIAL_COMPLETED = "tutorial_completed"
+        private const val KEY_TUTORIAL_REPLAY_REQUESTED = "tutorial_replay_requested"
+        private const val KEY_NOTIFICATION_PERMISSION_REQUESTED_ON_PLAY =
+            "notification_permission_requested_on_play"
     }
 }
 
@@ -843,6 +1205,21 @@ enum class AppStyle { Material, Dynamic, Glass }
 enum class AppThemeMode { System, Light, Dark }
 
 /**
+ * De dónde salen las carátulas de las canciones.
+ *
+ * - [AppleMusic]: se busca cada canción en el catálogo de Apple Music.
+ * - [YouTubeMusic]: se usa la miniatura de la canción en YouTube Music.
+ */
+enum class CoverProvider { AppleMusic, YouTubeMusic }
+
+
+/** Animacion de transicion del reproduxtor y miniplayer */
+enum class CoverTransitionStyle {
+    Simple,
+    Crossfade,
+    Slide,
+}
+/**
  * Fondo del reproductor completo.
  *
  * - [Kawarp]: la portada hecha manchas de color, meciéndose despacio con el
@@ -850,7 +1227,7 @@ enum class AppThemeMode { System, Light, Dark }
  * - [Solid]: un único color sacado de la portada, sin degradado y sin gastar
  *   ni un fotograma.
  */
-enum class PlayerBackground { Kawarp, Solid }
+enum class PlayerBackground { Kawarp, Solid, Blurry }
 
 /**
  * Nivel de animación de las letras, en orden de intensidad. El orden también es

@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -32,15 +33,19 @@ private val DefaultOnDraw: ContentDrawScope.() -> Unit = { drawContent() }
  * to glass surfaces that should sample that content.
  *
  * @param graphicsLayer Layer used to capture content; defaults to a remembered layer.
- * @param onDraw Optional draw hook; defaults to [androidx.compose.ui.graphics.drawscope.ContentDrawScope.drawContent].
+ * @param captureScale Resolution multiplier in `(0.05f..1f]` used when recording [graphicsLayer].
+ * Lower values (e.g. `0.33f`) drastically cut GPU cost for blur-only surfaces without visual loss.
+ * @param onDraw Optional draw hook; defaults to [ContentDrawScope.drawContent].
  */
 @Composable
 fun rememberPrismalGlassLayer(
     graphicsLayer: GraphicsLayer = rememberGraphicsLayer(),
+    captureScale: Float = 1f,
     onDraw: ContentDrawScope.() -> Unit = DefaultOnDraw
 ): PrismalGlassLayer {
-    return remember(graphicsLayer, onDraw) {
-        PrismalGlassLayer(graphicsLayer, onDraw)
+    val clampedScale = captureScale.coerceIn(0.05f, 1f)
+    return remember(graphicsLayer, clampedScale, onDraw) {
+        PrismalGlassLayer(graphicsLayer, clampedScale, onDraw)
     }
 }
 
@@ -53,6 +58,7 @@ fun rememberPrismalGlassLayer(
 @Stable
 class PrismalGlassLayer internal constructor(
     val graphicsLayer: GraphicsLayer,
+    val captureScale: Float = 1f,
     internal val onDraw: ContentDrawScope.() -> Unit
 ) : PrismalBackdrop {
 
@@ -85,21 +91,25 @@ class PrismalGlassLayer internal constructor(
         layerBlock: (GraphicsLayerScope.() -> Unit)?
     ) {
         if (!isAGSLShaderSupported()) contentVersion
-        val coordinates = coordinates ?: return
-        val layerCoordinates = layerCoordinates
+        val targetCoords = coordinates ?: return
+        val sourceCoords = layerCoordinates
+        val invScale = if (captureScale == 1f) 1f else 1f / captureScale
+
         withTransform({
             if (layerBlock != null) {
                 with(obtainPrismalLayerTransformScope()) { inverseTransform(density, layerBlock) }
             }
-            if (layerCoordinates != null) {
+            if (sourceCoords != null) {
                 val offset =
                     try {
-                        layerCoordinates.localPositionOf(coordinates)
+                        sourceCoords.localPositionOf(targetCoords)
                     } catch (_: Exception) {
-                        // TODO: outer transformations lead to wrong position calculation
-                        coordinates.positionInWindow() - layerCoordinates.positionInWindow()
+                        targetCoords.positionInWindow() - sourceCoords.positionInWindow()
                     }
                 translate(-offset.x, -offset.y)
+            }
+            if (invScale != 1f) {
+                scale(scaleX = invScale, scaleY = invScale, pivot = Offset.Zero)
             }
         }) {
             drawLayer(graphicsLayer)

@@ -16,6 +16,14 @@ enum class ProviderType(val wire: String) {
     AUDIO_SOURCE("audio_source_provider"),
     AUDIO_DOWNLOAD("audio_download_provider"),
     LYRICS("lyrics_provider"),
+    /**
+     * Portadas animadas (HLS) para la canción que suena.
+     *
+     * Es un tipo aparte de [METADATA]: una extensión puede saber animar una
+     * carátula sin ser la que da los metadatos de la pista. Liora solo la usa
+     * cuando el usuario la tiene activada.
+     */
+    ARTWORK("artwork_provider"),
     ;
 
     companion object {

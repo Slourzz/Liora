@@ -12,6 +12,7 @@ import com.liora.android.data.prefs.LyricAnimationLevel
 import com.liora.android.ui.lyrics.lyrics.lyra.engine.LyraLyricsEngine
 import com.liora.android.ui.lyrics.lyrics.lyra.engine.rememberLyraPlaybackClock
 import com.liora.android.ui.lyrics.lyrics.lyra.renderer.LyraLyricsList
+import com.liora.android.ui.player.LyricsPickerState
 
 /**
  * Entrada principal del motor Lyra.
@@ -44,6 +45,7 @@ fun LyraLyricsDisplay(
     animationLevel: LyricAnimationLevel = LyricAnimationLevel.Normal,
     showRomanization: Boolean = false,
     showTranslation: Boolean = false,
+    picker: LyricsPickerState? = null,
 ) {
     /*
      * Clock continuo.
@@ -114,6 +116,7 @@ fun LyraLyricsDisplay(
             showRomanization = showRomanization,
             showTranslation = showTranslation,
             onSeek = onSeek,
+            picker = picker,
             modifier = Modifier.fillMaxSize(),
         )
     }

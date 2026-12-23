@@ -2,18 +2,18 @@ package com.liora.android.ui.components
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -27,17 +27,15 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,28 +50,31 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlin.math.abs
-import kotlin.math.sqrt
 import androidx.compose.ui.unit.sp
-import com.styropyr0.prismal.PrismalBackdrop
 import com.liora.android.data.model.Song
-import com.liora.android.ui.theme.isDark
+import com.liora.android.ui.icons.LioraBounceIconButton
+import com.liora.android.ui.icons.LioraSoftPlayPause
+import com.liora.android.ui.icons.LioraTransportIcons
+import com.liora.android.ui.player.VideoPlayerSurface
+import com.styropyr0.prismal.PrismalBackdrop
+import com.styropyr0.prismal.shapes.PrismalCapsule
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import androidx.compose.ui.res.painterResource
-import com.liora.android.R
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 /** Alto del mini reproductor expandido y cuánto se comprime al colapsar. */
 internal val MiniPlayerHeight = 50.dp
@@ -96,8 +97,8 @@ private const val CommitFraction = 0.28f
 /** Velocidad (px/s) que también confirma el cambio al soltar. */
 private const val CommitVelocity = 900f
 
-/** Esquinas de la barra flotante de cristal. */
-private val MiniPlayerShape = RoundedCornerShape(28.dp)
+/** La misma cápsula continua que usan la navegación y el botón de búsqueda. */
+private val MiniPlayerShape = PrismalCapsule()
 
 /** Igual que BitChord: la barra cede al dedo cada vez menos al elevarse. */
 private val MiniPlayerPullLiftEase = 72.dp
@@ -110,87 +111,50 @@ private fun miniPlayerPullLift(pulledPx: Float, easePx: Float): Float =
         MiniPlayerPullLiftRate * 2f * easePx * (sqrt(1f + pulledPx / easePx) - 1f)
     }
 
-/**
- * Modo simple (Haze): una sola barra a todo lo ancho, con las esquinas de
- * arriba redondeadas y las de abajo rectas para quedar pegada a la navegación.
- */
-private val SimplePlayerShape = RoundedCornerShape(
-    topStart = 20.dp,
-    topEnd = 20.dp,
-    bottomStart = 0.dp,
-    bottomEnd = 0.dp,
-)
-
-/**
- * Barra de "sonando ahora": una sola pieza con portada, título, artista y los
- * controles dentro.
- *
- * Al deslizar sobre la barra, el contenido viaja con el dedo y la canción
- * vecina asoma por el lado hacia el que se desliza (la actual sale hacia un
- * lado y la nueva entra por el otro, como una cinta). Al soltar, si el
- * recorrido alcanza, se confirma el cambio de pista.
- *
- * Con [collapseProgress] > 0 (al bajar por la lista) todo el conjunto se
- * comprime: la barra pierde alto, la portada y el texto se achican y los
- * controles expandidos dejan paso a los compactos.
- *
- * [boundsModifier] y [artworkModifier] los prepara quien muestra el
- * reproductor completo: la barra y su portada son las piezas que viajan hasta
- * él cuando se toca (y las que reciben de vuelta al cerrar).
- */
 @Composable
 fun MiniPlayer(
-    song: Song,
+    song: Song?,
     previousSong: Song?,
     nextSong: Song?,
-    /**
-     * La intención de sonar. El botón mira esto y no el estado real: entre
-     * carga y carga la música todavía no suena, pero va a sonar, y el icono
-     * tiene que prometer la pausa y no el play.
-     */
     playWhenReady: Boolean,
     progressFraction: Float,
     collapseProgress: Float,
     onTogglePlay: () -> Unit,
-    /**
-     * La pista que un proveedor externo tiene de esta cancion, si la hay.
-     * Con ella, la barra ofrece el stream sin tener que buscar nada.
-     */
     streamMatch: com.liora.android.extensions.model.ProviderTrack? = null,
-    /** Pone a sonar la version en streaming de la cancion. */
     onPlayStream: (() -> Unit)? = null,
     onPrevious: () -> Unit,
     onPreviousSong: () -> Unit,
     onNext: () -> Unit,
-    /** Toque simple: abre el reproductor con su subida sola. */
     onOpenFromTap: () -> Unit,
-    /** Un dedo empezó a subir la barra: el reproductor ya debe existir. */
     onOpenDragStart: () -> Unit,
-    /** Tramo de dedo (px, negativo arriba) para mover el despliegue. */
     onOpenDrag: (Float) -> Unit,
-    /** Se soltó el dedo: entrega la velocidad vertical al dueño del panel. */
     onOpenDragEnd: (Float) -> Unit,
     liquidGlass: Boolean,
     backdrop: PrismalBackdrop,
     hazeState: HazeState,
     isMixing: Boolean = false,
+    player: androidx.media3.common.Player? = null,
+    videoMode: Boolean = false,
     modifier: Modifier = Modifier,
     boundsModifier: Modifier = Modifier,
     artworkModifier: Modifier = Modifier,
 ) {
+    if (song == null) {
+        MiniPlayerIdle(
+            liquidGlass = liquidGlass,
+            backdrop = backdrop,
+            hazeState = hazeState,
+            modifier = modifier,
+            artworkModifier = artworkModifier,
+        )
+        return
+    }
     val collapse = collapseProgress.coerceIn(0f, 1f)
     val playerHeight = MiniPlayerHeight - MiniPlayerCollapsedDelta * collapse
+    val barShape = MiniPlayerShape
 
-    // Modo simple (Haze): la barra es una sola pieza pegada a la navegación.
-    val simpleBar = !liquidGlass
-    val barShape = if (simpleBar) SimplePlayerShape else MiniPlayerShape
-
-    // El resplandor de la barra sigue al tema activo de la app, no al modo del
-    // teléfono: con el tema forzado a claro u oscuro cambia igual. Se usa el
-    // mismo tinte y el mismo espesor óptico que la navegación y la búsqueda.
     val surfaceTint = lioraGlassTint()
     val contentColor = MaterialTheme.colorScheme.onSurface
-    val secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant
 
     val animatedFraction by animateFloatAsState(
         targetValue = progressFraction.coerceIn(0f, 1f),
@@ -201,39 +165,38 @@ fun MiniPlayer(
     // --- Deslizar para cambiar de canción ----------------------------------
     val slide = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    var dragging by remember { mutableStateOf(false) }
+    var activeDragOffset by remember { mutableFloatStateOf(0f) }
+    var useDragOffset by remember { mutableStateOf(false) }
 
     /** Un cambio confirmado por desliz ya dejó la pista nueva centrada. */
     var pendingCommit by remember { mutableStateOf(false) }
+
+    var shownSong by remember { mutableStateOf(song) }
+    var shownPrevious by remember { mutableStateOf(previousSong) }
+    var shownNext by remember { mutableStateOf(nextSong) }
+
+    /** El siguiente fotograma no debe fundir la fila central. */
+    var suppressCrossfade by remember { mutableStateOf(false) }
 
     /** +1 entra desde la derecha, -1 desde la izquierda; lo fijan los botones. */
     var hintedDirection by remember { mutableIntStateOf(0) }
     var initialized by remember { mutableStateOf(false) }
     val currentSongId = rememberUpdatedState(song.id)
     val density = LocalDensity.current
-    // El mini reproductor se levanta con una goma elástica mientras el dedo
-    // tira de él; al soltar vuelve con el mismo muelle que usa BitChord.
+
     var pullLiftPx by remember { mutableFloatStateOf(0f) }
     val pullLiftSettle = remember { arrayOfNulls<Job>(1) }
     val pullLiftEasePx = with(density) { MiniPlayerPullLiftEase.toPx() }
+    val dragAxisSlopPx = with(density) { 14.dp.toPx() }
 
-    // En cristal el asentamiento es con muelle; en material, un desliz seco.
-    val settleSpec = if (liquidGlass) {
-        spring<Float>(dampingRatio = .74f, stiffness = 400f)
-    } else {
-        tween<Float>(durationMillis = 220, easing = FastOutSlowInEasing)
+    val settleSpec = remember(liquidGlass) {
+        if (liquidGlass) {
+            spring<Float>(dampingRatio = .74f, stiffness = 400f)
+        } else {
+            tween<Float>(durationMillis = 220, easing = FastOutSlowInEasing)
+        }
     }
 
-    // La elasticidad es cosa del cristal: al agarrar la barra se hincha un poco.
-    val pillScale by animateFloatAsState(
-        targetValue = if (dragging && liquidGlass) 1.02f else 1f,
-        animationSpec = spring(dampingRatio = .62f, stiffness = 420f),
-        label = "escala del reproductor",
-    )
-
-    // Subir la barra es tirar del reproductor: el progreso del despliegue lo
-    // manda el dedo y quien lo conduce (el propio reproductor) lo asienta al
-    // soltar, como en Apple Music.
     val currentOnOpenFromTap by rememberUpdatedState(onOpenFromTap)
     val currentOnOpenDragStart by rememberUpdatedState(onOpenDragStart)
     val currentOnOpenDrag by rememberUpdatedState(onOpenDrag)
@@ -241,14 +204,12 @@ fun MiniPlayer(
 
     BoxWithConstraints(
         modifier = modifier
-            .padding(horizontal = if (simpleBar) 0.dp else MiniPlayerSidePadding)
+            .padding(horizontal = MiniPlayerSidePadding)
             .height(playerHeight)
     ) {
         val windowStart = 12.dp
         val windowWidth = (maxWidth - windowStart - MiniPlayerControlsWidth - 8.dp)
             .coerceAtLeast(1.dp)
-        // El ancho se captura acá: dentro del Box hijo, su receiver tapa al de
-        // BoxWithConstraints y maxWidth ya no sería accesible.
         val pillWidth = maxWidth
         val windowWidthPx = with(density) { windowWidth.toPx() }
         val windowWidthState = rememberUpdatedState(windowWidthPx)
@@ -259,382 +220,342 @@ fun MiniPlayer(
         val expandedEnabled = collapse < .45f
         val compactEnabled = collapse >= .45f
 
-        // Cambio de pista. Si vino de un desliz confirmado, la canción nueva ya
-        // está centrada (la vecina ocupó el sitio), así que solo se reancla el
-        // deslizamiento; si vino de fuera (botones, fin de pista), entra
-        // deslizándose desde el lado que toca.
-        LaunchedEffect(song.id) {
+        LaunchedEffect(song.id, previousSong?.id, nextSong?.id) {
             if (!initialized) {
                 initialized = true
+                shownSong = song
+                shownPrevious = previousSong
+                shownNext = nextSong
                 return@LaunchedEffect
             }
             if (pendingCommit) {
+                if (song.id == shownSong.id) return@LaunchedEffect
                 pendingCommit = false
+                suppressCrossfade = true
+                shownPrevious = previousSong
+                shownSong = song
+                shownNext = nextSong
+                useDragOffset = false
                 slide.snapTo(0f)
                 return@LaunchedEffect
             }
+            val songChanged = song.id != shownSong.id
+            shownPrevious = previousSong
+            shownSong = song
+            shownNext = nextSong
+            if (!songChanged) return@LaunchedEffect
             val direction = if (hintedDirection != 0) hintedDirection else 1
             hintedDirection = 0
+            useDragOffset = false
             slide.snapTo(direction * windowWidthPx * 0.35f)
             slide.animateTo(0f, settleSpec)
+        }
+
+        SideEffect {
+            if (suppressCrossfade) suppressCrossfade = false
         }
 
         val pillModifier = Modifier
             .fillMaxSize()
             .then(boundsModifier)
-            .then(if (simpleBar) Modifier.clip(barShape) else Modifier)
+            .then(if (liquidGlass) Modifier else Modifier.clip(barShape))
             .lioraGlass(
                 liquidGlass = liquidGlass,
                 backdrop = backdrop,
                 hazeState = hazeState,
                 surfaceColor = surfaceTint,
                 shape = barShape,
-                shadowRadius = 8.dp,
-                layerBlock = if (liquidGlass) {
-                    {
-                        val scale = pillScale
-                        scaleX = scale
-                        scaleY = scale
-                    }
-                } else {
-                    null
-                },
             )
 
-        // Esta caja recibe los gestos y permanece fija para conservar las
-        // coordenadas y la velocidad reales del dedo. Solo se mueve lo visual.
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                // Un toque sobre la barra (sin deslizar) abre el reproductor.
                 .pointerInput(Unit) {
                     detectTapGestures(onTap = { currentOnOpenFromTap() })
                 }
                 .pointerInput(nextSong?.id, previousSong?.id, liquidGlass) {
-                val velocityTracker = VelocityTracker()
+                    val velocityTracker = VelocityTracker()
+                    var axis = 0
+                    var axisX = 0f
+                    var axisY = 0f
+                    var pulledPx = 0f
+                    var rawSlide = 0f
+                    var slideTarget = 0f
+                    var pulling = false
 
-                fun settleBack() {
-                    scope.launch { slide.animateTo(0f, settleSpec) }
-                }
-
-                // 0 = aún sin decidir, 1 = deslizar la cinta, 2 = subir la barra.
-                var axis = 0
-                var pulledPx = 0f
-
-                /** Un dedo agarró la barra para subir el reproductor. */
-                var pulling = false
-
-                detectDragGestures(
-                    onDragStart = {
-                        velocityTracker.resetTracking()
-                        pullLiftSettle[0]?.cancel()
-                        pullLiftPx = 0f
-                        pulledPx = 0f
-                        dragging = true
-                        axis = 0
-                        pulling = false
-                    },
-                    onDrag = { change, dragAmount ->
-                        // Conserva la velocidad del gesto vertical para entregarla
-                        // al mismo muelle que asienta el panel al soltar.
-                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-                        if (axis == 0) {
-                            axis = if (abs(dragAmount.y) > abs(dragAmount.x) * 1.5f) 2 else 1
+                    fun settleBack() {
+                        val releaseOffset = slideTarget
+                        slideTarget = 0f
+                        scope.launch {
+                            slide.snapTo(releaseOffset)
+                            useDragOffset = false
+                            slide.animateTo(0f, settleSpec)
                         }
-                        if (axis == 2) {
-                            // Subir la barra es tirar del reproductor: la barra
-                            // cede con resistencia y el panel sigue el mismo dedo.
-                            if (!pulling && dragAmount.y < 0f) {
-                                pulling = true
-                                currentOnOpenDragStart()
-                            }
-                            if (pulling) {
+                    }
+
+                    fun pushSlide(delta: Float) {
+                        rawSlide += delta
+                        val width = windowWidthState.value
+                        val resisted = when {
+                            rawSlide < 0f && nextSong == null -> rawSlide * 0.18f
+                            rawSlide > 0f && previousSong == null -> rawSlide * 0.18f
+                            else -> rawSlide
+                        }
+                        slideTarget = resisted.coerceIn(-width * 1.05f, width * 1.05f)
+                        activeDragOffset = slideTarget
+                    }
+
+                    fun beginPull() {
+                        if (pulling) return
+                        pulling = true
+                        currentOnOpenDragStart()
+                    }
+
+                    fun pushPull(deltaY: Float) {
+                        pulledPx = (pulledPx - deltaY).coerceAtLeast(0f)
+                        pullLiftPx = miniPlayerPullLift(pulledPx, pullLiftEasePx)
+                        currentOnOpenDrag(deltaY)
+                    }
+
+                    detectDragGestures(
+                        onDragStart = {
+                            velocityTracker.resetTracking()
+                            pullLiftSettle[0]?.cancel()
+                            pullLiftPx = 0f
+                            pulledPx = 0f
+                            axisX = 0f
+                            axisY = 0f
+                            val startOffset = slide.value
+                            rawSlide = startOffset
+                            slideTarget = startOffset
+                            activeDragOffset = startOffset
+                            useDragOffset = true
+                            axis = 0
+                            pulling = false
+                        },
+                        onDrag = { change, dragAmount ->
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            if (axis == 0) {
+                                axisX += dragAmount.x
+                                axisY += dragAmount.y
+                                if (abs(axisX) + abs(axisY) >= dragAxisSlopPx) {
+                                    axis = if (abs(axisY) > abs(axisX)) 2 else 1
+                                    if (axis == 1) {
+                                        change.consume()
+                                        pushSlide(axisX)
+                                    } else if (axisY < 0f) {
+                                        change.consume()
+                                        beginPull()
+                                        pushPull(axisY)
+                                    }
+                                }
+                            } else if (axis == 2) {
+                                if (!pulling && dragAmount.y < 0f) beginPull()
+                                if (pulling) {
+                                    change.consume()
+                                    pushPull(dragAmount.y)
+                                }
+                            } else {
                                 change.consume()
-                                pulledPx = (pulledPx - dragAmount.y).coerceAtLeast(0f)
-                                pullLiftPx = miniPlayerPullLift(pulledPx, pullLiftEasePx)
-                                currentOnOpenDrag(dragAmount.y)
+                                pushSlide(dragAmount.x)
                             }
-                        } else {
-                            change.consume()
+                        },
+                        onDragEnd = {
+                            if (axis == 2) {
+                                useDragOffset = false
+                                if (pulling) {
+                                    pulling = false
+                                    currentOnOpenDragEnd(velocityTracker.calculateVelocity().y)
+                                    val liftAtRelease = pullLiftPx
+                                    pullLiftSettle[0] = scope.launch {
+                                        animate(
+                                            initialValue = liftAtRelease,
+                                            targetValue = 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = 0.65f,
+                                                stiffness = Spring.StiffnessMediumLow,
+                                            ),
+                                        ) { value, _ -> pullLiftPx = value }
+                                    }
+                                }
+                            } else {
+                                val velocity = velocityTracker.calculateVelocity().x
+                                val offset = slideTarget
+                                val threshold = commitThresholdState.value
+                                val goNext = (offset <= -threshold || velocity <= -CommitVelocity) &&
+                                        nextSong != null
+                                val goPrevious = (offset >= threshold || velocity >= CommitVelocity) &&
+                                        previousSong != null
 
-                            val width = windowWidthState.value
-                            val raw = slide.value + dragAmount.x
-                            // Sin vecino de ese lado casi no se estira: frena seco.
-                            val resisted = when {
-                                raw < 0f && nextSong == null -> raw * 0.18f
-                                raw > 0f && previousSong == null -> raw * 0.18f
-                                else -> raw
-                            }
-                            scope.launch {
-                                slide.snapTo(resisted.coerceIn(-width * 1.05f, width * 1.05f))
-                            }
-                        }
-                    },
-                    onDragEnd = {
-                        dragging = false
-                        if (axis == 2) {
-                            // Al soltar, quien lleve el progreso decide si el
-                            // panel termina de subir o vuelve a ser barra.
-                            if (pulling) {
-                                pulling = false
-                                currentOnOpenDragEnd(velocityTracker.calculateVelocity().y)
-                                val liftAtRelease = pullLiftPx
-                                pullLiftSettle[0] = scope.launch {
-                                    animate(
-                                        initialValue = liftAtRelease,
-                                        targetValue = 0f,
-                                        animationSpec = spring(
-                                            dampingRatio = 0.65f,
-                                            stiffness = Spring.StiffnessMediumLow,
-                                        ),
-                                    ) { value, _ -> pullLiftPx = value }
+                                if (goNext || goPrevious) {
+                                    scope.launch {
+                                        val width = windowWidthState.value
+                                        val fromId = currentSongId.value
+
+                                        slide.snapTo(offset)
+                                        useDragOffset = false
+                                        pendingCommit = true
+                                        slide.animateTo(
+                                            targetValue = if (goNext) -width else width,
+                                            animationSpec = tween(
+                                                durationMillis = 240,
+                                                easing = FastOutSlowInEasing,
+                                            ),
+                                        )
+                                        if (goNext) onNext() else onPreviousSong()
+
+                                        val changed = withTimeoutOrNull(600L) {
+                                            snapshotFlow { currentSongId.value }
+                                                .first { it != fromId }
+                                        } != null
+                                        if (!changed) {
+                                            pendingCommit = false
+                                            slide.animateTo(0f, settleSpec)
+                                        }
+                                    }
+                                } else {
+                                    settleBack()
                                 }
                             }
-                        } else {
-                            val velocity = velocityTracker.calculateVelocity().x
-                            val offset = slide.value
-                            val threshold = commitThresholdState.value
-                            val goNext = (offset <= -threshold || velocity <= -CommitVelocity) &&
-                                nextSong != null
-                            val goPrevious = (offset >= threshold || velocity >= CommitVelocity) &&
-                                previousSong != null
-
-                            if (goNext || goPrevious) {
-                                scope.launch {
-                                    val direction = if (goNext) 1 else -1
-                                    val width = windowWidthState.value
-                                    val fromId = currentSongId.value
-
-                                    pendingCommit = true
-                                    // La cinta completa: la actual acaba de salir y
-                                    // la vecina queda centrada, sin saltos.
-                                    slide.animateTo(
-                                        targetValue = direction * width,
-                                        animationSpec = tween(
-                                            durationMillis = 240,
-                                            easing = FastOutSlowInEasing,
-                                        ),
-                                    )
-                                    if (direction > 0) onNext() else onPreviousSong()
-
-                                    val changed = withTimeoutOrNull(600L) {
-                                        snapshotFlow { currentSongId.value }
-                                            .first { it != fromId }
-                                    } != null
-                                    if (!changed) {
-                                        // No cambió de pista (p. ej. "anterior"
-                                        // reinició la canción): vuelve a su sitio.
-                                        pendingCommit = false
-                                        slide.animateTo(0f, settleSpec)
+                        },
+                        onDragCancel = {
+                            if (axis == 2) {
+                                useDragOffset = false
+                                if (pulling) {
+                                    pulling = false
+                                    currentOnOpenDragEnd(0f)
+                                    val liftAtRelease = pullLiftPx
+                                    pullLiftSettle[0] = scope.launch {
+                                        animate(
+                                            initialValue = liftAtRelease,
+                                            targetValue = 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = 0.65f,
+                                                stiffness = Spring.StiffnessMediumLow,
+                                            ),
+                                        ) { value, _ -> pullLiftPx = value }
                                     }
                                 }
                             } else {
                                 settleBack()
                             }
-                        }
-                    },
-                    onDragCancel = {
-                        dragging = false
-                        if (axis == 2) {
-                            if (pulling) {
-                                pulling = false
-                                currentOnOpenDragEnd(0f)
-                                val liftAtRelease = pullLiftPx
-                                pullLiftSettle[0] = scope.launch {
-                                    animate(
-                                        initialValue = liftAtRelease,
-                                        targetValue = 0f,
-                                        animationSpec = spring(
-                                            dampingRatio = 0.65f,
-                                            stiffness = Spring.StiffnessMediumLow,
-                                        ),
-                                    ) { value, _ -> pullLiftPx = value }
-                                }
-                            }
-                        } else {
-                            settleBack()
-                        }
-                    },
-                )
-            },
+                        },
+                    )
+                },
         ) {
-            // Se traslada toda la cápsula, incluida la superficie Glass,
-            // junto con portada, textos, controles y progreso.
+            val currentSlideProvider = remember(slide) {
+                { if (useDragOffset) activeDragOffset else slide.value }
+            }
+            val showNeighbors by remember(slide) {
+                derivedStateOf {
+                    useDragOffset || pendingCommit || abs(slide.value) > 0.5f
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .graphicsLayer { translationY = -pullLiftPx }
                     .then(pillModifier),
             ) {
-            // 1) Ventana deslizante: la pista anterior, la actual y la
-            // siguiente viajan juntas; solo se ve la que toca.
-            Box(
-                modifier = Modifier
-                    .offset(x = windowStart)
-                    .width(windowWidth)
-                    .fillMaxHeight()
-                    .clipToBounds(),
-            ) {
-                previousSong?.let { previous ->
-                    MiniPlayerInfoRow(
-                        song = previous,
-                        collapse = collapse,
-                        translationX = { slide.value - windowWidthState.value },
-                    )
-                }
-
-                MiniPlayerInfoRow(
-                    song = song,
-                    collapse = collapse,
-                    translationX = { slide.value },
-                    artworkModifier = artworkModifier,
-                )
-
-                nextSong?.let { next ->
-                    MiniPlayerInfoRow(
-                        song = next,
-                        collapse = collapse,
-                        translationX = { slide.value + windowWidthState.value },
-                    )
-                }
-            }
-
-            // 2) Controles expandidos (anterior / reproducir / siguiente).
-            if (expandedControlsAlpha > 0.02f) {
-                val buttonY = (playerHeight - MiniPlayerButtonSize) / 2f
-                val previousX = pillWidth - MiniPlayerControlsWidth + 6.dp
-
-                if (liquidGlass) {
-                    // En cristal no hay círculo: solo el icono.
-                    IconButton(
-                        onClick = onTogglePlay,
-                        enabled = expandedEnabled,
-                        modifier = Modifier
-                            .offset(x = previousX, y = buttonY)
-                            .size(MiniPlayerButtonSize)
-                            .graphicsLayer { alpha = expandedControlsAlpha },
-                    ) {
-                        PlayPauseMorphIcon(
-                            isPlaying = playWhenReady,
-                            color = contentColor,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    }
-                } else {
-                    FilledIconButton(
-                        onClick = onTogglePlay,
-                        enabled = expandedEnabled,
-                        modifier = Modifier
-                            .offset(x = previousX, y = buttonY)
-                            .size(MiniPlayerButtonSize)
-                            .graphicsLayer { alpha = expandedControlsAlpha },
-                    ) {
-                        PlayPauseMorphIcon(
-                            isPlaying = playWhenReady,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = {
-                        hintedDirection = 1
-                        onNext()
-                    },
-                    enabled = expandedEnabled,
-                    modifier = Modifier
-                        .offset(x = previousX + MiniPlayerButtonSize +6.dp, y = buttonY)
-                        .size(MiniPlayerButtonSize)
-                        .graphicsLayer { alpha = expandedControlsAlpha },
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.forward_fill),
-                        contentDescription = "Canción siguiente",
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-            }
-
-            // 3) Controles compactos (reproducir / siguiente), pegados a la derecha.
-            if (compactControlsAlpha > 0.02f) {
-                val buttonY = (playerHeight - CompactButtonSize) / 2f
-
-                if (liquidGlass) {
-                    IconButton(
-                        onClick = onTogglePlay,
-                        enabled = compactEnabled,
-                        modifier = Modifier
-                            .offset(x = pillWidth - 76.dp, y = buttonY)
-                            .size(CompactButtonSize)
-                            .graphicsLayer { alpha = compactControlsAlpha },
-                    ) {
-                        PlayPauseMorphIcon(
-                            isPlaying = playWhenReady,
-                            color = contentColor,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                } else {
-                    FilledIconButton(
-                        onClick = onTogglePlay,
-                        enabled = compactEnabled,
-                        modifier = Modifier
-                            .offset(x = pillWidth - 76.dp, y = buttonY)
-                            .size(CompactButtonSize)
-                            .graphicsLayer { alpha = compactControlsAlpha },
-                    ) {
-                        PlayPauseMorphIcon(
-                            isPlaying = playWhenReady,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = {
-                        hintedDirection = 1
-                        onNext()
-                    },
-                    enabled = compactEnabled,
-                    modifier = Modifier
-                        .offset(x = pillWidth - 38.dp, y = buttonY)
-                        .size(CompactButtonSize)
-                        .graphicsLayer { alpha = compactControlsAlpha },
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.forward_fill),
-                        contentDescription = "Canción siguiente",
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-            }
-
-            // 4) Línea de progreso: dentro de la barra, pegada al borde de
-            // abajo. En modo simple va de lado a lado; en cristal es una
-            // cápsula con aire a los costados, a juego con las esquinas.
-            val progressHeight = if (simpleBar) 1.5.dp + .5.dp * collapse else 3.dp
-            if (simpleBar) {
+                // 1) Ventana deslizante
                 Box(
                     modifier = Modifier
-                        .offset(y = playerHeight - progressHeight - 1.dp)
-                        .width(pillWidth)
-                        .height(progressHeight)
-                        .clip(CircleShape)
-                        .background(contentColor.copy(alpha = 0.18f)),
+                        .offset(x = windowStart)
+                        .width(windowWidth)
+                        .fillMaxHeight()
+                        .clipToBounds(),
                 ) {
-                    Box(
+                    if (showNeighbors) {
+                        shownPrevious?.let { previous ->
+                            MiniPlayerInfoRow(
+                                song = previous,
+                                collapse = collapse,
+                                translationX = { currentSlideProvider() - windowWidthState.value },
+                            )
+                        }
+                    }
+
+                    MiniPlayerInfoRow(
+                        song = shownSong,
+                        collapse = collapse,
+                        translationX = currentSlideProvider,
+                        artworkModifier = artworkModifier,
+                        player = player,
+                        videoMode = videoMode,
+                        animateSongChange = !suppressCrossfade,
+                    )
+
+                    if (showNeighbors) {
+                        shownNext?.let { next ->
+                            MiniPlayerInfoRow(
+                                song = next,
+                                collapse = collapse,
+                                translationX = { currentSlideProvider() + windowWidthState.value },
+                            )
+                        }
+                    }
+                }
+
+                // 2) Controles expandidos
+                if (expandedControlsAlpha > 0.02f) {
+                    val buttonY = (playerHeight - MiniPlayerButtonSize) / 2f
+                    val previousX = pillWidth - MiniPlayerControlsWidth + 6.dp
+
+                    IconButton(
+                        onClick = onTogglePlay,
+                        enabled = expandedEnabled,
                         modifier = Modifier
-                            .fillMaxWidth(animatedFraction)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .background(contentColor.copy(alpha = 0.85f)),
+                            .offset(x = previousX, y = buttonY)
+                            .size(MiniPlayerButtonSize)
+                            .graphicsLayer { alpha = expandedControlsAlpha },
+                    ) {
+                        LioraSoftPlayPause(
+                            isPlaying = playWhenReady,
+                            tint = contentColor,
+                            size = 26.dp,
+                        )
+                    }
+
+                    LioraBounceIconButton(
+                        icon = LioraTransportIcons.SkipNext,
+                        contentDescription = "Canción siguiente",
+                        stateKey = song?.id ?: "idle",
+                        onClick = {
+                            hintedDirection = 1
+                            onNext()
+                        },
+                        tint = contentColor,
+                        iconSize = 24.dp,
+                        enabled = expandedEnabled,
+                        modifier = Modifier
+                            .offset(x = previousX + MiniPlayerButtonSize + 6.dp, y = buttonY)
+                            .size(MiniPlayerButtonSize)
+                            .graphicsLayer { alpha = expandedControlsAlpha },
                     )
                 }
-            } else {
-                // Nivel de líquido: de borde a borde y pegado al fondo de la
-                // píldora. La forma del cristal recorta las esquinas, así que
-                // el progreso sigue su curvatura sin salirse nunca.
+
+                // 3) Control compacto
+                if (compactControlsAlpha > 0.02f) {
+                    val buttonY = (playerHeight - CompactButtonSize) / 2f
+
+                    IconButton(
+                        onClick = onTogglePlay,
+                        enabled = compactEnabled,
+                        modifier = Modifier
+                            .offset(x = pillWidth - 52.dp, y = buttonY)
+                            .size(CompactButtonSize)
+                            .graphicsLayer { alpha = compactControlsAlpha },
+                    ) {
+                        LioraSoftPlayPause(
+                            isPlaying = playWhenReady,
+                            tint = contentColor,
+                            size = 24.dp,
+                        )
+                    }
+                }
+
+                // 4) Línea de progreso escalada en GPU (cero layout passes por frame)
+                val progressHeight = 3.dp
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -644,21 +565,114 @@ fun MiniPlayer(
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(animatedFraction)
-                            .fillMaxHeight()
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = animatedFraction
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                            }
                             .background(contentColor.copy(alpha = 0.75f)),
                     )
                 }
-            }
             }
         }
     }
 }
 
 /**
- * Portada, título y artista de una pista. Se comparte entre la canción actual
- * y sus vecinas: cada una se desplaza con la cinta del deslizamiento.
+ * La misma cápsula del mini reproductor cuando todavía no hay una canción.
+ * Mantiene el hueco y el estilo para que la barra de navegación nunca salte ni
+ * se comprima por falta de sesión.
  */
+@Composable
+private fun MiniPlayerIdle(
+    liquidGlass: Boolean,
+    backdrop: PrismalBackdrop,
+    hazeState: HazeState,
+    modifier: Modifier = Modifier,
+    artworkModifier: Modifier = Modifier,
+) {
+    val barShape = MiniPlayerShape
+    val surfaceTint = lioraGlassTint()
+    val contentColor = MaterialTheme.colorScheme.onSurface
+    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
+    val tertiaryContainer = MaterialTheme.colorScheme.tertiaryContainer
+    val fallbackBrush = remember(primaryContainer, tertiaryContainer) {
+        Brush.linearGradient(listOf(primaryContainer, tertiaryContainer))
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .padding(horizontal = MiniPlayerSidePadding)
+            .height(MiniPlayerHeight),
+    ) {
+        val pillModifier = Modifier
+            .fillMaxSize()
+            .then(if (liquidGlass) Modifier else Modifier.clip(barShape))
+            .lioraGlass(
+                liquidGlass = liquidGlass,
+                backdrop = backdrop,
+                hazeState = hazeState,
+                surfaceColor = surfaceTint,
+                shape = barShape,
+            )
+        Box(modifier = pillModifier) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 12.dp, end = 16.dp),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .then(artworkModifier)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(fallbackBrush),
+                ) {
+                    Icon(
+                        imageVector = LioraIcons.Default.MusicNote,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .align(Alignment.CenterVertically),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = "Sin reproducción",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "Elige una canción para empezar",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(contentColor.copy(alpha = 0.10f)),
+            )
+        }
+    }
+}
+
 @Composable
 private fun MiniPlayerInfoRow(
     song: Song,
@@ -668,71 +682,139 @@ private fun MiniPlayerInfoRow(
     streamMatch: com.liora.android.extensions.model.ProviderTrack? = null,
     onPlayStream: (() -> Unit)? = null,
     isMixing: Boolean = false,
+    player: androidx.media3.common.Player? = null,
+    videoMode: Boolean = false,
+    animateSongChange: Boolean = true,
 ) {
+    val layer = Modifier
+        .fillMaxSize()
+        .graphicsLayer { this.translationX = translationX() }
+
+    if (!animateSongChange) {
+        Box(modifier = layer) {
+            MiniPlayerInfoContent(
+                song = song,
+                collapse = collapse,
+                artworkModifier = artworkModifier,
+                player = player,
+                videoMode = videoMode,
+            )
+        }
+        return
+    }
+
     Crossfade(
         targetState = song,
         animationSpec = tween(durationMillis = if (isMixing) 12000 else 300),
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer { this.translationX = translationX() },
+        modifier = layer,
         label = "MiniPlayerCrossfade",
     ) { targetSong ->
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxSize(),
+        MiniPlayerInfoContent(
+            song = targetSong,
+            collapse = collapse,
+            artworkModifier = artworkModifier,
+            player = player,
+            videoMode = videoMode,
+        )
+    }
+}
+
+@Composable
+private fun MiniPlayerInfoContent(
+    song: Song,
+    collapse: Float,
+    artworkModifier: Modifier,
+    player: androidx.media3.common.Player? = null,
+    videoMode: Boolean = false,
+) {
+    val density = LocalDensity.current
+    val titleShiftPx = remember(density) { with(density) { 4.dp.toPx() } }
+    val artistShiftPx = remember(density) { with(density) { (-6.5).dp.toPx() } }
+
+    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
+    val tertiaryContainer = MaterialTheme.colorScheme.tertiaryContainer
+    val fallbackBrush = remember(primaryContainer, tertiaryContainer) {
+        Brush.linearGradient(listOf(primaryContainer, tertiaryContainer))
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        val artworkColor = rememberSongArtworkPlaceholderColor(song)
+        val artHeight = 28.dp - 1.5.dp * collapse
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .then(
+                    if (videoMode) {
+                        Modifier
+                            .height(artHeight)
+                            .width(artHeight * 16f / 9f)
+                    } else {
+                        Modifier.size(artHeight)
+                    },
+                )
+                .then(artworkModifier)
+                .clip(RoundedCornerShape(5.dp - 0.5.dp * collapse))
+                .then(
+                    if (artworkColor != null) {
+                        Modifier.background(artworkColor)
+                    } else {
+                        Modifier.background(fallbackBrush)
+                    },
+                ),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(36.dp - 2.dp * collapse)
-                    .then(artworkModifier)
-                    .clip(RoundedCornerShape(10.dp - 1.dp * collapse))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.primaryContainer,
-                                MaterialTheme.colorScheme.tertiaryContainer,
-                            ),
-                        ),
-                    ),
-            ) {
-                val artwork = rememberSongArtwork(targetSong, sizePx = 132)
-                if (artwork != null) {
-                    Image(
-                        bitmap = artwork,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.MusicNote,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(22.dp - 5.dp * collapse),
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(10.dp - 3.dp * collapse))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = targetSong.title,
-                    fontSize = (15f - 2f * collapse).sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            val artwork = rememberSongArtwork(song, sizePx = 132)
+            if (videoMode && player != null) {
+                VideoPlayerSurface(
+                    player = player,
+                    active = true,
+                    modifier = Modifier.fillMaxSize(),
                 )
-                Text(
-                    text = targetSong.artist.ifBlank { targetSong.album },
-                    fontSize = (12f - 1.5f * collapse).sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            } else if (artwork != null) {
+                Image(
+                    bitmap = artwork,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(
+                    imageVector = LioraIcons.Default.MusicNote,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp - 5.dp * collapse),
                 )
             }
+        }
+
+        Spacer(modifier = Modifier.width(10.dp - 3.dp * collapse))
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .align(Alignment.CenterVertically),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = song.title,
+                fontSize = (12f - 1.5f * collapse).sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.graphicsLayer { translationY = titleShiftPx },
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = song.artist.ifBlank { song.album },
+                fontSize = (11f - 1f * collapse).sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.graphicsLayer { translationY = artistShiftPx },
+            )
         }
     }
 }
