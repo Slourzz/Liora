@@ -24,6 +24,12 @@
   <a href="https://rookieenough.github.io/Orion-Data/app/?id=liora">
     <img src="https://raw.githubusercontent.com/RookieEnough/Orion-Store/main/assets/orion-badge.png" alt="Consíguelo en Orion Store" height="60" />
   </a>
+  <a href="https://github.com/Slourzz/Liora/releases/latest">
+    <img src="./github-assets/GithubBadgeES.png" alt="Consíguelo en GitHub" height="60" />
+  </a>
+  <a href="https://discord.gg/nUNE9N5bNA">
+    <img src="./github-assets/DiscordBadgeES.png" alt="Únete a Discord" height="60" />
+  </a>
 </p>
 
 [English](README.md) · Español
