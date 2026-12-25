@@ -6,6 +6,27 @@
 
 = Proyecto vibecodeado =
 
+<p>
+  <a href="https://github.com/Slourzz/Liora/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Slourzz/Liora?style=flat-square&label=versi%C3%B3n" alt="Última versión" />
+  </a>
+  <a href="https://github.com/Slourzz/Liora/releases">
+    <img src="https://img.shields.io/github/downloads/Slourzz/Liora/total?style=flat-square&label=descargas" alt="Descargas totales" />
+  </a>
+  <a href="https://github.com/Slourzz/Liora/stargazers">
+    <img src="https://img.shields.io/github/stars/Slourzz/Liora?style=flat-square&label=estrellas" alt="Estrellas en GitHub" />
+  </a>
+  <a href="https://github.com/Slourzz/Liora/blob/main/LICENSE">
+    <img src="https://img.shields.io/github/license/Slourzz/Liora?style=flat-square&label=licencia" alt="Licencia" />
+  </a>
+</p>
+
+<p>
+  <a href="https://rookieenough.github.io/Orion-Data/app/?id=liora">
+    <img src="https://raw.githubusercontent.com/RookieEnough/Orion-Store/main/assets/orion-badge.png" alt="Consíguelo en Orion Store" height="60" />
+  </a>
+</p>
+
 [English](README.md) · Español
 
 [**Descargar**](https://github.com/Slourzz/Liora/releases) · [**Características**](#caracteristicas) · [**Contribuir**](#contribuir) · [**Discord**](https://discord.gg/nUNE9N5bNA) · [**Aviso Legal**](#aviso-legal)
@@ -99,7 +120,6 @@ Envía tu reporte a nuestro [servidor de Discord](https://discord.gg/nUNE9N5bNA)
 Puede deberse a que tu versión de Android no cumple con los requisitos o a que el hardware de tu dispositivo es limitado.
 
 </details>
-</div>
 
 ## Contribuir
 
