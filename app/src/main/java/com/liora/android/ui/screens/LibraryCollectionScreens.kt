@@ -1,5 +1,12 @@
 package com.liora.android.ui.screens
 
+import com.liora.android.ui.components.LioraMenuHeader
+import com.liora.android.ui.components.LioraMenuHost
+import com.liora.android.ui.components.LioraMenuItem
+import com.liora.android.ui.components.LioraMenuQuickAction
+import com.liora.android.ui.components.LioraMenuRole
+import androidx.compose.ui.geometry.Rect
+import com.liora.android.ui.components.lioraMenuAnchor
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,7 +80,9 @@ import com.liora.android.extensions.model.ProviderTrack
 import com.liora.android.ui.components.DownloadProgressRing
 import com.liora.android.ui.components.DownloadedCheck
 import com.liora.android.ui.components.LioraCircleAction
+import com.liora.android.ui.components.LocalQueueSwipeBandColor
 import com.liora.android.ui.components.QueueSwipeBox
+import com.liora.android.ui.components.softerQueueSwipeBandColor
 import com.liora.android.ui.components.SmartArtwork
 import com.liora.android.ui.components.SmartArtworkLoader
 import com.liora.android.ui.components.TopFadeBlur
@@ -157,28 +167,43 @@ internal fun LibraryReleaseScreen(
                     progress = progress,
                     isOnline = isOnline,
                     canDownload = downloadable && track.providerTrack != null,
+                    liquidGlass = liquidGlass,
+                    backdrop = backdrop,
+                    hazeState = hazeState,
                     onPlay = { onPlay(index) },
                     onDownload = { track.providerTrack?.let(onDownloadTrack) },
                     onSwipeToQueue = track.providerTrack?.let { provider -> { onAddToQueue(provider) } },
                     onSwipeToLike = track.providerTrack?.let { provider -> { onSwipeToLike(provider) } },
-                    menu = track.providerTrack?.let { provider ->
+                    headerArtworkUrl = release.artworkUrl,
+                    quickActions = track.providerTrack?.let { provider ->
                         { dismiss ->
-                            DropdownMenuItem(
-                                text = { Text("Reproducir a continuación") },
-                                leadingIcon = { Icon(LioraIcons.Default.PlayArrow, contentDescription = null) },
-                                onClick = { dismiss(); onPlayNext(provider) },
+                            listOf(
+                                LioraMenuQuickAction(
+                                    label = "Siguiente",
+                                    popoverLabel = "Reproducir a continuación",
+                                    icon = LioraIcons.Rounded.QueuePlayNext,
+                                    role = LioraMenuRole.Accent,
+                                    onClick = { dismiss(); onPlayNext(provider) },
+                                ),
+                                LioraMenuQuickAction(
+                                    label = "En cola",
+                                    popoverLabel = "Añadir a la cola",
+                                    icon = LioraIcons.AutoMirrored.Rounded.QueueMusic,
+                                    onClick = { dismiss(); onAddToQueue(provider) },
+                                ),
                             )
-                            DropdownMenuItem(
-                                text = { Text("Añadir a la cola") },
-                                leadingIcon = { Icon(LioraIcons.Default.Add, contentDescription = null) },
-                                onClick = { dismiss(); onAddToQueue(provider) },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Añadir a playlist") },
-                                leadingIcon = {
-                                    Icon(LioraIcons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null)
-                                },
-                                onClick = { dismiss(); onAddToPlaylist(provider) },
+                        }
+                    },
+                    actionGroups = track.providerTrack?.let { provider ->
+                        { dismiss ->
+                            listOf(
+                                listOf(
+                                    LioraMenuItem(
+                                        label = "Añadir a playlist",
+                                        icon = LioraIcons.AutoMirrored.Rounded.PlaylistAdd,
+                                        onClick = { dismiss(); onAddToPlaylist(provider) },
+                                    ),
+                                ),
                             )
                         }
                     },
@@ -191,6 +216,7 @@ internal fun LibraryReleaseScreen(
         LibraryBackBar(
             liquidGlass = liquidGlass,
             backdrop = backdrop,
+            hazeState = hazeState,
             onBack = onBack,
             modifier = Modifier.align(Alignment.TopStart),
         )
@@ -477,37 +503,52 @@ internal fun PlaylistScreen(
                         progress = null,
                         isOnline = isOnline,
                         canDownload = false,
+                        liquidGlass = liquidGlass,
+                        backdrop = backdrop,
+                        hazeState = hazeState,
                         onPlay = { onPlay(index) },
                         onDownload = {},
                         onSwipeToQueue = { onAddToQueue(track) },
-                        menu = { dismiss ->
-                            DropdownMenuItem(
-                                text = { Text("Reproducir a continuación") },
-                                leadingIcon = { Icon(LioraIcons.Default.PlayArrow, contentDescription = null) },
-                                onClick = { dismiss(); onPlayNext(track) },
+                        headerArtworkUrl = playlist.coverUrl,
+                        quickActions = { dismiss ->
+                            listOf(
+                                LioraMenuQuickAction(
+                                    label = "Siguiente",
+                                    popoverLabel = "Reproducir a continuación",
+                                    icon = LioraIcons.Rounded.QueuePlayNext,
+                                    role = LioraMenuRole.Accent,
+                                    onClick = { dismiss(); onPlayNext(track) },
+                                ),
+                                LioraMenuQuickAction(
+                                    label = "En cola",
+                                    popoverLabel = "Añadir a la cola",
+                                    icon = LioraIcons.AutoMirrored.Rounded.QueueMusic,
+                                    onClick = { dismiss(); onAddToQueue(track) },
+                                ),
                             )
-                            DropdownMenuItem(
-                                text = { Text("Añadir a la cola") },
-                                leadingIcon = { Icon(LioraIcons.Default.Add, contentDescription = null) },
-                                onClick = { dismiss(); onAddToQueue(track) },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Quitar de la playlist") },
-                                leadingIcon = {
-                                    Icon(LioraIcons.Default.DeleteOutline, contentDescription = null)
-                                },
-                                onClick = { dismiss(); onRemoveTrack(track) },
-                            )
-                            track.asProviderTrack()?.let { provider ->
-                                DropdownMenuItem(
-                                    text = { Text("Añadir a otra playlist") },
-                                    leadingIcon = {
-                                        Icon(
-                                            LioraIcons.AutoMirrored.Filled.PlaylistAdd,
-                                            contentDescription = null,
-                                        )
-                                    },
-                                    onClick = { dismiss(); onAddToPlaylist(provider) },
+                        },
+                        actionGroups = { dismiss ->
+                            buildList {
+                                track.asProviderTrack()?.let { provider ->
+                                    add(
+                                        listOf(
+                                            LioraMenuItem(
+                                                label = "Añadir a otra playlist",
+                                                icon = LioraIcons.AutoMirrored.Rounded.PlaylistAdd,
+                                                onClick = { dismiss(); onAddToPlaylist(provider) },
+                                            ),
+                                        ),
+                                    )
+                                }
+                                add(
+                                    listOf(
+                                        LioraMenuItem(
+                                            label = "Quitar de la playlist",
+                                            icon = LioraIcons.Rounded.DeleteOutline,
+                                            role = LioraMenuRole.Destructive,
+                                            onClick = { dismiss(); onRemoveTrack(track) },
+                                        ),
+                                    ),
                                 )
                             }
                         },
@@ -520,6 +561,7 @@ internal fun PlaylistScreen(
         LibraryBackBar(
             liquidGlass = liquidGlass,
             backdrop = backdrop,
+            hazeState = hazeState,
             onBack = onBack,
             modifier = Modifier.align(Alignment.TopStart),
         )
@@ -772,6 +814,7 @@ internal fun LibraryArtistScreen(
         LibraryBackBar(
             liquidGlass = liquidGlass,
             backdrop = backdrop,
+            hazeState = hazeState,
             onBack = onBack,
             modifier = Modifier.align(Alignment.TopStart),
         )
@@ -837,7 +880,11 @@ private fun CollectionSurface(
                 )
                 .background(Brush.verticalGradient(listOf(top, middle, bottom))),
         ) {
-            content()
+            CompositionLocalProvider(
+                LocalQueueSwipeBandColor provides softerQueueSwipeBandColor(middle),
+            ) {
+                content()
+            }
         }
         TopFadeBlur(
             hazeState = hazeState,
@@ -851,6 +898,7 @@ private fun CollectionSurface(
 internal fun LibraryBackBar(
     liquidGlass: Boolean,
     backdrop: PrismalGlassLayer,
+    hazeState: HazeState,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -863,6 +911,7 @@ internal fun LibraryBackBar(
             onClick = onBack,
             liquidGlass = liquidGlass,
             backdrop = backdrop,
+            hazeState = hazeState,
             size = 46.dp,
             nonGlassBackground = Color.Black.copy(alpha = 0.30f),
         ) {
@@ -915,13 +964,19 @@ private fun LibraryTrackRow(
     progress: Float?,
     isOnline: Boolean,
     canDownload: Boolean,
+    liquidGlass: Boolean,
+    backdrop: PrismalGlassLayer,
+    hazeState: HazeState,
     onPlay: () -> Unit,
     onDownload: () -> Unit,
-    menu: (@Composable (onDismiss: () -> Unit) -> Unit)? = null,
+    headerArtworkUrl: String? = null,
+    quickActions: ((onDismiss: () -> Unit) -> List<LioraMenuQuickAction>)? = null,
+    actionGroups: ((onDismiss: () -> Unit) -> List<List<LioraMenuItem>>)? = null,
     onSwipeToQueue: (() -> Unit)? = null,
     onSwipeToLike: (() -> Unit)? = null,
 ) {
     var menuOpen by remember(title, artist) { mutableStateOf(false) }
+    var menuAnchor by remember(title, artist) { mutableStateOf(Rect.Zero) }
     QueueSwipeBox(
         key = title to artist,
         onAddToQueue = onSwipeToQueue ?: {},
@@ -992,8 +1047,8 @@ private fun LibraryTrackRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 8.dp),
         )
-        if (menu != null) {
-            Box {
+        if (quickActions != null || actionGroups != null) {
+            Box(modifier = Modifier.lioraMenuAnchor { menuAnchor = it }) {
                 IconButton(onClick = { menuOpen = true }) {
                     Icon(
                         imageVector = LioraIcons.Default.MoreVert,
@@ -1002,18 +1057,30 @@ private fun LibraryTrackRow(
                         modifier = Modifier.size(20.dp),
                     )
                 }
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                ) {
-                    menu { menuOpen = false }
-                }
             }
         }
         }
     }
-}
 
+    if (quickActions != null || actionGroups != null) {
+        val dismiss: () -> Unit = { menuOpen = false }
+        LioraMenuHost(
+            expanded = menuOpen,
+            anchorBoundsInWindow = menuAnchor,
+            onDismiss = dismiss,
+            backdrop = backdrop,
+            hazeState = hazeState,
+            liquidGlass = liquidGlass,
+            header = LioraMenuHeader(
+                title = title,
+                subtitle = artist.ifBlank { null },
+                artworkUrl = headerArtworkUrl,
+            ),
+            quickActions = quickActions?.invoke(dismiss).orEmpty(),
+            groups = actionGroups?.invoke(dismiss).orEmpty(),
+        )
+    }
+}
 @Composable
 private fun LibraryReleaseRow(
     release: LibraryReleaseItem,

@@ -1,5 +1,10 @@
 package com.liora.android.ui.screens
 
+import com.liora.android.ui.components.LioraMenuHeader
+import com.liora.android.ui.components.LioraMenuHost
+import com.liora.android.ui.components.LioraMenuItem
+import com.liora.android.ui.components.LioraMenuQuickAction
+import com.liora.android.ui.components.LioraMenuRole
 import androidx.compose.animation.core.EaseInOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -50,6 +55,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -90,11 +96,13 @@ import com.liora.android.ui.launch.launchSkeletonFade
 import com.liora.android.ui.components.LocalHomeArtworkTracker
 import com.liora.android.ui.components.LocalLioraGlassMode
 import com.liora.android.ui.components.LocalShimmerMotionEnabled
+import com.liora.android.ui.components.ProviderArtwork
 import com.liora.android.ui.components.SmartArtwork
 import com.liora.android.ui.components.SongArtworkBox
 import com.liora.android.ui.components.TopFadeBlur
 import com.liora.android.ui.components.glassSource
 import com.liora.android.ui.components.lioraMenuAnchor
+import com.liora.android.ui.icons.LioraMenuIcons
 import com.liora.android.ui.viewmodel.MusicViewModel
 import com.liora.android.ui.viewmodel.ProviderBrowsePage
 import com.liora.android.ui.viewmodel.ProviderOrigin
@@ -273,6 +281,7 @@ fun HomeScreen(
                 ArtistDiscographyScreen(
                     data = selectedArtist,
                     bottomPadding = bottomPadding,
+                    collapseConnection = collapseConnection,
                     liquidGlass = liquidGlass,
                     backdrop = backdrop,
                     hazeState = hazeState,
@@ -285,6 +294,7 @@ fun HomeScreen(
                 ArtistProfileScreen(
                     data = selectedArtist,
                     bottomPadding = bottomPadding,
+                    collapseConnection = collapseConnection,
                     downloading = downloadProgress,
                     downloaded = downloadedKeys,
                     liquidGlass = liquidGlass,
@@ -527,6 +537,8 @@ private fun HomeContent(
                     isPlaying = isPlaying,
                     playbackHistory = playbackHistory,
                     backdrop = backdrop,
+                    hazeState = hazeState,
+                    liquidGlass = liquidGlass,
                     onPlay = onPlay,
                     onPlayHistoryEntry = viewModel::playHistoryEntry,
                     providerShelves = providerShelves,
@@ -628,6 +640,8 @@ private fun HomeFeed(
     isPlaying: Boolean,
     playbackHistory: List<PlaybackHistoryEntry>,
     backdrop: PrismalGlassLayer,
+    hazeState: HazeState,
+    liquidGlass: Boolean,
     onPlay: (Song) -> Unit,
     onPlayHistoryEntry: (PlaybackHistoryEntry) -> Unit,
     providerShelves: List<ProviderHomeShelf>,
@@ -699,6 +713,8 @@ private fun HomeFeed(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
+                    .statusBarsPadding()
+                    .clipToBounds()
                     .nestedScroll(collapseConnection),
                 contentPadding = PaddingValues(bottom = bottomPadding + 28.dp),
             ) {
@@ -784,6 +800,8 @@ private fun HomeFeed(
                                 currentSong = currentSong,
                                 isPlaying = isPlaying,
                                 backdrop = backdrop,
+                                hazeState = hazeState,
+                                liquidGlass = liquidGlass,
                                 viewModel = viewModel,
                                 onPlayHistoryEntry = onPlayHistoryEntry,
                             )
@@ -808,6 +826,8 @@ private fun HomeFeed(
                                 currentSong = currentSong,
                                 isPlaying = isPlaying,
                                 backdrop = backdrop,
+                                hazeState = hazeState,
+                                liquidGlass = liquidGlass,
                                 viewModel = viewModel,
                                 onPlay = onPlay,
                             )
@@ -943,7 +963,6 @@ private fun HomeGreetingHeader(colors: HomeColors) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
             .padding(start = 20.dp, end = 68.dp, top = 12.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -1233,6 +1252,8 @@ private fun HistoryPagedColumns(
     currentSong: Song?,
     isPlaying: Boolean,
     backdrop: PrismalGlassLayer,
+    hazeState: HazeState,
+    liquidGlass: Boolean,
     viewModel: MusicViewModel,
     onPlayHistoryEntry: (PlaybackHistoryEntry) -> Unit,
 ) {
@@ -1260,17 +1281,17 @@ private fun HistoryPagedColumns(
                     val artworkWidth = if (isVideo) RecentVideoArtworkWidth else RecentSongArtworkWidth
                     val actions = buildList {
                         if (localSong != null) {
-                            add(HomeRowAction("Reproducir a continuación", LioraIcons.Default.PlayArrow) {
+                            add(HomeRowAction("Reproducir a continuación", LioraIcons.Rounded.QueuePlayNext) {
                                 viewModel.playSongNext(localSong)
                             })
-                            add(HomeRowAction("Añadir a la cola", LioraIcons.Default.Add) {
+                            add(HomeRowAction("Añadir a la cola", LioraIcons.AutoMirrored.Rounded.QueueMusic) {
                                 viewModel.addSongToQueue(localSong)
                             })
                         } else if (providerTrack != null) {
-                            add(HomeRowAction("Reproducir a continuación", LioraIcons.Default.PlayArrow) {
+                            add(HomeRowAction("Reproducir a continuación", LioraIcons.Rounded.QueuePlayNext) {
                                 viewModel.playProviderTrackNext(providerTrack)
                             })
-                            add(HomeRowAction("Añadir a la cola", LioraIcons.Default.Add) {
+                            add(HomeRowAction("Añadir a la cola", LioraIcons.AutoMirrored.Rounded.QueueMusic) {
                                 viewModel.addProviderTrackToQueue(providerTrack)
                             })
                         }
@@ -1285,6 +1306,8 @@ private fun HistoryPagedColumns(
                         dividerStartPadding = 4.dp + artworkWidth + 13.dp,
                         onClick = { onPlayHistoryEntry(entry.entry) },
                         backdrop = backdrop,
+                        hazeState = hazeState,
+                        liquidGlass = liquidGlass,
                         actions = actions,
                     ) {
                         if (localSong != null) {
@@ -1322,6 +1345,8 @@ private fun LibraryPagedColumns(
     currentSong: Song?,
     isPlaying: Boolean,
     backdrop: PrismalGlassLayer,
+    hazeState: HazeState,
+    liquidGlass: Boolean,
     viewModel: MusicViewModel,
     onPlay: (Song) -> Unit,
 ) {
@@ -1352,11 +1377,13 @@ private fun LibraryPagedColumns(
                         showDivider = index < columnSongs.lastIndex,
                         onClick = { onPlay(song) },
                         backdrop = backdrop,
+                        hazeState = hazeState,
+                        liquidGlass = liquidGlass,
                         actions = listOf(
-                            HomeRowAction("Reproducir a continuación", LioraIcons.Default.PlayArrow) {
+                            HomeRowAction("Reproducir a continuación", LioraIcons.Rounded.QueuePlayNext) {
                                 viewModel.playSongNext(song)
                             },
-                            HomeRowAction("Añadir a la cola", LioraIcons.Default.Add) {
+                            HomeRowAction("Añadir a la cola", LioraIcons.AutoMirrored.Rounded.QueueMusic) {
                                 viewModel.addSongToQueue(song)
                             },
                         ),
@@ -1385,6 +1412,8 @@ private fun HomeListRow(
     showDivider: Boolean,
     onClick: () -> Unit,
     backdrop: PrismalGlassLayer,
+    hazeState: HazeState,
+    liquidGlass: Boolean,
     actions: List<HomeRowAction>,
     dividerStartPadding: Dp = 69.dp,
     artwork: @Composable () -> Unit,
@@ -1461,36 +1490,60 @@ private fun HomeListRow(
         }
     }
 
-    if (menuOpen) {
-        LioraGlassMenu(
-            expanded = true,
-            onDismissRequest = { menuOpen = false },
-            anchorBounds = menuAnchor,
-            backdrop = backdrop,
-            width = 244.dp,
-        ) {
-            actions.forEach { action ->
-                LioraGlassMenuItem(
-                    text = action.label,
-                    textColor = MaterialTheme.colorScheme.onSurface,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = action.icon,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    },
+    val quickActions = if (actions.size <= 3) {
+        actions.mapIndexed { idx, action ->
+            val shortLabel = when {
+                action.label.startsWith("Reproducir") -> "Siguiente"
+                action.label.startsWith("Añadir a la cola") -> "En cola"
+                else -> action.label
+            }
+            LioraMenuQuickAction(
+                label = shortLabel,
+                popoverLabel = action.label,
+                icon = action.icon,
+                role = if (idx == 0) LioraMenuRole.Accent else LioraMenuRole.Default,
+                onClick = {
+                    menuOpen = false
+                    action.onClick()
+                },
+            )
+        }
+    } else {
+        emptyList()
+    }
+    val actionGroups = if (actions.size > 3) {
+        listOf(
+            actions.map { action ->
+                LioraMenuItem(
+                    label = action.label,
+                    icon = action.icon,
                     onClick = {
                         menuOpen = false
                         action.onClick()
                     },
                 )
-            }
-        }
+            },
+        )
+    } else {
+        emptyList()
     }
-}
 
+    LioraMenuHost(
+        expanded = menuOpen,
+        anchorBoundsInWindow = menuAnchor,
+        onDismiss = { menuOpen = false },
+        backdrop = backdrop,
+        hazeState = hazeState,
+        liquidGlass = liquidGlass,
+        header = LioraMenuHeader(
+            title = title,
+            subtitle = subtitle.ifBlank { null },
+            artwork = artwork,
+        ),
+        quickActions = quickActions,
+        groups = actionGroups,
+    )
+}
 @Composable
 private fun VideoShelfRow(
     items: List<ProviderHomeItem>,
@@ -1714,7 +1767,7 @@ internal fun MusicScreenHeader(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = ImageVector.vectorResource(LioraIcons.Res.SolarHistoryBold),
+                        imageVector = LioraMenuIcons.History,
                         contentDescription = "Historial",
                         tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(21.dp),
@@ -1757,7 +1810,7 @@ internal fun LibraryTopActionsPill(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = ImageVector.vectorResource(LioraIcons.Res.SolarHistoryBold),
+                imageVector = LioraMenuIcons.History,
                 contentDescription = "Historial",
                 tint = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(27.dp),

@@ -518,10 +518,9 @@ class AutoMixManager(
                                 if (!handoffTriggered && !closed.get()) {
                                     handoffTriggered = true
                                     val timeline = plan.preview.timeline
-                                    val mixPositionMs = item.session.engine.playedFrames * 1_000L / timeline.sampleRate
-                                    val seekTargetMs = mixPositionMs.coerceAtLeast(0L)
-                                    Log.i(TAG, "🏁 [ENDING SOON] finishMix llamado desde onEndingSoon: mixPositionMs=${mixPositionMs}ms, playerSeekTargetMs=${seekTargetMs}ms")
-                                    item.continuationMs = seekTargetMs
+                                    val bFrame = plan.preview.b.cueFrame + (item.session.engine.playedFrames - timeline.transitionStartFrame).coerceAtLeast(0L)
+                                    val mixPositionMs = bFrame * 1_000L / timeline.sampleRate
+                                    Log.i(TAG, "[ENDING SOON] handoff: mixPosB=${mixPositionMs}ms, prebuffered=${item.continuationMs}ms, playerPos=${player.currentPosition}ms, state=${player.playbackState}")
                                     finishMix(item)
                                 }
                             }
@@ -599,7 +598,13 @@ class AutoMixManager(
         mixingSession = item.session
         Log.i(TAG, "🔥 [MEZCLANDO] Iniciando transición ${item.from.mediaId} -> ${item.to.mediaId}")
         internalPlayerPause = true
-        runCatching { item.session.startPlayback(item.triggerPositionMs) }.onFailure {
+        val livePosMs = player.currentPosition
+        val startPosMs = if (livePosMs >= item.triggerPositionMs && livePosMs - item.triggerPositionMs <= 500L) {
+            livePosMs
+        } else {
+            item.triggerPositionMs
+        }
+        runCatching { item.session.startPlayback(startPosMs) }.onFailure {
             internalPlayerPause = false
             Log.w(TAG, "❌ [ERROR] AutoMix no pudo iniciar el motor PCM", it)
             mixing = false
@@ -686,6 +691,7 @@ class AutoMixManager(
                 runCatching { player.seekTo(nextIndex, item.continuationMs) }
             }
         } else if (kotlin.math.abs(player.currentPosition - item.continuationMs) > 250L) {
+            Log.i(TAG, "[HANDOFF SEEK] playerPos=${player.currentPosition}ms -> ${item.continuationMs}ms")
             runCatching { player.seekTo(item.continuationMs) }
         }
 
@@ -704,7 +710,7 @@ class AutoMixManager(
                     mainHandler.postDelayed(this, 10L)
                     return
                 }
-                val steps = 6
+                val steps = 4
                 var currentStep = 0
                 val rampRunnable = object : Runnable {
                     override fun run() {
@@ -713,7 +719,7 @@ class AutoMixManager(
                         // Curva seno: sube rápido desde el arranque para evitar el valle de volumen
                         player.volume = kotlin.math.sin(t * Math.PI * 0.5).toFloat()
                         if (currentStep < steps) {
-                            mainHandler.postDelayed(this, 8L)
+                            mainHandler.postDelayed(this, 6L)
                         }
                     }
                 }
@@ -810,7 +816,7 @@ class AutoMixManager(
         const val MIN_PLAN_REMAINING_MS = 8_000L
         const val TRIGGER_TOLERANCE_MS = 8L
         const val TRIGGER_LATE_MS = 6_000L
-        const val HANDOFF_OVERLAP_MS = 200L
+        const val HANDOFF_OVERLAP_MS = 300L
         const val MIN_TRACK_US = 13_000_000L
     }
 }

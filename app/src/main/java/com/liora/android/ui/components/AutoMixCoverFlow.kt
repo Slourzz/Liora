@@ -267,14 +267,16 @@ fun AutoMixCoverFlow(
     Box(
         modifier = modifier
             .drawBehind {
-                drawAuroraAmbientShadow(
-                    paint = shadowPaint,
-                    cornerRadiusPx = cornerRadius.toPx(),
-                    colorA = domA,
-                    colorB = domB,
-                    p = p,
-                    soul = clampedSoul,
-                )
+                if (showAmbientShadow) {
+                    drawAuroraAmbientShadow(
+                        paint = shadowPaint,
+                        cornerRadiusPx = cornerRadius.toPx(),
+                        colorA = domA,
+                        colorB = domB,
+                        p = p,
+                        soul = clampedSoul,
+                    )
+                }
             }
             .graphicsLayer {
                 this.shape = shape

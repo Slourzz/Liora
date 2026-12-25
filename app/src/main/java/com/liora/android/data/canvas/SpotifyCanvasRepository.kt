@@ -340,6 +340,7 @@ class SpotifyCanvasRepository(
         spotifyTrackId: String? = null,
     ): AnimatedArtwork? {
         if (!prefs.spotifyCanvasEnabled) return null
+        if (prefs.spotifySessionCookie.isBlank()) return null
         if (title.isBlank() && album.isBlank()) return null
         Log.d(TAG, "canvas($title / $artist)")
 
@@ -359,8 +360,6 @@ class SpotifyCanvasRepository(
             Log.d(TAG, "canvas guardado: $playable")
             return AnimatedArtwork(url = playable, urlTall = playable, providerId = PROVIDER_ID)
         }
-
-        if (prefs.spotifySessionCookie.isBlank()) return null
 
         cache.get(key)?.let { hit ->
             val ttl = if (hit.artwork != null) HIT_TTL_MS else MISS_TTL_MS

@@ -775,7 +775,7 @@ private fun PixelPlaylistGlobalOptionsSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = LioraIcons.Rounded.MoreHoriz,
+                        imageVector = LioraIcons.Default.MoreVert,
                         contentDescription = null,
                         tint = scheme.onSecondaryContainer,
                         modifier = Modifier.size(22.dp),

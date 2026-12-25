@@ -1,5 +1,8 @@
 package com.liora.android.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.ui.platform.LocalContext
+import com.liora.android.data.prefs.LioraPrefs
 import androidx.compose.animation.core.EaseInOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -84,11 +87,23 @@ fun TopFadeBlur(
             .graphicsLayer {
                 this.alpha = alpha.coerceIn(0f, 1f)
             }
-            .hazeBlur(
-                input = HazeInput.Sources(hazeState),
-                style = blurStyle,
-                performanceMode = HazePerformanceMode.Performance,
-                expandLayerBounds = true,
+            .then(
+                if (LioraPrefs(LocalContext.current).themesEnabled) {
+                    Modifier.background(
+                        Brush.verticalGradient(
+                            0f to pageColor.copy(alpha = 0.96f),
+                            0.55f to pageColor.copy(alpha = 0.65f),
+                            1f to Color.Transparent,
+                        ),
+                    )
+                } else {
+                    Modifier.hazeBlur(
+                        input = HazeInput.Sources(hazeState),
+                        style = blurStyle,
+                        performanceMode = HazePerformanceMode.Performance,
+                        expandLayerBounds = true,
+                    )
+                },
             ),
     )
 }

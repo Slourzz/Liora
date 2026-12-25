@@ -41,11 +41,14 @@ class LioraPrefs(context: Context) {
         get() {
             val saved = prefs.getString(KEY_APP_STYLE, null)
             AppStyle.entries.firstOrNull { it.name == saved }?.let { return it }
-            return if (prefs.getBoolean(KEY_LIQUID_GLASS, true)) {
-                AppStyle.Glass
-            } else {
-                AppStyle.Material
+            if (prefs.contains(KEY_LIQUID_GLASS)) {
+                return if (prefs.getBoolean(KEY_LIQUID_GLASS, false)) {
+                    AppStyle.Glass
+                } else {
+                    AppStyle.Material
+                }
             }
+            return AppStyle.Material
         }
         set(value) = prefs.edit().putString(KEY_APP_STYLE, value.name).apply()
 
@@ -59,11 +62,7 @@ class LioraPrefs(context: Context) {
      * You o Dinámico conserve sus colores.
      */
     var themesEnabled: Boolean
-        get() = if (prefs.contains(KEY_THEMES_ENABLED)) {
-            prefs.getBoolean(KEY_THEMES_ENABLED, true)
-        } else {
-            appStyle != AppStyle.Glass
-        }
+        get() = prefs.getBoolean(KEY_THEMES_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_THEMES_ENABLED, value).apply()
 
     /**
@@ -74,11 +73,7 @@ class LioraPrefs(context: Context) {
      * estilo Glass lo tenía activo y los demás no.
      */
     var liquidGlassEnabled: Boolean
-        get() = if (prefs.contains(KEY_LIQUID_GLASS_ENABLED)) {
-            prefs.getBoolean(KEY_LIQUID_GLASS_ENABLED, true)
-        } else {
-            appStyle == AppStyle.Glass
-        }
+        get() = prefs.getBoolean(KEY_LIQUID_GLASS_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_LIQUID_GLASS_ENABLED, value).apply()
 
     /** Activa el ensanchamiento estéreo psicoacústico del reproductor. */
@@ -146,7 +141,7 @@ class LioraPrefs(context: Context) {
     var appThemeMode: AppThemeMode
         get() {
             val saved = prefs.getString(KEY_APP_THEME_MODE, null)
-            return AppThemeMode.entries.firstOrNull { it.name == saved } ?: AppThemeMode.System
+            return AppThemeMode.entries.firstOrNull { it.name == saved } ?: AppThemeMode.Dark
         }
         set(value) = prefs.edit().putString(KEY_APP_THEME_MODE, value.name).apply()
 
@@ -155,7 +150,7 @@ class LioraPrefs(context: Context) {
         get() {
             val saved = prefs.getString(KEY_PLAYER_BACKGROUND, null)
             return PlayerBackground.entries.firstOrNull { it.name == saved }
-                ?: PlayerBackground.Kawarp
+                ?: PlayerBackground.Solid
         }
         set(value) = prefs.edit().putString(KEY_PLAYER_BACKGROUND, value.name).apply()
 
@@ -432,7 +427,7 @@ class LioraPrefs(context: Context) {
      * Apple o la carátula quieta.
      */
     var spotifyCanvasEnabled: Boolean
-        get() = prefs.getBoolean(KEY_SPOTIFY_CANVAS_ENABLED, true)
+        get() = prefs.getBoolean(KEY_SPOTIFY_CANVAS_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_SPOTIFY_CANVAS_ENABLED, value).apply()
 
     /**
@@ -672,6 +667,7 @@ class LioraPrefs(context: Context) {
                             remoteAccountId = item.optString("remoteAccountId").ifBlank { null },
                             privacyStatus = item.optString("privacyStatus").ifBlank { "PRIVATE" },
                             description = item.optString("description"),
+                            authorName = item.optString("authorName").ifBlank { null },
                         ),
                     )
                 }
@@ -711,7 +707,8 @@ class LioraPrefs(context: Context) {
                     .put("remotePlaylistId", playlist.remotePlaylistId.orEmpty())
                     .put("remoteAccountId", playlist.remoteAccountId.orEmpty())
                     .put("privacyStatus", playlist.privacyStatus)
-                    .put("description", playlist.description),
+                    .put("description", playlist.description)
+                    .put("authorName", playlist.authorName.orEmpty()),
             )
         }
         prefs.edit().putString(KEY_PLAYLISTS, array.toString()).apply()
@@ -964,7 +961,7 @@ class LioraPrefs(context: Context) {
 
     /** Pausa la reproducción cuando el volumen multimedia del teléfono llega a 0. */
     var pauseOnZeroVolume: Boolean
-        get() = prefs.getBoolean(KEY_PAUSE_ON_ZERO_VOLUME, false)
+        get() = prefs.getBoolean(KEY_PAUSE_ON_ZERO_VOLUME, true)
         set(value) = prefs.edit().putBoolean(KEY_PAUSE_ON_ZERO_VOLUME, value).apply()
 
     /** Observa la preferencia de pausa al volumen 0 para aplicarla en caliente. */
@@ -1105,6 +1102,18 @@ class LioraPrefs(context: Context) {
             .apply()
     }
 
+    var customAnimatedArtworkUrl: String
+        get() = prefs.getString(KEY_CUSTOM_ANIMATED_ARTWORK_URL, "").orEmpty()
+        set(value) {
+            prefs.edit().putString(KEY_CUSTOM_ANIMATED_ARTWORK_URL, value).apply()
+        }
+
+    var videoExperimentalWarned: Boolean
+        get() = prefs.getBoolean(KEY_VIDEO_EXPERIMENTAL_WARNED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_VIDEO_EXPERIMENTAL_WARNED, value).apply()
+        }
+
     companion object {
         /** Tamaños de caché que ofrece Ajustes, en MB. */
         val CACHE_SIZES_MB = listOf(0, 200, 500, 1024, 2048, 5120)
@@ -1156,6 +1165,8 @@ class LioraPrefs(context: Context) {
         private const val KEY_EXTENSION_SETTINGS = "extension_settings"
         private const val KEY_SPOTIFY_CANVAS_ENABLED = "spotify_canvas_enabled"
         private const val KEY_SPOTIFY_SESSION_COOKIE = "spotify_session_cookie"
+        private const val KEY_CUSTOM_ANIMATED_ARTWORK_URL = "custom_animated_artwork_url"
+        private const val KEY_VIDEO_EXPERIMENTAL_WARNED = "video_experimental_warned"
         private const val KEY_DOWNLOAD_FOLDER_URI = "download_folder_uri"
         private const val KEY_DOWNLOAD_FOLDER_PATH = "download_folder_path"
         private const val KEY_DOWNLOAD_FOLDER_LABEL = "download_folder_label"

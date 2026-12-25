@@ -17,6 +17,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +86,9 @@ internal fun PlayerVolumeBar(
         mutableFloatStateOf(readMusicStreamVolume(audioManager))
     }
     var isInteracting by remember { mutableStateOf(false) }
+    var lastNonZeroVolume by remember(audioManager) {
+        mutableFloatStateOf(readMusicStreamVolume(audioManager).takeIf { it > 0.001f } ?: 0.35f)
+    }
 
     val baseAccent = accentColor ?: Color(0xFF6A5E78)
     val uiTint = lerp(Color.White, baseAccent, 0.36f)
@@ -157,6 +163,7 @@ internal fun PlayerVolumeBar(
         label = "volumen multimedia",
     )
     val volumeFraction = animatedVolume.coerceIn(0f, 1f)
+    LaunchedEffect(volume) { if (volume > 0.001f) lastNonZeroVolume = volume }
 
     Row(
         modifier = modifier
@@ -165,11 +172,23 @@ internal fun PlayerVolumeBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        val isMuted = volumeFraction <= 0.001f
         LioraSoftSpeaker(
             level = 0f,
-            muted = false,
-            tint = uiTint.copy(alpha = 0.55f),
-            height = 18.dp,
+            muted = isMuted,
+            tint = if (isMuted) Color.White.copy(alpha = 0.72f) else uiTint.copy(alpha = 0.45f),
+            height = 14.dp,
+            modifier = Modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {
+                if (volumeFraction <= 0.001f) {
+                    currentSetVolume(lastNonZeroVolume.coerceIn(0.05f, 1f))
+                } else {
+                    lastNonZeroVolume = volumeFraction
+                    currentSetVolume(0f)
+                }
+            },
         )
 
         Box(
@@ -250,9 +269,9 @@ internal fun PlayerVolumeBar(
 
         LioraSoftSpeaker(
             level = volumeFraction,
-            muted = volumeFraction <= 0.001f,
-            tint = uiTint.copy(alpha = 0.55f),
-            height = 18.dp,
+            muted = false,
+            tint = uiTint.copy(alpha = 0.62f),
+            height = 16.dp,
         )
     }
 }

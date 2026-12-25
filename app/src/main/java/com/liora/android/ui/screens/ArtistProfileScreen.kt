@@ -1,5 +1,8 @@
 package com.liora.android.ui.screens
 
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -67,9 +70,11 @@ import com.liora.android.extensions.model.ProviderTrack
 import com.liora.android.ui.components.DownloadProgressRing
 import com.liora.android.ui.components.DownloadedCheck
 import com.liora.android.ui.components.LioraCircleAction
+import com.liora.android.ui.components.ProviderArtwork
 import com.liora.android.ui.components.TopFadeBlur
 import com.liora.android.ui.components.glassSource
 import com.styropyr0.prismal.sources.PrismalGlassLayer
+import com.styropyr0.prismal.sources.rememberPrismalGlassLayer
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import com.liora.android.ui.components.LioraIcons
@@ -95,6 +100,7 @@ internal fun ArtistProfileScreen(
     onDownload: (ProviderTrack) -> Unit,
     onAddToQueue: (ProviderTrack) -> Unit = {},
     onPlayNext: (ProviderTrack) -> Unit = {},
+    collapseConnection: NestedScrollConnection? = null,
 ) {
     val background = MaterialTheme.colorScheme.background
     val latest = data.releases.firstOrNull()
@@ -120,7 +126,8 @@ internal fun ArtistProfileScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(background)
-            .hazeSource(hazeState),
+            .then(if (collapseConnection != null) Modifier.nestedScroll(collapseConnection) else Modifier).glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState),
+
         contentPadding = PaddingValues(bottom = bottomPadding + 24.dp),
     ) {
         item(key = "artist-hero") {
@@ -132,6 +139,8 @@ internal fun ArtistProfileScreen(
                 hazeState = hazeState,
                 listState = listState,
                 onBack = onBack,
+                onShuffle = { data.songs.randomOrNull()?.let(onPlay) },
+                onOpenDiscography = onOpenDiscography,
             )
         }
 
@@ -139,7 +148,7 @@ internal fun ArtistProfileScreen(
             item(key = "artist-actions") {
                 ArtistActions(
                     songs = data.songs,
-                    liquidGlass = liquidGlass,
+                    liquidGlass = false,
                     backdrop = backdrop,
                     onPlay = onPlay,
                 )
@@ -226,8 +235,11 @@ private fun ArtistHero(
     hazeState: HazeState,
     listState: LazyListState,
     onBack: () -> Unit,
+    onShuffle: () -> Unit,
+    onOpenDiscography: () -> Unit,
 ) {
     val imageUrl = largeProviderArtwork(data.artist.artworkUrl, size = 1024)
+    val heroBackdrop = rememberPrismalGlassLayer()
     Column(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
@@ -241,7 +253,7 @@ private fun ArtistHero(
                     .fillMaxSize()
                     .glassSource(
                         liquidGlass = liquidGlass,
-                        backdrop = backdrop,
+                        backdrop = heroBackdrop,
                         hazeState = hazeState,
                         scrollableState = listState,
                     ),
@@ -278,17 +290,43 @@ private fun ArtistHero(
                     icon = LioraIcons.Default.ArrowBack,
                     description = "Volver",
                     liquidGlass = liquidGlass,
-                    backdrop = backdrop,
+                    backdrop = heroBackdrop,
                     onClick = onBack,
                 )
                 Spacer(Modifier.weight(1f))
-                ArtistCircleButton(
-                    icon = LioraIcons.Default.MoreVert,
-                    description = "Más opciones",
-                    liquidGlass = liquidGlass,
-                    backdrop = backdrop,
-                    onClick = {},
-                )
+                Box {
+                    var menuOpen by remember { mutableStateOf(false) }
+                    ArtistCircleButton(
+                        icon = LioraIcons.Default.MoreVert,
+                        description = "Más opciones",
+                        liquidGlass = liquidGlass,
+                        backdrop = heroBackdrop,
+                        onClick = { menuOpen = true },
+                    )
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                    ) {
+                        if (data.songs.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("Aleatorio") },
+                                onClick = {
+                                    menuOpen = false
+                                    onShuffle()
+                                },
+                            )
+                        }
+                        if (data.releases.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("Ver discografía") },
+                                onClick = {
+                                    menuOpen = false
+                                    onOpenDiscography()
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -732,6 +770,7 @@ internal fun ArtistDiscographyScreen(
     hazeState: HazeState,
     onBack: () -> Unit,
     onOpenCollection: (ProviderCollection) -> Unit,
+    collapseConnection: NestedScrollConnection? = null,
 ) {
     var filter by remember { mutableStateOf(ReleaseFilter.ALL) }
     val albums = data.releases.filterNot { it.isSingleRelease() }
@@ -753,12 +792,12 @@ internal fun ArtistDiscographyScreen(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState, scrollableState = listState)
                 .background(MaterialTheme.colorScheme.background),
         )
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().hazeSource(hazeState),
+            modifier = Modifier.fillMaxSize().then(if (collapseConnection != null) Modifier.nestedScroll(collapseConnection) else Modifier).glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState),
+
             contentPadding = PaddingValues(bottom = bottomPadding + 24.dp),
         ) {
             item(key = "discography-top") {
@@ -772,7 +811,7 @@ internal fun ArtistDiscographyScreen(
                         ArtistCircleButton(
                             icon = LioraIcons.Default.ArrowBack,
                             description = "Volver",
-                            liquidGlass = liquidGlass,
+                            liquidGlass = false,
                             backdrop = backdrop,
                             onClick = onBack,
                         )

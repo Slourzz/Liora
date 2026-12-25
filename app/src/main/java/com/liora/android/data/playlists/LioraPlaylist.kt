@@ -130,6 +130,8 @@ data class LioraPlaylist(
     /** PRIVATE, UNLISTED o PUBLIC, como en YouTube Music. */
     val privacyStatus: String = "PRIVATE",
     val description: String = "",
+    /** Nombre del autor/creador de la playlist (p. ej. el canal de YouTube). */
+    val authorName: String? = null,
 ) {
     /**
      * Portadas para la carátula automática, en orden de adición.
@@ -158,6 +160,8 @@ data class LioraPlaylist(
                 1 -> "1 canción"
                 else -> "${tracks.size} canciones"
             }
+            val creator = authorName?.trim()?.takeIf { it.isNotBlank() }
+            if (creator != null) return "$creator · $count"
             val artist = tracks.map { it.artist }.filter { it.isNotBlank() }.distinct()
             return if (artist.size == 1) "$artist · $count" else count
         }

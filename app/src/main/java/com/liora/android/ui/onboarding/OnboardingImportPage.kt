@@ -288,7 +288,12 @@ private fun ImportPlatformsView(
             ImportProviderCard(
                 title = "Importar desde .csv",
                 subtitle = "Recupera tus listas desde un archivo exportado",
-                status = platformStatus("csv", completedImports, activeImportLabel, onImportCsv != null),
+                status = when {
+                    "csv" in completedImports -> "Importado"
+                    activeImportLabel == "csv" -> "En curso"
+                    onImportCsv == null -> "Próximamente"
+                    else -> null
+                },
                 enabled = onImportCsv != null,
                 badge = {
                     OnboardingPageBadge {

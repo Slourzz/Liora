@@ -507,11 +507,8 @@ private fun PixelHeroIconButton(
  */
 @OptIn(ExperimentalHazeApi::class)
 @Composable
-private fun Modifier.heroHazeMaterial(hazeState: HazeState): Modifier =
-    hazeBlur(
-        input = HazeInput.Sources(hazeState),
-        style = HazeMaterials.thin(),
-    )
+private fun Modifier.heroHazeMaterial(@Suppress("UNUSED_PARAMETER") hazeState: HazeState): Modifier =
+    background(Color.White.copy(alpha = 0.20f))
 
 /**
  * El cambio de tarjeta del hero, calcado del de Mochy.
@@ -696,11 +693,7 @@ private fun PixelHeroPage(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .hazeBlur(
-                        input = HazeInput.Sources(hazeState),
-                        style = HazeMaterials.thin(),
-                    )
-                    .background(Color.White.copy(alpha = 0.18f))
+                    .background(Color.White.copy(alpha = 0.22f))
                     .clickable(onClick = item.onClick)
                     .padding(horizontal = 16.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -755,11 +748,14 @@ private fun PixelHeroBottomBlur(
         modifier = modifier
             .fillMaxWidth()
             .height(300.dp)
-            .hazeBlur(
-                input = HazeInput.Sources(hazeState),
-                style = style,
-                performanceMode = HazePerformanceMode.Performance,
-                expandLayerBounds = true,
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        Color.Black.copy(alpha = 0.42f),
+                        Color.Black.copy(alpha = 0.72f),
+                    ),
+                ),
             ),
     )
 }

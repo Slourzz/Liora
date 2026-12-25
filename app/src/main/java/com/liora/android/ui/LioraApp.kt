@@ -1,7 +1,10 @@
 package com.liora.android.ui
 
+import com.liora.android.ui.player.CanvasPlayerCache
 import androidx.compose.runtime.produceState
 import android.Manifest
+import android.widget.Toast
+import com.liora.android.ui.components.VideoExperimentalDialog
 import android.content.BroadcastReceiver
 import android.content.Intent
 import android.content.IntentFilter
@@ -50,6 +53,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -93,6 +97,10 @@ import com.liora.android.debug.LioraJankDiagnostics
 import com.liora.android.extensions.ExtensionsService
 import com.liora.android.service.PlaybackService
 import com.liora.android.ui.components.AppleMusicLoginWebContent
+import com.liora.android.ui.components.LocalLioraGlassMode
+import com.liora.android.ui.components.rememberLioraOverlayHostState
+import com.liora.android.ui.components.LocalLioraOverlayHost
+import com.liora.android.ui.components.LioraOverlayHostLayer
 import com.liora.android.ui.components.MiniPlayer
 import com.liora.android.ui.components.MiniPlayerCollapsedHeight
 import com.liora.android.ui.components.MiniPlayerHeight
@@ -100,6 +108,7 @@ import com.liora.android.ui.components.MiniPlayerSidePadding
 import com.liora.android.ui.components.SpotifyLoginWebContent
 import com.liora.android.ui.components.isLiquidGlassSupported
 import com.liora.android.ui.components.rememberBottomAreaCollapseController
+import com.liora.android.ui.launch.LioraLaunchIntroOverlay
 import com.liora.android.ui.launch.LocalLaunchIntro
 import com.liora.android.ui.launch.rememberLioraLaunchIntroState
 import com.liora.android.ui.navigation.HazeGlassNavBar
@@ -159,7 +168,8 @@ private val BottomAreaWithPlayerHeight = 152.dp + BottomAreaGap
 - Modo simple: la barra de música va pegada arriba de la navegación, así que el
 - bloque inferior mide exactamente la suma de las dos piezas (sin aire).
  */
-private val SimpleBottomAreaWithPlayerHeight = MiniPlayerHeight + LiquidNavBarHeight
+private val SimpleBottomAreaWithPlayerHeight =
+    MiniPlayerHeight + LiquidNavBarHeight + LiquidNavBarPadding * 2
 
 /**
 - Punto de entrada de la interfaz: lee el estilo y el modo de tema elegidos en
@@ -205,49 +215,54 @@ fun LioraApp(
         }
     }
 
+    val liquidGlass = !themesEnabled && liquidGlassEnabled && isLiquidGlassSupported()
+    val isGlassMode = appStyle == AppStyle.Glass || liquidGlass
+
     LioraTheme(darkTheme = darkTheme, colorSchemeOverride = colorSchemeOverride) {
         LioraSystemBars(darkTheme = darkTheme)
 
-        LioraAppContent(
-            viewModel = viewModel,
-            extensions = extensions,
-            hasPermission = hasPermission,
-            onRequestPermissions = onRequestPermissions,
-            appStyle = appStyle,
-            themeMode = themeMode,
-            themesEnabled = themesEnabled,
-            liquidGlassEnabled = liquidGlassEnabled,
-            onThemesEnabledChange = { enabled ->
-                themesEnabled = enabled
-                prefs.themesEnabled = enabled
-                if (enabled && appStyle == AppStyle.Glass) {
-                    appStyle = AppStyle.Material
-                    prefs.appStyle = AppStyle.Material
-                }
-            },
-            onLiquidGlassChange = { enabled ->
-                liquidGlassEnabled = enabled
-                prefs.liquidGlassEnabled = enabled
-            },
-            onAppStyleChange = { style ->
-                appStyle = style
-                prefs.appStyle = style
-            },
-            onThemeModeChange = { mode ->
-                themeMode = mode
-                prefs.appThemeMode = mode
-            },
-            backgroundStyle = backgroundStyle,
-            onBackgroundStyleChange = { style ->
-                backgroundStyle = style
-                prefs.playerBackground = style
-            },
-            lyricsAnimationLevel = lyricsAnimationLevel,
-            onLyricsAnimationLevelChange = { level ->
-                lyricsAnimationLevel = level
-                prefs.lyricsAnimationLevel = level
-            },
-        )
+        CompositionLocalProvider(LocalLioraGlassMode provides isGlassMode) {
+            LioraAppContent(
+                viewModel = viewModel,
+                extensions = extensions,
+                hasPermission = hasPermission,
+                onRequestPermissions = onRequestPermissions,
+                appStyle = appStyle,
+                themeMode = themeMode,
+                themesEnabled = themesEnabled,
+                liquidGlassEnabled = liquidGlassEnabled,
+                onThemesEnabledChange = { enabled ->
+                    themesEnabled = enabled
+                    prefs.themesEnabled = enabled
+                    if (enabled && appStyle == AppStyle.Glass) {
+                        appStyle = AppStyle.Material
+                        prefs.appStyle = AppStyle.Material
+                    }
+                },
+                onLiquidGlassChange = { enabled ->
+                    liquidGlassEnabled = enabled
+                    prefs.liquidGlassEnabled = enabled
+                },
+                onAppStyleChange = { style ->
+                    appStyle = style
+                    prefs.appStyle = style
+                },
+                onThemeModeChange = { mode ->
+                    themeMode = mode
+                    prefs.appThemeMode = mode
+                },
+                backgroundStyle = backgroundStyle,
+                onBackgroundStyleChange = { style ->
+                    backgroundStyle = style
+                    prefs.playerBackground = style
+                },
+                lyricsAnimationLevel = lyricsAnimationLevel,
+                onLyricsAnimationLevelChange = { level ->
+                    lyricsAnimationLevel = level
+                    prefs.lyricsAnimationLevel = level
+                },
+            )
+        }
     }
 }
 
@@ -302,6 +317,7 @@ private fun LioraAppContent(
     val queueCurrentIndex by viewModel.queueCurrentIndex.collectAsState()
     val shuffleEnabled by viewModel.shuffleEnabled.collectAsState()
     val repeatMode by viewModel.repeatMode.collectAsState()
+    val canSkipNext by viewModel.canSkipNext.collectAsState()
     val lyrics by viewModel.lyrics.collectAsState()
     val lyricsLoading by viewModel.lyricsLoading.collectAsState()
     val lyricsAttribution by viewModel.lyricsAttribution.collectAsState()
@@ -328,6 +344,7 @@ private fun LioraAppContent(
     val crossfadeSecs by viewModel.crossfadeSeconds.collectAsState()
     val activePlayer by viewModel.activePlayer.collectAsState()
     val videoModeState by viewModel.videoModeState.collectAsState()
+    val showVideoExperimentalDialog by viewModel.showVideoExperimentalDialog.collectAsState()
     val videoModeActive = videoModeState is VideoModeState.Loading ||
             videoModeState is VideoModeState.Active
     val animatedArtwork by viewModel.animatedArtwork.collectAsState()
@@ -341,8 +358,26 @@ private fun LioraAppContent(
         val target = incomingSongForMix
         value = if (target == null) null else viewModel.resolveAnimatedArtworkFor(target)
     }
+    val mixDiagContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(incomingSongForMix?.id, incomingAnimatedArtwork?.url, isMixing) {
+        val nextUrl = incomingAnimatedArtwork?.url
+        if (!nextUrl.isNullOrBlank()) {
+            runCatching {
+                val p = CanvasPlayerCache.obtain(mixDiagContext, nextUrl)
+                p.playWhenReady = false
+            }
+        }
+        if (isMixing) {
+            val nextIsCanvas = incomingAnimatedArtwork?.providerId == "spotify-canvas"
+            android.util.Log.d(
+                "LioraMixDiag",
+                "app mix nextId=${incomingSongForMix?.id} nextUrl=$nextUrl isCanvas=$nextIsCanvas"
+            )
+        }
+    }
     val playbackContextTitle by viewModel.playbackContextTitle.collectAsState()
     val lyricsSourceId by viewModel.lyricsSourceId.collectAsState()
+    val lyricsSourceProbes by viewModel.lyricsSourceProbes.collectAsState()
     val lyricsEnhancedTranslation by viewModel.lyricsEnhancedTranslation.collectAsState()
     val likedQueueSongIds by viewModel.likedQueueSongIds.collectAsState()
     val downloadSnackbar = remember { SnackbarHostState() }
@@ -360,7 +395,7 @@ private fun LioraAppContent(
         mutableStateOf(prefs.spotifySessionCookie.isNotBlank())
     }
     var localScanAttemptedInOnboarding by rememberSaveable { mutableStateOf(false) }
-    val launchIntro = LocalLaunchIntro.current ?: rememberLioraLaunchIntroState(plays = !onboardingSnapshot.welcomeSeen)
+    val launchIntro = LocalLaunchIntro.current ?: rememberLioraLaunchIntroState(plays = !onboardingVisible)
 
     // Anima la hoja del navegador del onboarding al abrir/cerrar.
     LaunchedEffect(onboardingBrowserOpen) {
@@ -598,7 +633,7 @@ private fun LioraAppContent(
 
     LaunchedEffect(downloadMessage) {
         val message = downloadMessage ?: return@LaunchedEffect
-        downloadSnackbar.showSnackbar(message)
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         viewModel.dismissDownloadMessage()
     }
 
@@ -701,12 +736,13 @@ private fun LioraAppContent(
         collapseController.expand()
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(backgroundColor)
-            .onSizeChanged { playerViewportHeightPx = it.height.toFloat() },
-    ) {
+    CompositionLocalProvider(LocalLaunchIntro provides launchIntro) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(backgroundColor)
+                .onSizeChanged { playerViewportHeightPx = it.height.toFloat() },
+        ) {
         if (youtubeLoginReq != null) {
             YoutubeLoginScreen(
                 request = youtubeLoginReq,
@@ -836,6 +872,8 @@ private fun LioraAppContent(
                     )
                 },
                 homeContent = {
+                    val overlayHostState = rememberLioraOverlayHostState()
+                    CompositionLocalProvider(LocalLioraOverlayHost provides overlayHostState) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         if (showExtensions) {
                             ExtensionsScreen(
@@ -875,6 +913,7 @@ private fun LioraAppContent(
                                     collapseConnection = collapseController.nestedScrollConnection,
                                     onOpenSearch = { searchOpen = true },
                                     onOpenDownloads = { downloadsOpen = true },
+                                    pixelStyle = themesEnabled,
                                 )
 
                                 LioraTab.Library -> LibraryScreen(
@@ -933,7 +972,7 @@ private fun LioraAppContent(
                                 BoxWithConstraints(
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
-                                        .zIndex(if (liquidGlass) 9f else 10.5f)
+                                        .zIndex(9f)
                                         .fillMaxWidth()
                                         .height(
                                             if (liquidGlass) {
@@ -1082,7 +1121,7 @@ private fun LioraAppContent(
                                                 if (hasSong) viewModel.skipToPreviousSong()
                                             },
                                             onNext = {
-                                                if (hasSong) viewModel.skipToNext()
+                                                if (hasSong && canSkipNext) viewModel.skipToNext()
                                             },
                                             onOpenFromTap = {
                                                 if (hasSong && !playerOpen) {
@@ -1133,7 +1172,7 @@ private fun LioraAppContent(
                                                     } else {
                                                         playerScope.launch {
                                                             playerUnfold.animateTo(
-                                                                targetValue = 1f,
+                                                                targetValue = 0f,
                                                                 animationSpec = PlayerPanelSpec,
                                                                 initialVelocity = normalizedVelocity,
                                                             )
@@ -1219,6 +1258,8 @@ private fun LioraAppContent(
                                             lyricsAttribution = lyricsAttribution,
                                             lyricsSourceId = lyricsSourceId,
                                             onLyricsSourceChange = viewModel::setLyricsSource,
+                                            lyricsSourceProbes = lyricsSourceProbes,
+                                            onRefreshLyricsSourceAvailability = viewModel::refreshLyricsSourceAvailability,
                                             lyricsTranslation = lyricsTranslation,
                                             lyricsTranslationVisible = lyricsTranslationVisible,
                                             lyricsEnhancedTranslation = lyricsEnhancedTranslation,
@@ -1228,6 +1269,7 @@ private fun LioraAppContent(
                                             lyricsAnimationLevel = lyricsAnimationLevel,
                                             shuffleEnabled = shuffleEnabled,
                                             repeatMode = repeatMode,
+    canSkipNext = canSkipNext,
                                             isMixing = isMixing,
                                             mixVisualState = mixVisualState,
                                             onClose = {
@@ -1337,12 +1379,21 @@ private fun LioraAppContent(
                         SnackbarHost(
                             hostState = downloadSnackbar,
                             modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = bottomPadding + 12.dp),
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = bottomPadding + 12.dp),
                         )
-                    }
-                },
+                        LioraOverlayHostLayer(state = overlayHostState)
+                        }
+                        }
+                    },
             )
+
+            if (showVideoExperimentalDialog) {
+                VideoExperimentalDialog(
+                    onDismiss = viewModel::dismissVideoExperimentalDialog,
+                    backdrop = backdrop,
+                )
+            }
 
             // Menú web nativo del onboarding (OnboardingProviderSetupPage + OnboardingBrowserSheet)
             // y lista automática de playlists al iniciar sesión.
@@ -1479,6 +1530,12 @@ private fun LioraAppContent(
                     }
                 }
             }
+        }
+
+        LioraLaunchIntroOverlay(
+            state = launchIntro,
+            essentialsReady = !onboardingVisible,
+        )
         }
     }
 }

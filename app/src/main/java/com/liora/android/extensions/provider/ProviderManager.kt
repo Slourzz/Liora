@@ -52,6 +52,7 @@ class ProviderManager(
         val audio: AudioSource,
         val video: AudioSource? = null,
         val isVideoHls: Boolean = false,
+        val musicVideoType: String? = null,
     )
 
     /** Convierte una pista nativa al contrato de proveedores. */
@@ -820,7 +821,11 @@ class ProviderManager(
                 videoOnlyProbe = videoOnlyProbe,
             )
             val audio = resolved.toAudioSource(AudioSourceKind.PLAYABLE)
-            val video = resolved.videoUrl?.takeIf { it.isNotBlank() }?.let { vUrl ->
+            // Una pista ATV no aporta videoclip: su flujo visual es la portada.
+            val video = resolved.videoUrl
+                ?.takeIf { !resolved.isStaticArtTrack }
+                ?.takeIf { it.isNotBlank() }
+                ?.let { vUrl ->
                 AudioSource(
                     kind = AudioSourceKind.PLAYABLE,
                     url = vUrl,
@@ -840,7 +845,12 @@ class ProviderManager(
                             video.url.contains("/hls_", ignoreCase = true) ||
                             video.url.contains("manifest/hls", ignoreCase = true)
                     )
-            ResolvedPlaybackStreams(audio = audio, video = video, isVideoHls = isVideoHls)
+            ResolvedPlaybackStreams(
+                audio = audio,
+                video = video,
+                isVideoHls = isVideoHls,
+                musicVideoType = resolved.musicVideoType,
+            )
         }.getOrElse { error ->
             com.liora.android.extensions.ExtLog.w("YT no pudo resolver streams de $trackId: ${error.message}")
             null
@@ -850,6 +860,11 @@ class ProviderManager(
     /** Invalida la resolución cacheada de un vídeo para pedir una URL nueva. */
     fun invalidateYoutubeVideo(videoId: String) {
         youtube?.invalidateVideoCache(videoId)
+    }
+
+    /** Invalida la resolución cacheada de audio para pedir una URL nueva tras un 403. */
+    fun invalidateYoutubeAudio(videoId: String) {
+        youtube?.invalidateAudioCache(videoId)
     }
 
     /** La disponibilidad de una pista, según los proveedores de audio. */

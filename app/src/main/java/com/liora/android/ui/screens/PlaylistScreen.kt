@@ -1,5 +1,6 @@
 package com.liora.android.ui.screens
 
+import com.liora.android.data.prefs.LioraPrefs
 import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -18,6 +19,11 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -103,6 +109,8 @@ import com.liora.android.ui.components.SmartArtworkLoader
 import com.liora.android.ui.components.TopFadeBlur
 import com.liora.android.ui.components.glassSource
 import com.liora.android.ui.components.lioraGlass
+import com.liora.android.ui.components.lioraHazeThinStyle
+import com.liora.android.ui.components.softerQueueSwipeBandColor
 import com.liora.android.ui.components.lioraMenuAnchor
 import com.liora.android.ui.components.prismalButtonPress
 import com.liora.android.ui.components.prismalButtonScale
@@ -148,41 +156,219 @@ internal data class VividPlaylistGradient(
     val bottomColor: Color,
 )
 
+internal data class PlaylistBackdropSample(
+    val accentColor: Color?,
+    val isLightCover: Boolean,
+    val neutralStrength: Float,
+    val ambientBlur: ImageBitmap?,
+)
+
+private fun boxBlurPass(
+    src: IntArray,
+    dst: IntArray,
+    w: Int,
+    h: Int,
+    radius: Int,
+    horizontal: Boolean,
+) {
+    val div = radius * 2 + 1
+    if (horizontal) {
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                var r = 0
+                var g = 0
+                var b = 0
+                for (dx in -radius..radius) {
+                    val cx = (x + dx).coerceIn(0, w - 1)
+                    val c = src[row + cx]
+                    r += (c shr 16) and 0xFF
+                    g += (c shr 8) and 0xFF
+                    b += c and 0xFF
+                }
+                dst[row + x] = (0xFF shl 24) or ((r / div) shl 16) or ((g / div) shl 8) or (b / div)
+            }
+        }
+    } else {
+        for (x in 0 until w) {
+            for (y in 0 until h) {
+                var r = 0
+                var g = 0
+                var b = 0
+                for (dy in -radius..radius) {
+                    val cy = (y + dy).coerceIn(0, h - 1)
+                    val c = src[cy * w + x]
+                    r += (c shr 16) and 0xFF
+                    g += (c shr 8) and 0xFF
+                    b += c and 0xFF
+                }
+                dst[y * w + x] = (0xFF shl 24) or ((r / div) shl 16) or ((g / div) shl 8) or (b / div)
+            }
+        }
+    }
+}
+
+internal fun samplePlaylistBackdrop(bitmap: Bitmap): PlaylistBackdropSample {
+    val light = isTopArtworkLight(bitmap)
+    val w = 64
+    val h = 64
+    val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+    val srcPixels = IntArray(w * h)
+    scaled.getPixels(srcPixels, 0, w, 0, 0, w, h)
+    if (scaled !== bitmap) scaled.recycle()
+
+    // Muestreo ponderado hacia la franja inferior (sin descartar negros reales)
+    val startY = (h * 0.42f).toInt()
+    val endY = (h * 0.96f).toInt()
+    val spanY = (endY - startY).coerceAtLeast(1).toFloat()
+
+    val bins = 24
+    val hueWeight = FloatArray(bins)
+    val sumR = FloatArray(bins)
+    val sumG = FloatArray(bins)
+    val sumB = FloatArray(bins)
+    val hsv = FloatArray(3)
+
+    var totalBottomW = 0f
+    var darkNeutralW = 0f
+    var totalChromaW = 0f
+
+    for (y in startY until endY) {
+        val rowT = ((y - startY) / spanY).coerceIn(0f, 1f)
+        val rowWeight = 0.25f + 0.75f * rowT * rowT
+        val inBottomZone = y >= (h * 0.56f).toInt()
+        val rowOffset = y * w
+        for (x in 0 until w) {
+            val c = srcPixels[rowOffset + x]
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            val maxC = maxOf(r, g, b)
+            val minC = minOf(r, g, b)
+            val v = maxC / 255f
+            val chroma = (maxC - minC) / 255f
+
+            if (inBottomZone) {
+                totalBottomW += rowWeight
+                if (v < 0.12f && (chroma < 0.09f || v < 0.055f)) {
+                    darkNeutralW += rowWeight
+                }
+            }
+
+            if (v < 0.09f || chroma < 0.06f) continue
+            android.graphics.Color.RGBToHSV(r, g, b, hsv)
+            val sat = hsv[1]
+            val valFactor = if (v > 0.95f && sat < 0.14f) 0.10f else 1f
+            val pw = rowWeight * (0.20f + 0.80f * sat * sat) * valFactor
+            val bin = ((hsv[0] / 360f) * bins).toInt().coerceIn(0, bins - 1)
+            hueWeight[bin] += pw
+            sumR[bin] += r * pw
+            sumG[bin] += g * pw
+            sumB[bin] += b * pw
+            totalChromaW += pw
+        }
+    }
+
+    val darkFraction = if (totalBottomW > 0f) darkNeutralW / totalBottomW else 0f
+    val rawNeutral = ((darkFraction - 0.14f) / 0.24f).coerceIn(0f, 1f)
+
+    val accentColor: Color?
+    val neutralStrength: Float
+    if (totalChromaW < 0.5f) {
+        accentColor = Color(0xFF1C1C1E)
+        neutralStrength = 1f
+    } else {
+        val smoothed = FloatArray(bins) { i ->
+            val prev = hueWeight[(i - 1 + bins) % bins]
+            val next = hueWeight[(i + 1) % bins]
+            prev * 0.25f + hueWeight[i] * 0.50f + next * 0.25f
+        }
+        var bestBin = 0
+        var bestScore = -1f
+        for (i in 0 until bins) {
+            if (smoothed[i] > bestScore) {
+                bestScore = smoothed[i]
+                bestBin = i
+            }
+        }
+        var accW = 0f
+        var accR = 0f
+        var accG = 0f
+        var accB = 0f
+        for (d in -1..1) {
+            val idx = (bestBin + d + bins) % bins
+            accW += hueWeight[idx]
+            accR += sumR[idx]
+            accG += sumG[idx]
+            accB += sumB[idx]
+        }
+        accentColor = if (accW > 0f) {
+            Color(
+                red = (accR / accW / 255f).coerceIn(0f, 1f),
+                green = (accG / accW / 255f).coerceIn(0f, 1f),
+                blue = (accB / accW / 255f).coerceIn(0f, 1f),
+                alpha = 1f,
+            )
+        } else {
+            null
+        }
+        neutralStrength = rawNeutral
+    }
+
+    // 3 pasadas de box blur separable (~1 ms) para la continuación 2D suave
+    val blurA = srcPixels.copyOf()
+    val blurB = IntArray(w * h)
+    repeat(3) {
+        boxBlurPass(blurA, blurB, w, h, radius = 5, horizontal = true)
+        boxBlurPass(blurB, blurA, w, h, radius = 5, horizontal = false)
+    }
+    val ambientBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    ambientBitmap.setPixels(blurA, 0, w, 0, 0, w, h)
+
+    return PlaylistBackdropSample(
+        accentColor = accentColor,
+        isLightCover = light,
+        neutralStrength = neutralStrength,
+        ambientBlur = ambientBitmap.asImageBitmap(),
+    )
+}
+
 internal fun computeVividPlaylistGradient(
     accentColor: Color?,
     isLightCover: Boolean = false,
     isDarkTheme: Boolean = true,
+    neutralStrength: Float = 0f,
 ): VividPlaylistGradient {
     val base = accentColor ?: Color(0xFF8A3B8C)
     val hsv = FloatArray(3)
     android.graphics.Color.colorToHSV(base.toArgb(), hsv)
-
-    // Un empujón importante a la saturación para que el fondo sea vivo e inmersivo
-    // como en Apple Music, sin mezclarse con tonos grises planos.
-    val vividSat = (hsv[1] * 1.55f).coerceIn(0.68f, 0.98f)
+    val n = neutralStrength.coerceIn(0f, 1f)
+    val chromaKeep = (1f - n) * (1f - n)
 
     if (isDarkTheme) {
-        // Tono superior: muy saturado y vivo bajo la portada/cabecera
-        val topVal = (hsv[2] * 1.15f).coerceIn(0.50f, 0.76f)
-        val topColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], vividSat, topVal)))
+        val baseSat = if (hsv[1] < 0.08f) hsv[1] else (hsv[1] * 1.32f).coerceIn(0.56f, 0.96f)
+        val effSat = (baseSat * chromaKeep).coerceIn(0f, 0.96f)
 
-        // Tono medio: color rico e intenso de la MISMA gama cromática
-        val midSat = (vividSat * 0.92f).coerceIn(0.60f, 0.90f)
-        val midVal = (hsv[2] * 0.52f).coerceIn(0.20f, 0.35f)
-        val middleColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], midSat, midVal)))
+        val topRaw = (hsv[2] * 0.86f).coerceIn(0.36f, 0.62f)
+        val midRaw = (hsv[2] * 0.48f).coerceIn(0.26f, 0.38f)
+        val botRaw = (hsv[2] * 0.32f).coerceIn(0.15f, 0.25f)
 
-        // Tono inferior: fondo oscuro rico teñido con el matiz de la portada
-        val botSat = (vividSat * 0.78f).coerceIn(0.45f, 0.75f)
-        val botVal = (hsv[2] * 0.24f).coerceIn(0.09f, 0.16f)
-        val bottomColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], botSat, botVal)))
+        val topVal = topRaw + (0.135f - topRaw) * n
+        val midVal = midRaw + (0.105f - midRaw) * n
+        val botVal = botRaw + (0.075f - botRaw) * n
+
+        val topColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], (effSat * 0.94f).coerceIn(0f, 0.92f), topVal)))
+        val middleColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], (effSat * 1.02f).coerceIn(0f, 0.94f), midVal)))
+        val bottomColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], (effSat * 1.06f).coerceIn(0f, 0.95f), botVal)))
 
         return VividPlaylistGradient(topColor, middleColor, bottomColor)
     } else {
+        val lightSat = if (hsv[1] < 0.08f) hsv[1] else (hsv[1] * 1.10f).coerceIn(0.28f, 0.72f) * chromaKeep
         val topVal = (hsv[2] * 1.1f).coerceIn(0.70f, 0.92f)
-        val topColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], vividSat * 0.45f, topVal)))
+        val topColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], lightSat * 0.45f, topVal)))
 
         val midVal = (hsv[2] * 0.85f).coerceIn(0.50f, 0.78f)
-        val middleColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], vividSat * 0.30f, midVal)))
+        val middleColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], lightSat * 0.30f, midVal)))
 
         val bottomColor = Color(0xFFF2F2F7)
         return VividPlaylistGradient(topColor, middleColor, bottomColor)
@@ -209,7 +395,7 @@ internal fun LioraPlaylistScreen(
     liquidGlass: Boolean = true,
     backdrop: PrismalGlassLayer,
     hazeState: HazeState,
-    themesEnabled: Boolean = false,
+    themesEnabled: Boolean? = null,
     isOnline: Boolean,
     activeAccountName: String = "YouTube",
     onBack: () -> Unit,
@@ -226,6 +412,7 @@ internal fun LioraPlaylistScreen(
     onDownloadTrack: (ProviderTrack) -> Unit = {},
     collapseConnection: NestedScrollConnection = remember { object : NestedScrollConnection {} },
 ) {
+    val effectiveThemesEnabled = themesEnabled ?: LioraPrefs(LocalContext.current).themesEnabled
     val context = LocalContext.current
     val listState = rememberLazyListState()
 
@@ -257,26 +444,30 @@ internal fun LioraPlaylistScreen(
 
     var accentColor by remember(playlist.coverUrl) { mutableStateOf<Color?>(null) }
     var isLightCover by remember(playlist.coverUrl) { mutableStateOf(false) }
+    var neutralStrength by remember(playlist.coverUrl) { mutableStateOf(0f) }
+    var ambientBlur by remember(playlist.coverUrl) { mutableStateOf<ImageBitmap?>(null) }
 
     LaunchedEffect(playlist.coverUrl) {
         accentColor = null
         isLightCover = false
+        neutralStrength = 0f
+        ambientBlur = null
         val url = playlist.coverUrl ?: return@LaunchedEffect
-        val analysis: Pair<Color?, Boolean>? = withContext(Dispatchers.IO) {
+        val analysis: PlaylistBackdropSample? = withContext(Dispatchers.IO) {
             runCatching {
                 val bitmap = SmartArtworkLoader.load(context, url, 512) ?: return@runCatching null
-                val color = ArtworkRepository.colorFor(bitmap)
-                val light = isTopArtworkLight(bitmap)
-                Pair(color, light)
+                samplePlaylistBackdrop(bitmap)
             }.getOrNull()
         }
         if (analysis != null) {
-            accentColor = analysis.first
-            isLightCover = analysis.second
+            accentColor = analysis.accentColor
+            isLightCover = analysis.isLightCover
+            neutralStrength = analysis.neutralStrength
+            ambientBlur = analysis.ambientBlur
         }
     }
 
-    val gradient = computeVividPlaylistGradient(accentColor, isLightCover, true)
+    val gradient = computeVividPlaylistGradient(accentColor, isLightCover, true, neutralStrength)
     val topColor by animateColorAsState(gradient.topColor, label = "playlist-top")
     val middleColor by animateColorAsState(gradient.middleColor, label = "playlist-mid")
     val bottomColor by animateColorAsState(gradient.bottomColor, label = "playlist-bot")
@@ -309,7 +500,14 @@ internal fun LioraPlaylistScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState, scrollableState = listState)
-                .background(Brush.verticalGradient(listOf(topColor, middleColor, bottomColor))),
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to topColor,
+                        0.36f to lerp(topColor, middleColor, 0.55f),
+                        0.60f to middleColor,
+                        1.0f to bottomColor,
+                    ),
+                ),
         ) {
             LazyColumn(
                 state = listState,
@@ -324,6 +522,7 @@ internal fun LioraPlaylistScreen(
                         tracks = displayedTracks,
                         pageBackground = pageBackground,
                         isLightCover = isLightCover,
+                        ambientBlur = ambientBlur,
                         downloadedUriByKey = downloadedUriByKey,
                         downloadedKeys = downloadedKeys,
                         isOnline = isOnline,
@@ -402,6 +601,10 @@ internal fun LioraPlaylistScreen(
                             canDownload = provider != null && !isDownloaded,
                             showDivider = index < displayedTracks.lastIndex,
                             backdrop = backdrop,
+                            hazeState = hazeState,
+                            liquidGlass = liquidGlass,
+                            themesEnabled = effectiveThemesEnabled,
+                            playlistCoverUrl = playlist.coverUrl,
                             isLightCover = isLightCover,
                             pageBackground = pageBackground,
                             onPlay = { onPlay(displayedTracks, index) },
@@ -447,7 +650,7 @@ internal fun LioraPlaylistScreen(
             backdrop = backdrop,
             hazeState = hazeState,
             liquidGlass = liquidGlass,
-            themesEnabled = themesEnabled,
+            themesEnabled = effectiveThemesEnabled,
             sortMode = sortMode,
             showAddedDate = true,
             playlistTitle = playlist.title,
@@ -461,7 +664,7 @@ internal fun LioraPlaylistScreen(
             backdrop = backdrop,
             hazeState = hazeState,
             liquidGlass = liquidGlass,
-            themesEnabled = themesEnabled,
+            themesEnabled = effectiveThemesEnabled,
             displayedTracks = displayedTracks,
             allDownloaded = allDownloaded,
             playlistTitle = playlist.title,
@@ -496,7 +699,7 @@ internal fun LioraPlaylistScreen(
             backdrop = backdrop,
             hazeState = hazeState,
             liquidGlass = liquidGlass,
-            themesEnabled = themesEnabled,
+            themesEnabled = effectiveThemesEnabled,
             onDismiss = { editSheetOpen = false },
             onSave = { newTitle: String, newDescription: String, newCoverPath: String?, updatedTracks: List<PlaylistTrack> ->
                 editSheetOpen = false
@@ -512,6 +715,7 @@ private fun PlaylistFullBleedHeader(
     tracks: List<PlaylistTrack>,
     pageBackground: Color,
     isLightCover: Boolean,
+    ambientBlur: ImageBitmap? = null,
     downloadedUriByKey: Map<String, String>,
     downloadedKeys: Set<String> = emptySet(),
     isOnline: Boolean,
@@ -537,27 +741,32 @@ private fun PlaylistFullBleedHeader(
         }
     }
 
-    val creatorText = remember(playlist.subtitle, playlist.remotePlaylistId, activeAccountName) {
-        val explicitCreator = playlist.subtitle
-            .split("·", "•")
-            .map { it.trim() }
-            .firstOrNull { part ->
-                part.isNotBlank() &&
-                        !part.equals("Playlist", ignoreCase = true) &&
-                        !part.equals("Lista", ignoreCase = true) &&
-                        !part.endsWith("pistas", ignoreCase = true) &&
-                        !part.endsWith("pista", ignoreCase = true) &&
-                        !part.endsWith("canciones", ignoreCase = true) &&
-                        !part.endsWith("canción", ignoreCase = true) &&
-                        !part.equals("Sin canciones", ignoreCase = true)
-            }
-
-        if (explicitCreator != null && explicitCreator != "Liora") {
-            explicitCreator
-        } else if (playlist.remotePlaylistId != null) {
-            activeAccountName
+    val creatorText = remember(playlist.subtitle, playlist.remotePlaylistId, playlist.authorName, activeAccountName) {
+        val storedAuthor = playlist.authorName?.trim()?.takeIf { it.isNotBlank() }
+        if (storedAuthor != null) {
+            storedAuthor
         } else {
-            "Tú"
+            val explicitCreator = playlist.subtitle
+                .split("·", "•")
+                .map { it.trim() }
+                .firstOrNull { part ->
+                    part.isNotBlank() &&
+                            !part.equals("Playlist", ignoreCase = true) &&
+                            !part.equals("Lista", ignoreCase = true) &&
+                            !part.endsWith("pistas", ignoreCase = true) &&
+                            !part.endsWith("pista", ignoreCase = true) &&
+                            !part.endsWith("canciones", ignoreCase = true) &&
+                            !part.endsWith("canción", ignoreCase = true) &&
+                            !part.equals("Sin canciones", ignoreCase = true)
+                }
+
+            if (explicitCreator != null && explicitCreator != "Liora") {
+                explicitCreator
+            } else if (playlist.remotePlaylistId != null) {
+                activeAccountName
+            } else {
+                "Tú"
+            }
         }
     }
     val trackCountText = if (tracks.size == 1) "1 pista" else "${tracks.size} pistas"
@@ -565,60 +774,105 @@ private fun PlaylistFullBleedHeader(
 
     val sideButtonFill = Brush.verticalGradient(
         listOf(
-            Color.Black.copy(alpha = 0.46f),
-            Color.Black.copy(alpha = 0.32f),
+            Color.White.copy(alpha = 0.13f),
+            Color.White.copy(alpha = 0.08f),
         ),
     )
     val sideButtonRim = Brush.verticalGradient(
         listOf(
-            Color.White.copy(alpha = 0.28f),
-            Color.White.copy(alpha = 0.08f),
-            Color.White.copy(alpha = 0.18f),
+            Color.White.copy(alpha = 0.22f),
+            Color.White.copy(alpha = 0.06f),
+            Color.White.copy(alpha = 0.14f),
         ),
     )
-    val nonGlassBg = Color.Black.copy(alpha = 0.40f)
-    val playIconTint = lerp(pageBackground, Color.White, 0.18f)
-    val playLabelTint = lerp(pageBackground, Color.Black, 0.22f)
+    val nonGlassBg = Color.White.copy(alpha = 0.08f)
+    val playInkTint = lerp(pageBackground, Color.Black, 0.42f)
+    val playIconTint = playInkTint
+    val playLabelTint = playInkTint
     val shufflePhysics = rememberPrismalButtonPhysics()
     val downloadPhysics = rememberPrismalButtonPhysics()
 
+    Box(modifier = Modifier.fillMaxWidth()) {
+        if (ambientBlur != null) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.0f to Color.Black,
+                                0.50f to Color.Black.copy(alpha = 0.88f),
+                                0.78f to Color.Black.copy(alpha = 0.44f),
+                                1.0f to Color.Transparent,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
+            ) {
+                Image(
+                    bitmap = ambientBlur,
+                    contentDescription = null,
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                0.52f to Color.Black.copy(alpha = 0.12f),
+                                0.85f to Color.Black.copy(alpha = 0.24f),
+                                1.0f to Color.Black.copy(alpha = 0.30f),
+                            ),
+                        ),
+                )
+            }
+        }
     Column(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.84f),
         ) {
-            if (playlist.generatedCoverUrls.isNotEmpty()) {
-                PlaylistAutoArtwork(
-                    artworkUrls = playlist.generatedCoverUrls,
-                    maxSizePx = 1024,
-                    iconSize = 72.dp,
-                    cornerRadius = 0.dp,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                SmartArtwork(
-                    source = playlist.coverUrl,
-                    maxSizePx = 1024,
-                    iconSize = 72.dp,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.30f to Color.Transparent,
-                            0.55f to pageBackground.copy(alpha = 0.30f),
-                            0.78f to pageBackground.copy(alpha = 0.80f),
-                            0.92f to pageBackground.copy(alpha = 0.97f),
-                            1.0f to pageBackground,
-                        ),
-                    ),
-            )
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.0f to Color.Black,
+                                0.30f to Color.Black,
+                                0.56f to Color.Black.copy(alpha = 0.60f),
+                                0.78f to Color.Black.copy(alpha = 0.18f),
+                                0.94f to Color.Transparent,
+                                1.0f to Color.Transparent,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
+            ) {
+                if (playlist.generatedCoverUrls.isNotEmpty()) {
+                    PlaylistAutoArtwork(
+                        artworkUrls = playlist.generatedCoverUrls,
+                        maxSizePx = 1024,
+                        iconSize = 72.dp,
+                        cornerRadius = 0.dp,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    SmartArtwork(
+                        source = playlist.coverUrl,
+                        maxSizePx = 1024,
+                        iconSize = 72.dp,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
 
             Column(
                 modifier = Modifier
@@ -642,7 +896,7 @@ private fun PlaylistFullBleedHeader(
                 Text(
                     text = "$creatorText • $trackCountText",
                     fontSize = 13.sp,
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = lerp(pageBackground, Color.White, 0.72f),
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -657,7 +911,7 @@ private fun PlaylistFullBleedHeader(
                 .fillMaxWidth()
                 .padding(horizontal = 22.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
         ) {
             Box(
                 modifier = Modifier
@@ -668,7 +922,7 @@ private fun PlaylistFullBleedHeader(
                                 .size(52.dp)
                                 .clip(CircleShape)
                                 .background(sideButtonFill)
-                                .border(1.dp, sideButtonRim, CircleShape)
+                                .border(0.5.dp, sideButtonRim, CircleShape)
                                 .prismalButtonPress(shufflePhysics)
                         } else {
                             val hazeBlurStyle = HazeBlurStyle {
@@ -681,13 +935,9 @@ private fun PlaylistFullBleedHeader(
                             Modifier
                                 .size(52.dp)
                                 .clip(CircleShape)
-                                .hazeBlur(
-                                    input = HazeInput.Sources(hazeState),
-                                    style = hazeBlurStyle,
-                                    performanceMode = HazePerformanceMode.Performance,
-                                )
-                                .background(nonGlassBg, CircleShape)
-                                .border(1.dp, sideButtonRim, CircleShape)
+                                .then(if (LioraPrefs(LocalContext.current).themesEnabled) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier.hazeBlur(input = HazeInput.Sources(hazeState), style = hazeBlurStyle, performanceMode = HazePerformanceMode.Performance))
+                                .then(if (LioraPrefs(LocalContext.current).themesEnabled) Modifier else Modifier.background(nonGlassBg, CircleShape))
+                                .border(0.5.dp, sideButtonRim, CircleShape)
                         },
                     )
                     .clickable(enabled = playableIndices.isNotEmpty(), onClick = onShuffle),
@@ -697,36 +947,61 @@ private fun PlaylistFullBleedHeader(
                     imageVector = LioraTransportIcons.Shuffle,
                     contentDescription = "Aleatorio",
                     tint = Color.White,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(21.dp),
                 )
             }
 
-            Row(
+                        Box(
                 modifier = Modifier
-                    .weight(1f)
                     .height(52.dp)
+                    .widthIn(min = 192.dp)
                     .clip(CircleShape)
-                    .background(Color.White)
                     .clickable(enabled = playableIndices.isNotEmpty()) {
                         playableIndices.firstOrNull()?.let(onPlay)
-                    }
-                    .padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = LioraIcons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    tint = playIconTint,
-                    modifier = Modifier.size(28.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "Reproducir",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = playLabelTint,
-                )
+                // Capa base blanca con recorte real (DstOut) para el icono y el texto
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(Color.White),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Row(
+                            modifier = Modifier.graphicsLayer(blendMode = BlendMode.DstOut),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = LioraIcons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.Black,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Reproducir",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.Black,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip,
+                            )
+                        }
+                    }
+                }
             }
 
             Box(
@@ -738,7 +1013,7 @@ private fun PlaylistFullBleedHeader(
                                 .size(52.dp)
                                 .clip(CircleShape)
                                 .background(sideButtonFill)
-                                .border(1.dp, sideButtonRim, CircleShape)
+                                .border(0.5.dp, sideButtonRim, CircleShape)
                                 .prismalButtonPress(downloadPhysics)
                         } else {
                             val hazeBlurStyle = HazeBlurStyle {
@@ -751,17 +1026,13 @@ private fun PlaylistFullBleedHeader(
                             Modifier
                                 .size(52.dp)
                                 .clip(CircleShape)
-                                .hazeBlur(
-                                    input = HazeInput.Sources(hazeState),
-                                    style = hazeBlurStyle,
-                                    performanceMode = HazePerformanceMode.Performance,
-                                )
-                                .background(nonGlassBg, CircleShape)
-                                .border(1.dp, sideButtonRim, CircleShape)
+                                .then(if (LioraPrefs(LocalContext.current).themesEnabled) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier.hazeBlur(input = HazeInput.Sources(hazeState), style = hazeBlurStyle, performanceMode = HazePerformanceMode.Performance))
+                                .then(if (LioraPrefs(LocalContext.current).themesEnabled) Modifier else Modifier.background(nonGlassBg, CircleShape))
+                                .border(0.5.dp, sideButtonRim, CircleShape)
                         },
                     )
                     .clickable(
-                        enabled = tracks.isNotEmpty() && !dimDownloadArrow,
+                        enabled = tracks.isNotEmpty() && !allDownloaded,
                         onClick = onDownloadAll,
                     ),
                 contentAlignment = Alignment.Center,
@@ -772,17 +1043,17 @@ private fun PlaylistFullBleedHeader(
                         size = 22.dp,
                         color = Color.White,
                     )
-                    dimDownloadArrow || allDownloaded -> Icon(
-                        imageVector = LioraIcons.Rounded.ArrowDownward,
-                        contentDescription = if (allDownloaded) "Descargadas" else "Descargar todo",
-                        tint = Color.White.copy(alpha = if (dimDownloadArrow) 0.36f else 1f),
-                        modifier = Modifier.size(23.dp),
+                    allDownloaded -> Icon(
+                        imageVector = LioraIcons.Rounded.Check,
+                        contentDescription = "Descargadas",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
                     )
                     else -> Icon(
                         imageVector = LioraIcons.Rounded.ArrowDownward,
                         contentDescription = "Descargar todo",
                         tint = Color.White,
-                        modifier = Modifier.size(23.dp),
+                        modifier = Modifier.size(21.dp),
                     )
                 }
             }
@@ -793,6 +1064,7 @@ private fun PlaylistFullBleedHeader(
             PlaylistExpandableBio(
                 text = descriptionText,
                 expanded = bioExpanded,
+                tintBase = pageBackground,
                 onToggle = { bioExpanded = !bioExpanded },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -802,7 +1074,7 @@ private fun PlaylistFullBleedHeader(
             HorizontalDivider(
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp),
                 thickness = 0.5.dp,
-                color = Color.White.copy(alpha = 0.15f),
+                color = lerp(pageBackground, Color.White, 0.16f),
             )
             Spacer(Modifier.height(4.dp))
         } else {
@@ -821,6 +1093,7 @@ private fun PlaylistFullBleedHeader(
             )
         }
     }
+    }
 }
 
 @Composable
@@ -828,6 +1101,7 @@ internal fun PlaylistExpandableBio(
     text: String,
     expanded: Boolean,
     onToggle: () -> Unit,
+    tintBase: Color = Color.Black,
     modifier: Modifier = Modifier,
 ) {
     val showMorePrompt = !expanded && text.length > 118
@@ -835,14 +1109,14 @@ internal fun PlaylistExpandableBio(
         buildAnnotatedString {
             if (showMorePrompt) {
                 val preview = text.take(110).trimEnd()
-                withStyle(SpanStyle(color = Color.White.copy(alpha = 0.64f))) {
+                withStyle(SpanStyle(color = lerp(tintBase, Color.White, 0.62f))) {
                     append("$preview... ")
                 }
                 withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Bold)) {
                     append("MÁS")
                 }
             } else {
-                withStyle(SpanStyle(color = Color.White.copy(alpha = 0.74f))) {
+                withStyle(SpanStyle(color = lerp(tintBase, Color.White, 0.68f))) {
                     append(text)
                 }
             }
@@ -887,12 +1161,22 @@ internal fun PlaylistAdaptiveTopBar(
     } else {
         Color(0xFF141414).copy(alpha = 0.24f)
     }
-    val glassRimBorder = if (isLightCover) {
-        Color.White.copy(alpha = 0.52f)
-    } else {
-        Color.White.copy(alpha = 0.24f)
-    }
     val backPhysics = rememberPrismalButtonPhysics()
+    val glassSurfaceModifier = if (liquidGlass) {
+        Modifier.lioraGlass(
+            liquidGlass = true,
+            backdrop = backdrop,
+            hazeState = hazeState,
+            surfaceColor = glassSurfaceTint,
+            shape = CircleShape,
+            refractionHeight = 12.dp,
+            refractionAmount = 26.dp,
+            showShadow = false,
+        )
+    } else {
+        if (LioraPrefs(LocalContext.current).themesEnabled) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier.hazeBlur(input = HazeInput.Sources(hazeState), style = lioraHazeThinStyle(), performanceMode = HazePerformanceMode.Performance)
+            .background(glassSurfaceTint, CircleShape)
+    }
 
     Row(
         modifier = modifier
@@ -906,17 +1190,7 @@ internal fun PlaylistAdaptiveTopBar(
                 .prismalButtonScale(backPhysics, pressLift = 4.dp)
                 .size(42.dp)
                 .clip(CircleShape)
-                .lioraGlass(
-                    liquidGlass = true,
-                    backdrop = backdrop,
-                    hazeState = null,
-                    surfaceColor = glassSurfaceTint,
-                    shape = CircleShape,
-                    refractionHeight = 12.dp,
-                    refractionAmount = 26.dp,
-                    showShadow = false,
-                )
-                .border(1.dp, glassRimBorder, CircleShape)
+                .then(glassSurfaceModifier)
                 .prismalButtonPress(backPhysics)
                 .clickable(onClick = onBack),
             contentAlignment = Alignment.Center,
@@ -935,17 +1209,7 @@ internal fun PlaylistAdaptiveTopBar(
             modifier = Modifier
                 .height(42.dp)
                 .clip(CircleShape)
-                .lioraGlass(
-                    liquidGlass = true,
-                    backdrop = backdrop,
-                    hazeState = null,
-                    surfaceColor = glassSurfaceTint,
-                    shape = CircleShape,
-                    refractionHeight = 12.dp,
-                    refractionAmount = 26.dp,
-                    showShadow = false,
-                )
-                .border(1.dp, glassRimBorder, CircleShape)
+                .then(glassSurfaceModifier)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -980,7 +1244,7 @@ internal fun PlaylistAdaptiveTopBar(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = LioraIcons.Rounded.MoreHoriz,
+                    imageVector = LioraIcons.Default.MoreVert,
                     contentDescription = "Más opciones",
                     tint = iconTint,
                     modifier = Modifier.size(22.dp),
@@ -1000,6 +1264,10 @@ private fun PlaylistCleanTrackRow(
     canDownload: Boolean,
     showDivider: Boolean,
     backdrop: PrismalGlassLayer,
+    hazeState: HazeState,
+    liquidGlass: Boolean,
+    themesEnabled: Boolean,
+    playlistCoverUrl: String?,
     isLightCover: Boolean,
     pageBackground: Color,
     onPlay: () -> Unit,
@@ -1018,6 +1286,7 @@ private fun PlaylistCleanTrackRow(
         key = track.key,
         onAddToQueue = onSwipeToQueue,
         onSwipeToLike = onSwipeToLike,
+        bandColor = softerQueueSwipeBandColor(pageBackground),
     ) { swipeModifier ->
         Column(
             modifier = swipeModifier
@@ -1072,7 +1341,7 @@ private fun PlaylistCleanTrackRow(
                     Text(
                         text = track.artist,
                         fontSize = 12.5.sp,
-                        color = Color.White.copy(alpha = 0.60f),
+                        color = lerp(pageBackground, Color.White, 0.58f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1089,15 +1358,15 @@ private fun PlaylistCleanTrackRow(
                 downloaded -> Box(
                     modifier = Modifier
                         .padding(horizontal = 4.dp)
-                        .size(18.dp)
+                        .size(17.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.24f)),
+                        .background(lerp(pageBackground, Color.White, 0.70f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = LioraIcons.Rounded.ArrowDownward,
                         contentDescription = "Descargada",
-                        tint = pageBackground,
+                        tint = lerp(pageBackground, Color.Black, 0.38f),
                         modifier = Modifier.size(11.dp),
                     )
                 }
@@ -1114,7 +1383,7 @@ private fun PlaylistCleanTrackRow(
                 Icon(
                     imageVector = LioraIcons.Default.MoreVert,
                     contentDescription = "Más opciones",
-                    tint = Color.White.copy(alpha = 0.64f),
+                    tint = lerp(pageBackground, Color.White, 0.64f),
                     modifier = Modifier.size(19.dp),
                 )
             }
@@ -1124,7 +1393,7 @@ private fun PlaylistCleanTrackRow(
             HorizontalDivider(
                 modifier = Modifier.padding(end = 8.dp),
                 thickness = 0.5.dp,
-                color = Color.White.copy(alpha = 0.15f),
+                color = lerp(pageBackground, Color.White, 0.16f),
             )
         }
         }
@@ -1135,6 +1404,12 @@ private fun PlaylistCleanTrackRow(
         onDismissRequest = { menuOpen = false },
         anchorBounds = menuAnchor,
         backdrop = backdrop,
+        hazeState = hazeState,
+        liquidGlass = liquidGlass,
+        themesEnabled = themesEnabled,
+        trackTitle = track.title,
+        trackArtist = track.artist,
+        trackArtworkUrl = track.artworkUrl ?: playlistCoverUrl,
         isLightCover = isLightCover,
         canDownload = canDownload,
         isOnline = isOnline,

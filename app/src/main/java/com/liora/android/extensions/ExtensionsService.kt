@@ -1,7 +1,6 @@
 package com.liora.android.extensions
 
 import android.content.Context
-import android.content.res.AssetManager
 import android.util.Log
 import com.liora.android.data.apple.AppleMusicAccountRepository
 import com.liora.android.data.apple.AppleMusicPlaylistRepository
@@ -306,76 +305,6 @@ class ExtensionsService(
 
     // ------------------------------------------------------- extensiones de serie
 
-    /**
-     * Copia las extensiones que vienen dentro del APK, si les falta.
-     *
-     * Solo se siembra una extensión integrada cuando no está instalada y el
-     * usuario no la ha quitado. Si cambia la versión empaquetada, se
-     * actualiza sola; los ajustes y el estado activado/desactivado viven en
-     * las preferencias y no se tocan.
-     */
-    private fun seedBundledExtensions() {
-        val assets: AssetManager = appContext.assets
-        val bundled = runCatching { assets.list(BUNDLED_ROOT)?.toList().orEmpty() }
-            .getOrDefault(emptyList())
-        var updated = false
-        for (id in bundled) {
-            if (id in prefs.removedBundledExtensions) continue
-            val manifestText = runCatching {
-                assets.open("$BUNDLED_ROOT/$id/${PackageValidator.MANIFEST_NAME}")
-                    .bufferedReader()
-                    .use { it.readText() }
-            }.getOrNull() ?: continue
-            val bundledManifest = runCatching { ExtensionManifest.parse(manifestText) }
-                .getOrElse { error ->
-                    Log.w("LioraExt", "La extensión integrada '$id' no es válida: ${error.message}")
-                    null
-                } ?: continue
-
-            val target = installer.directoryOf(bundledManifest.id)
-            val current = File(target, PackageValidator.MANIFEST_NAME)
-                .takeIf { it.exists() }
-                ?.let { file ->
-                    runCatching { ExtensionManifest.parse(file.readText()) }.getOrNull()
-                }
-            if (current != null && current.version == bundledManifest.version) continue
-
-            runCatching {
-                if (target.exists()) target.deleteRecursively()
-                copyAssetTree("$BUNDLED_ROOT/$id", target)
-                updated = true
-                Log.i("LioraExt", "Extensión integrada preparada: ${bundledManifest.id} ${bundledManifest.version}")
-            }.onFailure { error ->
-                Log.w("LioraExt", "No se pudo preparar la extensión integrada '$id': ${error.message}")
-            }
-        }
-        // Una versión nueva de una extensión de serie puede cambiar lo que
-        // responde: las respuestas guardadas de la anterior ya no valen.
-        if (updated) animatedArtworkCache.clear()
-    }
-
-    /** Copia un directorio de assets a disco, respetando su estructura. */
-    private fun copyAssetTree(assetPath: String, target: File) {
-        val assets = appContext.assets
-        val children = assets.list(assetPath).orEmpty()
-        if (children.isEmpty()) {
-            // Es un fichero (o un directorio vacío): se copia tal cual.
-            target.parentFile?.mkdirs()
-            if (!target.exists() || target.isDirectory) {
-                runCatching {
-                    assets.open(assetPath).use { input ->
-                        target.outputStream().use { output -> input.copyTo(output) }
-                    }
-                }
-            }
-            return
-        }
-        target.mkdirs()
-        for (child in children) {
-            copyAssetTree("$assetPath/$child", File(target, child))
-        }
-    }
-
     /** ¿Esta extensión viene dentro del APK? */
     private fun isBundled(extensionId: String): Boolean = runCatching {
         appContext.assets.list("$BUNDLED_ROOT/$extensionId")?.isNotEmpty() == true
@@ -388,7 +317,8 @@ class ExtensionsService(
      * y, si falla, se anota su error sin impedir que las demás funcionen.
      */
     suspend fun loadInstalled(): List<ProviderEntry> = withContext(Dispatchers.IO) {
-        seedBundledExtensions()
+        // Las extensiones solo se instalan si el usuario añade un repositorio
+        // o importa una URL; no se siembra ninguna extensión integrada.
         val loaded = mutableListOf<ProviderEntry>()
         for (manifest in installer.installed()) {
             if (manifest.id.equals(BUILTIN_YOUTUBE_ID, ignoreCase = true)) {

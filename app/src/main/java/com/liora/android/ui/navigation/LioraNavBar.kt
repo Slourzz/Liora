@@ -1,5 +1,6 @@
 package com.liora.android.ui.navigation
 
+import com.liora.android.data.prefs.LioraPrefs
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -416,11 +417,7 @@ fun HazeGlassNavBar(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(capsule)
-                .hazeBlur(
-                    input = HazeInput.Sources(hazeState),
-                    style = lioraHazeThinStyle(),
-                    performanceMode = HazePerformanceMode.Performance,
-                )
+                .then(if (LioraPrefs(LocalContext.current).themesEnabled) Modifier.background(MaterialTheme.colorScheme.surfaceContainer) else Modifier.hazeBlur(input = HazeInput.Sources(hazeState), style = lioraHazeThinStyle(), performanceMode = HazePerformanceMode.Performance))
                 .background(glassSurface)
                 .pointerInput(tabWidthPx) {
                     if (tabWidthPx <= 0f) return@pointerInput

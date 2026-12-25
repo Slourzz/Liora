@@ -48,6 +48,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -168,12 +169,11 @@ fun SettingsScreen(
     /** Pausa la reproducción cuando el volumen multimedia del teléfono llega a 0. */
     pauseOnZeroVolume: Boolean,
     onPauseOnZeroVolumeChange: (Boolean) -> Unit,
-    /** Vuelve a mostrar el tutorial del reproductor. */
-    onShowTutorial: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showCoverTransitionScreen by remember { mutableStateOf(false) }
+    var showAcknowledgementsScreen by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val prefs = remember(context) { LioraPrefs(context) }
 
@@ -197,6 +197,7 @@ fun SettingsScreen(
     var spotifyConnected by remember { mutableStateOf(prefs.spotifySessionCookie.isNotBlank()) }
     var showSpotifyLogin by remember { mutableStateOf(false) }
     var showAccountsMenu by remember { mutableStateOf(false) }
+    var showCustomArtworkDialog by remember { mutableStateOf(false) }
 
     val folders by viewModel.folders.collectAsState()
     val excludedFolders by viewModel.excludedFolders.collectAsState()
@@ -209,6 +210,7 @@ fun SettingsScreen(
     val smartFade by viewModel.smartFadeEnabled.collectAsState()
     val skipSilenceState by viewModel.skipSilence.collectAsState()
     val pauseOnZeroVolumeState by viewModel.pauseOnZeroVolume.collectAsState()
+    val customAnimatedArtworkUrl by viewModel.customAnimatedArtworkUrl.collectAsState()
     val youtubeAccounts by extensions.accounts.accounts.collectAsState()
     val activeYoutubeSession by extensions.accounts.session.collectAsState()
     val youtubeAccountBusy by viewModel.youtubeAccountActionBusy.collectAsState()
@@ -236,7 +238,7 @@ fun SettingsScreen(
 
     BackHandler(
         enabled = showFolderPicker || showCacheDialog || showThemeDialog ||
-                showBackgroundDialog || showCoverProviderPicker || showAccountsMenu,
+                showBackgroundDialog || showCoverProviderPicker || showAccountsMenu || showCustomArtworkDialog,
     ) {
         when {
             showAccountsMenu -> showAccountsMenu = false
@@ -244,6 +246,7 @@ fun SettingsScreen(
             showThemeDialog -> showThemeDialog = false
             showBackgroundDialog -> showBackgroundDialog = false
             showCacheDialog -> showCacheDialog = false
+            showCustomArtworkDialog -> showCustomArtworkDialog = false
             else -> showFolderPicker = false
         }
     }
@@ -259,6 +262,18 @@ fun SettingsScreen(
             hazeState = hazeState,
             bottomPadding = bottomPadding,
             onBack = { showCoverTransitionScreen = false },
+        )
+        return
+    }
+
+    if (showAcknowledgementsScreen) {
+        AcknowledgementsScreen(
+            themesEnabled = themesEnabled,
+            liquidGlass = liquidGlass,
+            backdrop = backdrop,
+            hazeState = hazeState,
+            onBack = { showAcknowledgementsScreen = false },
+            bottomPadding = bottomPadding,
         )
         return
     }
@@ -352,6 +367,8 @@ fun SettingsScreen(
                         onSpotifyConnect = { showSpotifyLogin = true },
                         onSpotifyDisconnect = {
                             prefs.spotifySessionCookie = ""
+                            prefs.spotifyCanvasEnabled = false
+                            spotifyCanvasEnabled = false
                             spotifyConnected = false
                             clearSpotifyWebSession()
                             viewModel.refreshAnimatedArtwork()
@@ -450,13 +467,18 @@ fun SettingsScreen(
                     ArtworkProviderSection(
                         provider = coverProvider,
                         onOpenProviderPicker = { showCoverProviderPicker = true },
+                        spotifyConnected = spotifyConnected,
                         canvasEnabled = spotifyCanvasEnabled,
+                        customUrl = customAnimatedArtworkUrl,
+                        onOpenCustomAnimatedArtwork = { showCustomArtworkDialog = true },
                         liquidGlass = liquidGlass,
                         backdrop = controlBackdrop,
                         onCanvasEnabledChange = { enabled ->
-                            spotifyCanvasEnabled = enabled
-                            prefs.spotifyCanvasEnabled = enabled
-                            viewModel.refreshAnimatedArtwork()
+                            if (spotifyConnected) {
+                                spotifyCanvasEnabled = enabled
+                                prefs.spotifyCanvasEnabled = enabled
+                                viewModel.refreshAnimatedArtwork()
+                            }
                         },
                     )
 
@@ -498,7 +520,7 @@ fun SettingsScreen(
                     AboutSection(
                         versionName = versionName,
                         onOpenRepository = { openUrl(context, REPOSITORY_URL) },
-                        onShowTutorial = onShowTutorial,
+                        onOpenAcknowledgements = { showAcknowledgementsScreen = true },
                     )
                 }
             }
@@ -582,6 +604,20 @@ fun SettingsScreen(
                         viewModel.refreshAnimatedArtwork()
                     },
                     onDismiss = { showSpotifyLogin = false },
+                )
+            }
+
+            if (showCustomArtworkDialog) {
+                CustomAnimatedArtworkDialog(
+                    currentUrl = customAnimatedArtworkUrl,
+                    onSave = { url ->
+                        viewModel.setCustomAnimatedArtworkUrl(url)
+                        showCustomArtworkDialog = false
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Portada animada actualizada")
+                        }
+                    },
+                    onDismiss = { showCustomArtworkDialog = false },
                 )
             }
 
@@ -921,9 +957,9 @@ private fun PlaybackSettingsSection(
         SettingsGroupDivider()
 
         SettingsRow(
-            title = "AutoMix",
+            title = "AutoMix [BETA]",
             subtitle = {
-                Text("Mezcla el final de una canción con el inicio de la siguiente sin pausa")
+                Text("Mezcla las canciones para obtener una transición fluida entre ellas. Desactivalo si el audio se entrecorta")
             },
             leading = {
                 SettingsSolarIcon(
@@ -1080,7 +1116,7 @@ private fun PlaybackSettingsSection(
         SettingsGroupDivider()
 
         SettingsRow(
-            title = "Pausar al volumen 0",
+            title = "Pausar al silenciar",
             subtitle = {
                 Text("Pausa la música cuando el volumen multimedia del teléfono llega a 0")
             },
@@ -1416,7 +1452,10 @@ private fun coverProviderDescription(provider: CoverProvider): String = when (pr
 private fun ArtworkProviderSection(
     provider: CoverProvider,
     onOpenProviderPicker: () -> Unit,
+    spotifyConnected: Boolean,
     canvasEnabled: Boolean,
+    customUrl: String,
+    onOpenCustomAnimatedArtwork: () -> Unit,
     liquidGlass: Boolean,
     backdrop: PrismalGlassLayer,
     onCanvasEnabledChange: (Boolean) -> Unit,
@@ -1456,28 +1495,95 @@ private fun ArtworkProviderSection(
         SettingsRow(
             title = "Canvas de Spotify",
             leading = { SpotifyLogo(modifier = Modifier.size(24.dp)) },
+            enabled = spotifyConnected,
             trailing = {
                 when {
-                    isPixel -> PixelSwitch(checked = canvasEnabled, onCheckedChange = onCanvasEnabledChange)
+                    isPixel -> PixelSwitch(
+                        checked = canvasEnabled,
+                        onCheckedChange = onCanvasEnabledChange,
+                        enabled = spotifyConnected,
+                    )
                     liquidGlass -> GlassSwitch(
                         checked = canvasEnabled,
                         onCheckedChange = onCanvasEnabledChange,
                         backdrop = backdrop,
                     )
-                    else -> Switch(checked = canvasEnabled, onCheckedChange = onCanvasEnabledChange)
+                    else -> Switch(
+                        checked = canvasEnabled,
+                        onCheckedChange = onCanvasEnabledChange,
+                        enabled = spotifyConnected,
+                    )
                 }
             },
             isFirst = false,
-            isLast = true,
-            onClick = { onCanvasEnabledChange(!canvasEnabled) },
+            isLast = false,
+            onClick = { if (spotifyConnected) onCanvasEnabledChange(!canvasEnabled) },
             subtitle = {
                 Text(
-                    "Reproduce el vídeo vertical original de Spotify cuando la " +
-                            "canción lo tenga. Si falta, se usa la portada animada.",
+                    if (spotifyConnected) {
+                        "Reproduce el vídeo vertical original de Spotify cuando la " +
+                                "canción lo tenga. Si falta, se usa la portada animada."
+                    } else {
+                        "Inicia sesión con tu cuenta de Spotify para poder activar el Canvas."
+                    },
                 )
             },
         )
+
+        SettingsGroupDivider()
+
+        SettingsRow(
+            title = "URL de portada animada personalizada",
+            subtitle = {
+                Text(
+                    customUrl.ifBlank { "Pega un enlace directo de vídeo o stream para forzarlo como portada animada" },
+                )
+            },
+            leading = { SettingsSolarIcon(LioraSettingsTabIcons.CoverAnimation.filled) },
+            isFirst = false,
+            isLast = true,
+            onClick = onOpenCustomAnimatedArtwork,
+        )
     }
+}
+
+@Composable
+private fun CustomAnimatedArtworkDialog(
+    currentUrl: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var urlInput by remember { mutableStateOf(currentUrl) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("URL de portada animada") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Introduce el enlace directo al vídeo o stream que se usará como portada animada:")
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    placeholder = { Text("https://...") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = false,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onSave(urlInput.trim())
+            }) {
+                Text("Guardar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                onSave("")
+            }) {
+                Text("Borrar URL")
+            }
+        },
+    )
 }
 
 private fun lyricsAnimationLabel(level: LyricAnimationLevel): String = when (level) {
@@ -2497,7 +2603,7 @@ private fun SettingsSolarIcon(
 private fun AboutSection(
     versionName: String,
     onOpenRepository: () -> Unit,
-    onShowTutorial: () -> Unit,
+    onOpenAcknowledgements: () -> Unit,
 ) {
     SettingsSection(title = "Acerca de") {
         SettingsRow(
@@ -2511,9 +2617,19 @@ private fun AboutSection(
         SettingsGroupDivider()
 
         SettingsRow(
-            title = "Ver tutorial",
-            subtitle = { Text("Vuelve a ver la guía del reproductor") },
-            leading = { SettingsSolarIcon(LioraSettingsTabIcons.DynamicStyle.filled) },
+            title = "Licencia",
+            subtitle = { Text("AGPL-3.0 · software libre") },
+            leading = { SettingsSolarIcon(LioraSettingsTabIcons.FileText.filled) },
+            isFirst = false,
+            isLast = false,
+        )
+
+        SettingsGroupDivider()
+
+        SettingsRow(
+            title = "Agradecimientos",
+            subtitle = { Text("Créditos a los proyectos open source") },
+            leading = { SettingsSolarIcon(LioraSettingsTabIcons.FileText.filled) },
             trailing = {
                 Icon(
                     imageVector = LioraIcons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -2523,17 +2639,7 @@ private fun AboutSection(
             },
             isFirst = false,
             isLast = false,
-            onClick = onShowTutorial,
-        )
-
-        SettingsGroupDivider()
-
-        SettingsRow(
-            title = "Licencia",
-            subtitle = { Text("AGPL-3.0 · software libre") },
-            leading = { SettingsSolarIcon(LioraSettingsTabIcons.FileText.filled) },
-            isFirst = false,
-            isLast = false,
+            onClick = onOpenAcknowledgements,
         )
 
         SettingsGroupDivider()

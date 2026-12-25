@@ -1,4 +1,4 @@
-﻿package com.liora.android.ui.icons
+package com.liora.android.ui.icons
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
@@ -195,7 +195,7 @@ class LioraSkipState {
 
     suspend fun step() {
         target += 1
-        position.animateTo(target.toFloat(), spring(dampingRatio = 0.60f, stiffness = 320f))
+        position.animateTo(target.toFloat(), tween(500, easing = FastOutSlowInEasing))
     }
 
     fun phase(): Float {

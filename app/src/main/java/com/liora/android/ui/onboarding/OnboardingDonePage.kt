@@ -18,7 +18,6 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -313,47 +312,6 @@ fun OnboardingDonePage(
                         translationY = with(density) { (1f - r) * 20.dp.toPx() }
                     },
             )
-
-            Spacer(Modifier.height(26.dp))
-
-            OnboardingCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        val r = revealSlice(contentReveal.value, 0.30f, 0.84f)
-                        alpha = r
-                        translationY = with(density) { (1f - r) * 22.dp.toPx() }
-                    },
-                shape = RoundedCornerShape(20.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(OnboardingMatteColors.Badge),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        OnboardingSoftIcon(
-                            icon = OnboardingIcons.PlayTutorial,
-                            tint = OnboardingMatteColors.BadgeInk,
-                            size = 18.dp,
-                            contentDescription = "Tutorial de gestos",
-                        )
-                    }
-                    Text(
-                        text = "La primera vez que abras el reproductor completo verás un tutorial rápido de gestos.",
-                        color = OnboardingMatteColors.TextTertiary,
-                        fontFamily = Inter,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                    )
-                }
-            }
 
             Spacer(Modifier.weight(1.15f))
 

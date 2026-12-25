@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -36,9 +39,19 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /**
+ * Color base que las fichas de playlist/álbum aportan a la banda de cola.
+ * Si no se define, se usa el color primario del tema actual.
+ */
+val LocalQueueSwipeBandColor = compositionLocalOf<Color?> { null }
+
+/** Versión más clara y suave del color del contexto para la banda de cola. */
+fun softerQueueSwipeBandColor(base: Color): Color = lerp(base, Color.White, 0.45f)
+
+/**
  * Gestos de fila al estilo Spotify.
  *
- * - Deslizar a la derecha: banda lila (#7688D4) con el icono de cola de Liora.
+ * - Deslizar a la derecha: banda con un tono más claro del fondo actual y el
+ *   icono de cola de Liora.
  * - Deslizar a la izquierda (si [onSwipeToLike] existe): banda roja con el
  *   corazon de Liora para sumar la cancion a "Me gusta".
  *
@@ -53,13 +66,16 @@ fun QueueSwipeBox(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     onSwipeToLike: (() -> Unit)? = null,
-    bandColor: Color = Color(0xFF7688D4),
+    bandColor: Color? = null,
     iconTint: Color = Color(0xFF101010),
     likeBandColor: Color = Color(0xFFE53935),
     likeIconTint: Color = Color.White,
     bandExtension: Dp = 0.dp,
     content: @Composable (swipeModifier: Modifier) -> Unit,
 ) {
+    val resolvedBandColor = bandColor
+        ?: LocalQueueSwipeBandColor.current
+        ?: softerQueueSwipeBandColor(MaterialTheme.colorScheme.background)
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
@@ -86,7 +102,7 @@ fun QueueSwipeBox(
                     modifier = Modifier
                         .fillMaxHeight()
                         .width(bandWidth)
-                        .background(bandColor)
+                        .background(resolvedBandColor)
                         .clipToBounds(),
                     contentAlignment = Alignment.Center,
                 ) {

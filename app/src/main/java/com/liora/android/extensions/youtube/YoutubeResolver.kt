@@ -1,6 +1,7 @@
 package com.liora.android.extensions.youtube
 
 import android.content.Context
+import com.liora.android.data.video.MusicVideoTypes
 import com.liora.android.extensions.ExtLog
 import com.liora.android.extensions.model.ProviderTrack
 import com.liora.android.extensions.net.Ipv4FirstDns
@@ -10,6 +11,10 @@ import com.liora.android.extensions.session.sapisidOf
 import com.liora.android.extensions.youtube.potoken.PoTokenGenerator
 import com.liora.android.extensions.youtube.potoken.PoTokenWebView
 import com.metrolist.innertubex.InnerTube
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import com.metrolist.innertubex.InnerTubeLogEvent
 import com.metrolist.innertubex.InnerTubeLogLevel
 import com.metrolist.innertubex.InnerTubeLogger
@@ -242,6 +247,7 @@ class YoutubeResolver(
         val url: String,
         val videoUrl: String? = null,
         val videoMimeType: String? = null,
+        val musicVideoType: String? = null,
         val videoCodecs: String? = null,
         val videoBitrate: Int? = null,
         val videoWidth: Int? = null,
@@ -266,6 +272,10 @@ class YoutubeResolver(
         val playbackUrl: String? = null,
         val watchtimeUrl: String? = null,
     ) {
+        /** ¿YouTube la declara como audio con carátula en vez de videoclip? */
+        val isStaticArtTrack: Boolean
+            get() = MusicVideoTypes.isStaticArtTrack(musicVideoType)
+
         fun toJson(): JSONObject {
             val headerJson = JSONObject()
             headers.forEach { (key, value) -> headerJson.put(key, value) }
@@ -274,6 +284,7 @@ class YoutubeResolver(
                 .put("videoId", videoId)
                 .put("url", url)
                 .put("videoUrl", videoUrl ?: JSONObject.NULL)
+                .put("musicVideoType", musicVideoType ?: JSONObject.NULL)
                 .put("headers", headerJson)
                 .put("mimeType", mimeType ?: JSONObject.NULL)
                 .put("codecs", codecs ?: JSONObject.NULL)
@@ -368,6 +379,19 @@ class YoutubeResolver(
     @Volatile
     private var appliedSessionKey: String? = null
 
+    @Volatile
+    private var preferOkHttpSearch = false
+
+    private val searchOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(Ipv4FirstDns)
+            .build()
+    }
+
     private data class Cached(val resolved: Resolved, val storedAtMs: Long)
     private data class CachedSearch(val tracks: List<SearchTrack>, val storedAtMs: Long)
     private data class CachedCatalog(val catalog: SearchCatalog, val storedAtMs: Long)
@@ -386,6 +410,16 @@ class YoutubeResolver(
      * asignado deja de servir la URL. Al reintentar hay que resolver de nuevo
      * para recibir otro nodo/URL en lugar de volver a usar la misma.
      */
+    fun invalidateAudioCache(videoId: String) {
+        val cleanId = videoId.trim()
+        if (cleanId.isEmpty()) return
+        val keysToRemove = cache.keys.filter { it.endsWith(":$cleanId") || it == cleanId }
+        for (k in keysToRemove) {
+            cache.remove(k)
+        }
+        ExtLog.i("YT cache de audio invalidada para $cleanId (${keysToRemove.size} entradas)")
+    }
+
     fun invalidateVideoCache(videoId: String) {
         val cleanId = videoId.trim()
         if (cleanId.isEmpty()) return
@@ -585,9 +619,6 @@ class YoutubeResolver(
             allowAudioFallback = !videoOnlyProbe,
         )
         if (stream.cachedFallback != null) {
-            if (preferVideo) {
-                videoUnavailableCache[cacheKey] = System.currentTimeMillis()
-            }
             return stream.cachedFallback
         }
 
@@ -613,7 +644,12 @@ class YoutubeResolver(
         val artwork = metadata?.thumbnails
             ?.maxByOrNull { (it.width ?: 0) * (it.height ?: 0) }
             ?.url
-        val validVideoUrl = if (preferVideo) {
+        val musicVideoType = metadata?.musicVideoType
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        // Las pistas ATV devuelven un flujo "visual" que solo es la carátula
+        // estática del álbum. Nunca se acepta como versión en vídeo.
+        val validVideoUrl = if (preferVideo && !MusicVideoTypes.isStaticArtTrack(musicVideoType)) {
             (stream.finalVideoUrl ?: extracted.videoUrl)?.takeIf { it.isNotBlank() }
         } else {
             null
@@ -624,6 +660,7 @@ class YoutubeResolver(
             url = finalAudioUrl,
             videoUrl = validVideoUrl,
             videoMimeType = extracted.videoMimeType,
+            musicVideoType = musicVideoType,
             videoCodecs = extracted.videoCodecs,
             videoBitrate = extracted.videoBitrate,
             videoWidth = extracted.videoWidth,
@@ -660,7 +697,9 @@ class YoutubeResolver(
         val modeTag = if (preferVideo) "v" else "a"
         ExtLog.i(
             "YT resuelto $cleanId ($modeTag) con ${extracted.clientName} " +
-                    "(itag ${extracted.itag}, video=${validVideoUrl != null})",
+                    "(itag ${extracted.itag}, video=${validVideoUrl != null}, " +
+                    "res=${extracted.videoWidth ?: "?"}x${extracted.videoHeight ?: "?"}, " +
+                    "musicVideoType=${musicVideoType ?: "desconocido"})",
         )
         if (!preferVideo) warmUpPoToken()
         return resolved
@@ -707,29 +746,33 @@ class YoutubeResolver(
      * sin stream visual. Quien llama puede probarlos en orden y quedarse con el
      * primero que realmente tenga vídeo.
      */
+    private data class VideoCandidateEval(
+        val score: Int,
+        val artistMatched: Boolean,
+        val titleMatched: Boolean,
+        val isTopic: Boolean,
+    )
+
     suspend fun resolveVideoCandidates(
         title: String,
         artist: String,
         limit: Int = 6,
+        expectedDurationMs: Long = 0L,
     ): List<ProviderTrack> {
         val cleanTitle = title
             .replace(Regex("""\s*[\(\[].*?[\)\]]\s*"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
         if (cleanTitle.isEmpty() && artist.isBlank()) return emptyList()
-        // Una sola consulta no siempre encuentra el videoclip: el título de la
-        // ficha puede no coincidir con el del upload oficial (colaboraciones,
-        // "&" frente a "y", el nombre de un artista dentro del título...). Se
-        // prueban varias formulaciones y se fusionan los resultados.
         val queries = buildList {
             if (artist.isNotBlank()) {
                 add("$cleanTitle $artist")
                 add("$artist $cleanTitle")
+                add("$cleanTitle $artist official video".trim())
             } else {
                 add(cleanTitle)
+                add("$cleanTitle official video".trim())
             }
-            add("$cleanTitle $artist official video".trim())
-            if (cleanTitle.isNotBlank()) add(cleanTitle)
         }.map { it.replace(Regex("""\s+"""), " ").trim() }
             .filter { it.isNotEmpty() }
             .distinct()
@@ -739,24 +782,49 @@ class YoutubeResolver(
             for (query in queries) {
                 val page = runCatching {
                     searchFiltered(query, SearchFilter.VIDEOS, limit = 12)
+                }.onFailure {
+                    ExtLog.w("YT resolveVideo fallo en '$query': ${it.message}")
                 }.getOrNull() ?: continue
-                ExtLog.i("YT resolveVideo '$query' devolvió ${page.catalog.tracks.size} pistas")
+                ExtLog.i("YT resolveVideo '$query' devolvio ${page.catalog.tracks.size} pistas")
                 for (track in page.catalog.tracks) {
                     if (seen.putIfAbsent(track.id, track) == null) {
-                        if (seen.size >= 24) break
+                        if (seen.size >= 36) break
                     }
                 }
-                // Con suficientes resultados buenos ya no hace falta seguir
-                // gastando consultas.
                 val strong = seen.values.count {
-                    scoreVideoCandidate(it.title, it.artist, cleanTitle, artist) >= 8
+                    val ev = evaluateVideoCandidate(
+                        it.title, it.artist, cleanTitle, artist, it.durationMs, expectedDurationMs, title,
+                    )
+                    ev.artistMatched && ev.titleMatched && !ev.isTopic && ev.score >= 16
                 }
-                if (strong >= limit) break
+                if (strong >= limit && seen.size >= 16) break
             }
-            val ranked = seen.values
-                .sortedByDescending { scoreVideoCandidate(it.title, it.artist, cleanTitle, artist) }
-            ranked.take(limit).map { st ->
-                ExtLog.i("YT resolveVideo candidato: '${st.title}' (${st.id})")
+            val evaluated = seen.values
+                .map { track ->
+                    track to evaluateVideoCandidate(
+                        track.title, track.artist, cleanTitle, artist, track.durationMs, expectedDurationMs, title,
+                    )
+                }
+                .sortedByDescending { (_, ev) -> ev.score }
+            val accepted = evaluated
+                .filter { (_, ev) -> ev.artistMatched && ev.titleMatched && ev.score >= 8 }
+                .take(limit)
+            if (accepted.isEmpty()) {
+                ExtLog.i("YT resolveVideo: ningun candidato valido para '$title' - '$artist' (revisados=${evaluated.size})")
+                evaluated.take(5).forEach { (st, ev) ->
+                    ExtLog.i(
+                        "YT resolveVideo descartado: '${st.title}' (${st.id}) " +
+                                "artista='${st.artist}' dur=${st.durationMs} " +
+                                "artOk=${ev.artistMatched} titOk=${ev.titleMatched} topic=${ev.isTopic} score=${ev.score}",
+                    )
+                }
+                return@runCatching emptyList()
+            }
+            accepted.map { (st, ev) ->
+                ExtLog.i(
+                    "YT resolveVideo candidato: '${st.title}' (${st.id}) " +
+                            "artista='${st.artist}' dur=${st.durationMs} score=${ev.score}",
+                )
                 ProviderTrack(
                     id = st.id,
                     title = st.title,
@@ -768,42 +836,91 @@ class YoutubeResolver(
                 )
             }
         }.onFailure {
-            ExtLog.e("YT resolveVideo excepción: ${it.message}", it)
+            ExtLog.e("YT resolveVideo excepcion: ${it.message}", it)
         }.getOrElse { emptyList() }
     }
 
-    /**
-     * Puntúa un resultado de búsqueda como videoclip oficial.
-     *
-     * Suma por coincidencia de título/artista y por palabras que delatan un
-     * vídeo oficial; resta por versiones que casi nunca traen el vídeo bueno
-     * (karaoke, covers, letras, directos, remixes...).
-     */
     private fun scoreVideoCandidate(
         candidateTitle: String,
         candidateArtist: String,
         wantedTitle: String,
         wantedArtist: String,
-    ): Int {
+        candidateDurationMs: Long = 0L,
+        expectedDurationMs: Long = 0L,
+        rawWantedTitle: String = wantedTitle,
+    ): Int = evaluateVideoCandidate(
+        candidateTitle, candidateArtist, wantedTitle, wantedArtist, candidateDurationMs, expectedDurationMs, rawWantedTitle,
+    ).score
+
+    private fun evaluateVideoCandidate(
+        candidateTitle: String,
+        candidateArtist: String,
+        wantedTitle: String,
+        wantedArtist: String,
+        candidateDurationMs: Long = 0L,
+        expectedDurationMs: Long = 0L,
+        rawWantedTitle: String = wantedTitle,
+    ): VideoCandidateEval {
         val title = normalizeVideoText(candidateTitle)
         val artist = normalizeVideoText(candidateArtist)
         val wanted = normalizeVideoText(wantedTitle)
+        val rawWanted = normalizeVideoText(rawWantedTitle)
         val wantedBy = normalizeVideoText(wantedArtist)
+
+        val candidateTitleWords = title.split(' ').filter { it.isNotEmpty() }.toSet()
+        val candidateAllWords = "$title $artist".split(' ').filter { it.isNotEmpty() }.toSet()
+
+        val artistStopWords = setOf("the", "and", "feat", "with", "los", "las", "del", "por", "von")
+        val artistChunks = wantedArtist
+            .split(Regex("""(?i)(?:\s*[,&;]\s*|\s+(?:/|feat\.?|ft\.?|with|x)\s+)"""))
+            .map { normalizeVideoText(it) }
+            .filter { it.length >= 2 }
+        val artistMatched = if (artistChunks.isEmpty()) {
+            true
+        } else {
+            artistChunks.any { chunk ->
+                (chunk.length >= 3 && (artist.contains(chunk) || title.contains(chunk))) || run {
+                    val tokens = chunk.split(' ').filter { it.length >= 2 && it !in artistStopWords }
+                    tokens.isNotEmpty() && tokens.all { it in candidateAllWords }
+                }
+            }
+        }
+
+        val titleStopWords = setOf(
+            "the", "and", "for", "with", "feat", "from", "this", "that", "your", "you",
+            "los", "las", "del", "con", "por", "para", "una", "uno", "que",
+        )
+        val wantedAllTokens = wanted.split(' ').filter { it.length >= 2 }
+        val wantedKeyTokens = wantedAllTokens.filter { it.length >= 3 && it !in titleStopWords }
+            .ifEmpty { wantedAllTokens }
+        val titleTokenHits = wantedKeyTokens.count { it in candidateTitleWords }
+        val titleMatched = when {
+            wanted.isBlank() -> false
+            title.contains(wanted) -> true
+            wantedAllTokens.size in 1..3 -> wantedAllTokens.isNotEmpty() && wantedAllTokens.all { it in candidateTitleWords }
+            wantedKeyTokens.isNotEmpty() -> titleTokenHits >= maxOf(2, (wantedKeyTokens.size * 2 + 2) / 3)
+            else -> false
+        }
+
         var score = 0
         if (wanted.isNotBlank() && title.contains(wanted)) score += 3
-        // Coincidencia por palabras: cubre casos en los que el orden o los
-        // separadores cambian ("Shakira & BZRP" frente a "Shakira, Bizarrap -
-        // BZRP Music Sessions #53"), donde `contains(todo)` falla.
-        val wantedTokens = wanted.split(' ').filter { it.length >= 3 }
-        if (wantedTokens.isNotEmpty()) {
-            val haystack = "$title $artist"
-            val hits = wantedTokens.count { haystack.contains(it) }
-            score += (hits * 6) / wantedTokens.size
-            if (hits == wantedTokens.size) score += 3
+        if (wantedKeyTokens.isNotEmpty()) {
+            score += (titleTokenHits * 6) / wantedKeyTokens.size
+            if (titleTokenHits == wantedKeyTokens.size) score += 3
         }
-        if (wantedBy.isNotBlank()) {
-            if (artist.contains(wantedBy) || title.contains(wantedBy)) score += 3
-            if (artist == wantedBy) score += 2
+        if (artistMatched && wantedBy.isNotBlank()) {
+            score += 5
+            if (artist == wantedBy || artistChunks.any { it.length >= 3 && artist == it }) score += 3
+        }
+        if (expectedDurationMs > 0L && candidateDurationMs > 0L) {
+            val diffMs = kotlin.math.abs(candidateDurationMs - expectedDurationMs)
+            when {
+                diffMs <= 15_000L -> score += 5
+                diffMs <= 45_000L -> score += 2
+                candidateDurationMs < 45_000L -> score -= 8
+                diffMs > 120_000L -> score -= 6
+                diffMs > 60_000L -> score -= 3
+            }
         }
         val official = listOf(
             "official video", "official music video", "video oficial",
@@ -811,14 +928,33 @@ class YoutubeResolver(
         )
         if (official.any { title.contains(it) }) score += 4
         if (title.contains("official") || title.contains("oficial")) score += 2
-        val rejects = listOf(
+
+        val isTopic = candidateArtist.trim().endsWith("- Topic", ignoreCase = true) ||
+                artist.contains("auto generated") ||
+                title.contains("provided to youtube")
+        if (isTopic) score -= 20
+
+        val conditionalRejects = listOf(
             "karaoke", "cover", "instrumental", "nightcore", "8d audio", "reaction",
-            "parody", "tutorial", "letra", "lyrics", "traducao", "tradução",
-            "legendado", "ao vivo", "en vivo", "live from", "live at", "remix",
-            "sped up", "slowed", "pitched", "bass boosted", "teaser", "demo", "edit",
+            "parody", "tutorial", "letra", "lyrics", "traducao", "legendado",
+            "sub espanol", "subtitulada", "ao vivo", "en vivo", "live from", "live at",
+            "remix", "sped up", "slowed", "pitched", "bass boosted", "teaser", "demo", "edit",
         )
-        if (rejects.any { title.contains(it) }) score -= 8
-        return score
+        if (conditionalRejects.any { title.contains(it) && !rawWanted.contains(it) }) score -= 8
+
+        val nonVideoRejects = listOf(
+            "beat saber", "trombone champ", "geometry dash", "gameplay",
+            "official audio", "audio only", "visualizer", "provided to youtube",
+        )
+        if (nonVideoRejects.any { title.contains(it) && !rawWanted.contains(it) }) score -= 10
+        if ("osu" in candidateTitleWords && "osu" !in rawWanted.split(' ')) score -= 10
+
+        return VideoCandidateEval(
+            score = score,
+            artistMatched = artistMatched,
+            titleMatched = titleMatched,
+            isTopic = isTopic,
+        )
     }
 
     private fun normalizeVideoText(value: String): String =
@@ -1747,83 +1883,131 @@ class YoutubeResolver(
         }
     }
 
-    private suspend fun searchBody(query: String, filter: String): String {
-        val response = try {
-            innerTube.search(
-                client = YouTubeClient.WEB_REMIX,
-                query = query,
-                params = filter,
-                setLogin = false,
-            )
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            throw SearchException(
-                "request_failed",
-                "YouTube Music no respondió a la búsqueda: ${error.message}",
-                error,
-            )
-        }
-        val body = try {
-            response.bodyAsTextLimited(MAX_SEARCH_BYTES)
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            throw SearchException(
-                "body_failed",
-                "No se pudieron leer la respuesta de YouTube Music: ${error.message}",
-                error,
-            )
-        }
-        if (response.status.value !in 200..299) {
-            throw SearchException(
-                "http_${response.status.value}",
-                "YouTube Music respondió con el código ${response.status.value}",
-            )
-        }
-        return body
-    }
+    private suspend fun searchBody(query: String, filter: String): String =
+        searchBodyWithParams(query, filter, null)
 
     private suspend fun searchBodyWithParams(
         query: String,
         params: String?,
         continuation: String?,
     ): String {
-        val response = try {
-            innerTube.search(
+        if (preferOkHttpSearch) {
+            return searchBodyViaOkHttp(query, params, continuation)
+        }
+        val innerTubeError: Exception? = try {
+            val response = innerTube.search(
                 client = YouTubeClient.WEB_REMIX,
                 query = query,
                 params = params,
                 continuation = continuation,
                 setLogin = false,
             )
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            throw SearchException(
-                "request_failed",
-                "YouTube Music no respondió a la búsqueda: ${error.message}",
-                error,
-            )
-        }
-        val body = try {
-            response.bodyAsTextLimited(MAX_SEARCH_BYTES)
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            throw SearchException(
-                "body_failed",
-                "No se pudieron leer la respuesta de YouTube Music: ${error.message}",
-                error,
-            )
-        }
-        if (response.status.value !in 200..299) {
-            throw SearchException(
+            val body = response.bodyAsTextLimited(MAX_SEARCH_BYTES)
+            if (response.status.value in 200..299) {
+                return body
+            }
+            SearchException(
                 "http_${response.status.value}",
-                "YouTube Music respondió con el código ${response.status.value}",
+                "YouTube Music respondio con el codigo ${response.status.value}",
             )
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            error
         }
-        return body
+        val msg = innerTubeError?.message.orEmpty()
+        if (msg.contains("Content-Length mismatch", ignoreCase = true)) {
+            preferOkHttpSearch = true
+            ExtLog.w("YT search: Content-Length mismatch en InnerTube/Ktor; cambiando busquedas a OkHttp directo")
+        } else {
+            ExtLog.w("YT search: InnerTube fallo ($msg); reintentando con OkHttp directo")
+        }
+        return try {
+            searchBodyViaOkHttp(query, params, continuation)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (fallbackError: Exception) {
+            throw fallbackError
+        }
+    }
+
+    private suspend fun searchBodyViaOkHttp(
+        query: String,
+        params: String?,
+        continuation: String?,
+    ): String = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val version = YouTubeClient.WEB_REMIX.clientVersion
+        val language = Locale.getDefault().language.ifBlank { "es" }
+        val country = Locale.getDefault().country.ifBlank { "MX" }
+        val visitorData = runCatching { sessions.activeYoutubeSession()?.visitorData }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: innerTube.visitorData?.takeIf { it.isNotBlank() }
+        val jsonBody = JSONObject().apply {
+            put("context", JSONObject().apply {
+                put("client", JSONObject().apply {
+                    put("clientName", "WEB_REMIX")
+                    put("clientVersion", version)
+                    put("hl", language)
+                    put("gl", country)
+                    visitorData?.let { put("visitorData", it) }
+                })
+                put("user", JSONObject().put("lockedSafetyMode", false))
+                put("request", JSONObject().put("useSsl", true))
+            })
+            if (!continuation.isNullOrBlank()) {
+                put("continuation", continuation)
+            } else {
+                put("query", query)
+                if (!params.isNullOrBlank()) put("params", params)
+            }
+        }
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        val requestBuilder = Request.Builder()
+            .url("$MUSIC_ORIGIN/youtubei/v1/search?prettyPrint=false")
+            .post(jsonBody.toString().toRequestBody(mediaType))
+            .header("Accept-Language", "$language-$country,$language;q=0.9,en;q=0.8")
+            .header("User-Agent", USER_AGENT)
+            .header("X-Origin", MUSIC_ORIGIN)
+            .header("Origin", MUSIC_ORIGIN)
+            .header("Referer", "$MUSIC_ORIGIN/")
+            .header("X-YouTube-Client-Name", YouTubeClient.WEB_REMIX.clientId)
+            .header("X-YouTube-Client-Version", version)
+        visitorData?.let { requestBuilder.header("X-Goog-Visitor-Id", it) }
+        val request = requestBuilder.build()
+
+        searchOkHttpClient.newCall(request).execute().use { response ->
+            val status = response.code
+            val contentType = response.header("Content-Type").orEmpty()
+            val encoding = response.header("Content-Encoding").orEmpty()
+            val declaredLen = response.header("Content-Length").orEmpty()
+            val location = response.header("Location").orEmpty()
+            val text = response.body.string()
+            if (status !in 200..299) {
+                val preview = text.take(200).replace('\n', ' ').replace('\r', ' ')
+                ExtLog.w(
+                    "YT search OkHttp HTTP $status len=${text.length} declared=$declaredLen " +
+                            "type='$contentType' enc='$encoding' loc='$location' body='$preview'",
+                )
+                throw SearchException(
+                    "http_$status",
+                    "YouTube Music respondio con el codigo $status",
+                )
+            }
+            if (text.isBlank()) {
+                ExtLog.w(
+                    "YT search OkHttp vacio (HTTP $status) declared=$declaredLen type='$contentType' enc='$encoding'",
+                )
+                throw SearchException("empty_body", "YouTube Music devolvio una respuesta vacia")
+            }
+            if (text.length.toLong() > MAX_SEARCH_BYTES.toLong()) {
+                throw SearchException("body_too_large", "La respuesta de busqueda excede el limite")
+            }
+            ExtLog.i(
+                "YT search OkHttp OK HTTP $status len=${text.length} type='$contentType' enc='$encoding'",
+            )
+            text
+        }
     }
 
     private suspend fun browseBody(
@@ -2710,10 +2894,17 @@ class YoutubeResolver(
                         finalVideoUrl = probeResult.second,
                     )
                 }
-                lastError = ResolveException(
-                    "cdn_probe_timeout",
-                    "La prueba del CDN agotó ${PROBE_TIMEOUT_MS} ms para ${candidate.stream.clientName}",
-                )
+                lastError = if (probeResult != null) {
+                    ResolveException(
+                        "cdn_rejected",
+                        "El CDN rechazó ${candidate.stream.clientName} (403/rango)",
+                    )
+                } else {
+                    ResolveException(
+                        "cdn_probe_timeout",
+                        "La prueba del CDN agotó ${PROBE_TIMEOUT_MS} ms para ${candidate.stream.clientName}",
+                    )
+                }
             } else {
                 return ExtractionOutcome(
                     extracted = candidate.stream,
@@ -2948,12 +3139,26 @@ class YoutubeResolver(
         val end = 1L
         var currentUrl = targetUrl
         for (hop in 0..MAX_PROBE_REDIRECTS) {
+            val isGoogleVideo = runCatching {
+                java.net.URI(currentUrl).host?.lowercase()?.endsWith(".googlevideo.com") == true
+            }.getOrDefault(false)
             val response = try {
                 http.get(currentUrl) {
-                    stream.headers.forEach { (key, value) -> header(key, value) }
+                    stream.headers.forEach { (key, value) ->
+                        if (isGoogleVideo && (
+                                    key.equals("Cookie", ignoreCase = true) ||
+                                            key.equals("Authorization", ignoreCase = true) ||
+                                            key.equals("Origin", ignoreCase = true) ||
+                                            key.equals("Referer", ignoreCase = true)
+                                    )
+                        ) {
+                            return@forEach
+                        }
+                        header(key, value)
+                    }
                     header("Range", "bytes=0-$end")
                     header("Accept-Encoding", "identity")
-                    if (!cookie.isNullOrBlank()) header("Cookie", cookie)
+                    if (!isGoogleVideo && !cookie.isNullOrBlank()) header("Cookie", cookie)
                 }
             } catch (error: Exception) {
                 ExtLog.w(
@@ -2994,6 +3199,17 @@ class YoutubeResolver(
                 response.bodyAsChannel().cancel()
                 return null
             }
+            val totalBytes = response.headers["Content-Range"]
+                ?.substringAfter('/')
+                ?.trim()
+                ?.toLongOrNull()
+                ?: runCatching {
+                    java.net.URI(currentUrl).rawQuery
+                        ?.split('&')
+                        ?.firstOrNull { it.startsWith("clen=") }
+                        ?.substringAfter('=')
+                        ?.toLongOrNull()
+                }.getOrNull()
             val channel = response.bodyAsChannel()
             val buffer = ByteArray(1)
             val read = try {
@@ -3001,11 +3217,94 @@ class YoutubeResolver(
             } finally {
                 channel.cancel()
             }
+            if (read <= 0) {
+                ExtLog.i(
+                    "YT prueba CDN ${stream.clientName}: $status, 0 byte(s) " +
+                            "en ${System.currentTimeMillis() - started} ms",
+                )
+                return null
+            }
+            val isHls = currentUrl.contains("/hls_", ignoreCase = true) ||
+                    currentUrl.contains("manifest/hls", ignoreCase = true) ||
+                    currentUrl.contains(".m3u8", ignoreCase = true)
+            val authBoundary = 1024L * 1024L // 1 MiB (limite real de 403 en googlevideo)
+            val tailWindow = 512L * 1024L   // misma ventana que PolicyHttpDataSource
+            val tailMinRead = 16 * 1024
+            val tailStart = when {
+                totalBytes != null && totalBytes > authBoundary + tailMinRead -> authBoundary
+                totalBytes != null && totalBytes > 700_000L -> 655_360L
+                else -> -1L
+            }
+            if (isGoogleVideo && !isHls && totalBytes != null && tailStart >= 0L) {
+                val tailEnd = minOf(tailStart + tailWindow - 1L, totalBytes - 1L)
+                val tailRange = "bytes=$tailStart-$tailEnd"
+                val tailResponse = try {
+                    http.get(currentUrl) {
+                        stream.headers.forEach { (key, value) ->
+                            if (key.equals("Cookie", ignoreCase = true) ||
+                                key.equals("Authorization", ignoreCase = true) ||
+                                key.equals("Origin", ignoreCase = true) ||
+                                key.equals("Referer", ignoreCase = true)
+                            ) {
+                                return@forEach
+                            }
+                            header(key, value)
+                        }
+                        header("Range", tailRange)
+                        header("Accept-Encoding", "identity")
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    ExtLog.w(
+                        "YT prueba CDN $tailRange fallo por red (${stream.clientName}): ${error.message}",
+                    )
+                    return null
+                }
+                val tailStatus = tailResponse.status.value
+                val tailType = tailResponse.headers["Content-Type"]?.lowercase()
+                val tailChannel = tailResponse.bodyAsChannel()
+                if (tailStatus !in 200..299) {
+                    tailChannel.cancel()
+                    ExtLog.w(
+                        "YT prueba CDN ${stream.clientName} rechazo $tailRange ($tailStatus); se descarta URL",
+                    )
+                    return null
+                }
+                if (tailType != null &&
+                    !tailType.startsWith("audio/") &&
+                    !tailType.startsWith("video/") &&
+                    !tailType.startsWith("application/octet-stream")
+                ) {
+                    tailChannel.cancel()
+                    ExtLog.w(
+                        "YT prueba CDN ${stream.clientName} devolvio Content-Type inesperado ($tailType) en $tailRange; se descarta URL",
+                    )
+                    return null
+                }
+                val tailBuf = ByteArray(tailMinRead)
+                var tailRead = 0
+                try {
+                    while (tailRead < tailMinRead) {
+                        val n = tailChannel.readAvailable(tailBuf, tailRead, tailMinRead - tailRead)
+                        if (n <= 0) break
+                        tailRead += n
+                    }
+                } finally {
+                    tailChannel.cancel()
+                }
+                if (tailRead <= 0) {
+                    ExtLog.w(
+                        "YT prueba CDN ${stream.clientName} devolvio 0 bytes en $tailRange; se descarta URL",
+                    )
+                    return null
+                }
+            }
             ExtLog.i(
                 "YT prueba CDN ${stream.clientName}: $status, $read byte(s) " +
                         "en ${System.currentTimeMillis() - started} ms",
             )
-            return if (read > 0) currentUrl else null
+            return currentUrl
         }
         ExtLog.w(
             "YT el CDN superó $MAX_PROBE_REDIRECTS redirecciones al probar ${stream.clientName}",

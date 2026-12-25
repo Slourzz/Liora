@@ -52,12 +52,12 @@ import com.liora.android.data.downloads.DownloadKind
 import com.liora.android.data.downloads.DownloadedTrack
 import com.liora.android.ui.components.DownloadProgressRing
 import com.liora.android.ui.components.LioraCircleAction
+import com.liora.android.ui.components.ProviderArtwork
 import com.liora.android.ui.components.TopFadeBlur
 import com.liora.android.ui.components.glassSource
 import com.liora.android.ui.viewmodel.MusicViewModel
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -133,32 +133,26 @@ fun DownloadsScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Box(
             modifier = Modifier
-                .matchParentSize()
-                .glassSource(liquidGlass = liquidGlass, backdrop = backdrop, hazeState = hazeState, scrollableState = listState)
-                .background(MaterialTheme.colorScheme.background),
-        )
-
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .hazeSource(hazeState),
-            contentPadding = PaddingValues(bottom = bottomPadding + 24.dp),
-        ) {
-            item(key = "downloads-top") {
-                DownloadsTopBar(
+                .glassSource(
                     liquidGlass = liquidGlass,
                     backdrop = backdrop,
-                    count = downloads.size,
-                    onBack = onBack,
+                    hazeState = hazeState,
+                    scrollableState = listState,
                 )
-            }
-
-            if (activeList.isNotEmpty()) {
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding(),
+                contentPadding = PaddingValues(top = 64.dp, bottom = bottomPadding + 24.dp),
+            ) {
+                if (activeList.isNotEmpty()) {
                 item(key = "downloads-active-title") {
                     DownloadSectionTitle("En curso", activeList.size)
                 }
@@ -228,12 +222,23 @@ fun DownloadsScreen(
             }
 
             item(key = "downloads-bottom") { Spacer(Modifier.height(16.dp)) }
+            }
         }
         TopFadeBlur(
             hazeState = hazeState,
             pageColor = MaterialTheme.colorScheme.background,
             alpha = topFadeAlpha,
             modifier = Modifier.align(Alignment.TopCenter),
+        )
+        DownloadsTopBar(
+            liquidGlass = liquidGlass,
+            backdrop = backdrop,
+            hazeState = hazeState,
+            count = downloads.size,
+            onBack = onBack,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding(),
         )
     }
 
@@ -270,11 +275,13 @@ fun DownloadsScreen(
 private fun DownloadsTopBar(
     liquidGlass: Boolean,
     backdrop: PrismalGlassLayer,
+    hazeState: HazeState,
     count: Int,
     onBack: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -283,6 +290,7 @@ private fun DownloadsTopBar(
             onClick = onBack,
             liquidGlass = liquidGlass,
             backdrop = backdrop,
+            hazeState = hazeState,
             size = 46.dp,
             nonGlassBackground = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {

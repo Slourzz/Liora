@@ -1,31 +1,20 @@
 package com.liora.android.ui.screens
 
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.liora.android.ui.components.DownloadProgressRing
-import com.liora.android.ui.components.LioraGlassMenu
-import com.liora.android.ui.components.LioraGlassMenuItem
-import com.styropyr0.prismal.sources.PrismalGlassLayer
 import com.liora.android.ui.components.LioraIcons
-
-/**
- * Menú de opciones (3 puntos) de una canción dentro de una playlist.
- *
- * Se separó de las filas para que la playlist local y la de un proveedor usen
- * el mismo estilo de menú sin duplicar la superficie de cristal.
- */
-
-private fun menuSurface(isLightCover: Boolean): Color =
-    if (isLightCover) {
-        Color(0xFFE6DFE6).copy(alpha = 0.72f)
-    } else {
-        Color(0xFF0E1B26).copy(alpha = 0.80f)
-    }
-
-private fun menuTextColor(isLightCover: Boolean): Color =
-    if (isLightCover) Color(0xFF141414) else Color.White
+import com.liora.android.ui.components.LioraMenuHeader
+import com.liora.android.ui.components.LioraMenuHost
+import com.liora.android.ui.components.LioraMenuItem
+import com.liora.android.ui.components.LioraMenuQuickAction
+import com.liora.android.ui.components.LioraMenuRole
+import com.styropyr0.prismal.sources.PrismalGlassLayer
+import dev.chrisbanes.haze.HazeState
 
 /** Opciones de una pista de una playlist creada en Liora. */
 @Composable
@@ -34,7 +23,13 @@ internal fun LioraPlaylistTrackMenu(
     onDismissRequest: () -> Unit,
     anchorBounds: Rect,
     backdrop: PrismalGlassLayer,
-    isLightCover: Boolean,
+    hazeState: HazeState,
+    liquidGlass: Boolean,
+    themesEnabled: Boolean? = null,
+    @Suppress("UNUSED_PARAMETER") isLightCover: Boolean,
+    trackTitle: String = "",
+    trackArtist: String = "",
+    trackArtworkUrl: String? = null,
     canDownload: Boolean,
     isOnline: Boolean,
     onPlayNext: () -> Unit,
@@ -43,52 +38,79 @@ internal fun LioraPlaylistTrackMenu(
     onAddToOtherPlaylist: (() -> Unit)?,
     onRemove: () -> Unit,
 ) {
-    val textColor = menuTextColor(isLightCover)
-    LioraGlassMenu(
-        expanded = expanded,
-        onDismissRequest = onDismissRequest,
-        anchorBounds = anchorBounds,
-        backdrop = backdrop,
-        width = 246.dp,
-        surfaceColor = menuSurface(isLightCover),
-    ) {
-        LioraGlassMenuItem(
-            text = "Reproducir a continuación",
-            textColor = textColor,
-            leadingIcon = { PlaylistMenuIcon(LioraIcons.Default.PlayArrow, tint = textColor) },
-            onClick = { onDismissRequest(); onPlayNext() },
+    val header = if (trackTitle.isNotBlank()) {
+        LioraMenuHeader(
+            title = trackTitle,
+            subtitle = trackArtist.ifBlank { null },
+            artworkUrl = trackArtworkUrl,
         )
-        LioraGlassMenuItem(
-            text = "Añadir a la cola",
-            textColor = textColor,
-            leadingIcon = { PlaylistMenuIcon(LioraIcons.Default.Add, tint = textColor) },
-            onClick = { onDismissRequest(); onAddToQueue() },
+    } else null
+
+    val quickActions = buildList {
+        add(
+            LioraMenuQuickAction(
+                label = "Siguiente",
+                popoverLabel = "Reproducir a continuación",
+                icon = LioraIcons.Rounded.QueuePlayNext,
+                role = LioraMenuRole.Accent,
+                onClick = { onDismissRequest(); onPlayNext() },
+            ),
+        )
+        add(
+            LioraMenuQuickAction(
+                label = "En cola",
+                popoverLabel = "Añadir a la cola",
+                icon = LioraIcons.AutoMirrored.Rounded.QueueMusic,
+                onClick = { onDismissRequest(); onAddToQueue() },
+            ),
         )
         if (canDownload && isOnline) {
-            LioraGlassMenuItem(
-                text = "Descargar",
-                textColor = textColor,
-                leadingIcon = { PlaylistMenuIcon(LioraIcons.Default.ArrowDownward, tint = textColor) },
-                onClick = { onDismissRequest(); onDownload() },
+            add(
+                LioraMenuQuickAction(
+                    label = "Descargar",
+                    icon = LioraIcons.Rounded.Download,
+                    onClick = { onDismissRequest(); onDownload() },
+                ),
             )
         }
+    }
+
+    val groups = buildList {
         if (onAddToOtherPlaylist != null) {
-            LioraGlassMenuItem(
-                text = "Añadir a otra playlist",
-                textColor = textColor,
-                leadingIcon = {
-                    PlaylistMenuIcon(LioraIcons.AutoMirrored.Filled.PlaylistAdd, tint = textColor)
-                },
-                onClick = { onDismissRequest(); onAddToOtherPlaylist() },
+            add(
+                listOf(
+                    LioraMenuItem(
+                        label = "Añadir a otra playlist",
+                        icon = LioraIcons.AutoMirrored.Rounded.PlaylistAdd,
+                        onClick = { onDismissRequest(); onAddToOtherPlaylist() },
+                    ),
+                ),
             )
         }
-        LioraGlassMenuItem(
-            text = "Quitar de la playlist",
-            textColor = textColor,
-            leadingIcon = { PlaylistMenuIcon(LioraIcons.Default.DeleteOutline, tint = textColor) },
-            onClick = { onDismissRequest(); onRemove() },
+        add(
+            listOf(
+                LioraMenuItem(
+                    label = "Quitar de la playlist",
+                    icon = LioraIcons.Rounded.DeleteOutline,
+                    role = LioraMenuRole.Destructive,
+                    onClick = { onDismissRequest(); onRemove() },
+                ),
+            ),
         )
     }
+
+    LioraMenuHost(
+        expanded = expanded,
+        anchorBoundsInWindow = anchorBounds,
+        onDismiss = onDismissRequest,
+        backdrop = backdrop,
+        hazeState = hazeState,
+        liquidGlass = liquidGlass,
+        themesEnabled = themesEnabled,
+        header = header,
+        quickActions = quickActions,
+        groups = groups,
+    )
 }
 
 /** Opciones de una pista de una playlist remota (YouTube Music / Spotify). */
@@ -98,54 +120,89 @@ internal fun ProviderPlaylistTrackMenu(
     onDismissRequest: () -> Unit,
     anchorBounds: Rect,
     backdrop: PrismalGlassLayer,
-    isLightCover: Boolean,
+    hazeState: HazeState,
+    liquidGlass: Boolean,
+    themesEnabled: Boolean? = null,
+    @Suppress("UNUSED_PARAMETER") isLightCover: Boolean,
+    trackTitle: String = "",
+    trackArtist: String = "",
+    trackArtworkUrl: String? = null,
     downloaded: Boolean,
     progress: Float?,
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onDownload: () -> Unit,
 ) {
-    val textColor = menuTextColor(isLightCover)
-    LioraGlassMenu(
-        expanded = expanded,
-        onDismissRequest = onDismissRequest,
-        anchorBounds = anchorBounds,
-        backdrop = backdrop,
-        width = 246.dp,
-        surfaceColor = menuSurface(isLightCover),
-    ) {
-        LioraGlassMenuItem(
-            text = "Reproducir a continuación",
-            textColor = textColor,
-            leadingIcon = { PlaylistMenuIcon(LioraIcons.Default.PlayArrow, tint = textColor) },
+    val header = if (trackTitle.isNotBlank()) {
+        LioraMenuHeader(
+            title = trackTitle,
+            subtitle = trackArtist.ifBlank { null },
+            artworkUrl = trackArtworkUrl,
+            trailingBadge = if (downloaded) "Offline" else null,
+        )
+    } else null
+
+    val quickActions = listOf(
+        LioraMenuQuickAction(
+            label = "Siguiente",
+            popoverLabel = "Reproducir a continuación",
+            icon = LioraIcons.Rounded.QueuePlayNext,
+            role = LioraMenuRole.Accent,
             onClick = { onDismissRequest(); onPlayNext() },
-        )
-        LioraGlassMenuItem(
-            text = "Añadir a la cola",
-            textColor = textColor,
-            leadingIcon = { PlaylistMenuIcon(LioraIcons.Default.Add, tint = textColor) },
+        ),
+        LioraMenuQuickAction(
+            label = "En cola",
+            popoverLabel = "Añadir a la cola",
+            icon = LioraIcons.AutoMirrored.Rounded.QueueMusic,
             onClick = { onDismissRequest(); onAddToQueue() },
-        )
-        LioraGlassMenuItem(
-            text = when {
+        ),
+        LioraMenuQuickAction(
+            label = when {
+                downloaded -> "Descargada"
+                progress != null -> "Bajando…"
+                else -> "Descargar"
+            },
+            popoverLabel = when {
                 downloaded -> "Ya descargada"
                 progress != null -> "Descargando…"
                 else -> "Descargar"
             },
+            role = if (downloaded) LioraMenuRole.Completed else LioraMenuRole.Default,
             enabled = !downloaded && progress == null,
-            textColor = textColor,
-            leadingIcon = {
+            leadingIcon = { tint ->
                 when {
-                    downloaded -> PlaylistMenuIcon(LioraIcons.Default.Check, tint = textColor)
+                    downloaded -> Icon(
+                        imageVector = LioraIcons.Rounded.Check,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(22.dp),
+                    )
                     progress != null -> DownloadProgressRing(
                         progress = progress,
-                        size = 19.dp,
-                        color = textColor.copy(alpha = 0.9f),
+                        size = 20.dp,
+                        color = tint,
                     )
-                    else -> PlaylistMenuIcon(LioraIcons.Default.Download, tint = textColor)
+                    else -> Icon(
+                        imageVector = LioraIcons.Rounded.Download,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
             },
             onClick = { onDismissRequest(); onDownload() },
-        )
-    }
+        ),
+    )
+
+    LioraMenuHost(
+        expanded = expanded,
+        anchorBoundsInWindow = anchorBounds,
+        onDismiss = onDismissRequest,
+        backdrop = backdrop,
+        hazeState = hazeState,
+        liquidGlass = liquidGlass,
+        themesEnabled = themesEnabled,
+        header = header,
+        quickActions = quickActions,
+    )
 }

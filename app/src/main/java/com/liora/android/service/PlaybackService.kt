@@ -48,6 +48,7 @@ import com.liora.android.LioraApplication
 import com.liora.android.automix.AutoMixManager
 import com.liora.android.data.downloads.keys
 import com.liora.android.data.downloads.playbackUri
+import com.liora.android.data.video.MusicVideoTypes
 import com.liora.android.data.video.VideoPlaybackIntent
 import com.liora.android.data.video.VideoTrackPolicy
 import com.liora.android.extensions.ExtLog
@@ -223,10 +224,15 @@ class PlaybackService : MediaSessionService() {
                     }
 
                     if (part == "video") {
-                        val videoSource = streams.video?.takeUnless { it.isExpired() }
-                            ?: throw VideoUnavailableException("Sin stream de vídeo para $trackId")
+                        if (MusicVideoTypes.isStaticArtTrack(streams.musicVideoType)) {
+                            throw VideoUnavailableException(
+                                "La pista $trackId es una carátula estática, no un videoclip",
+                            )
+                        }
+                        val videoSource = (streams.video ?: throw VideoUnavailableException("Sin stream de vídeo para $trackId"))
+    .also { if (it.isExpired()) throw IOException("El enlace del vídeo caducó para $trackId") }
                         val videoResolved = app.extensions.audio.resolve(videoSource)
-                            ?: throw VideoUnavailableException("No se pudo resolver el vídeo para $trackId")
+                            ?: throw IOException("No se pudo resolver el vídeo para $trackId")
                         if (videoResolved.headers.isNotEmpty()) {
                             ProviderSourceRegistry.register(videoResolved.url, videoResolved.headers)
                         }
@@ -326,11 +332,16 @@ class PlaybackService : MediaSessionService() {
                     return defaultMediaSourceFactory.createMediaSource(mediaItem)
                 }
 
-                // La intención se consulta aquí y no en el MediaItem: la cola
-                // pudo construirse antes de que el usuario activara el vídeo,
-                // y aun así sus pistas deben intentar traer el flujo visual.
-                if (!VideoPlaybackIntent.isWanted(trackId)) {
-                    android.util.Log.i("LioraExt", "VideoMode: $trackId no pedido, fuente de audio")
+                // Solo los MediaItem marcados explícitamente con `video=1`
+                // intentan reproducir videoclip. El resto de la cola suena en
+                // audio hasta que MusicViewModel encuentre su videoclip real;
+                // así una pista ATV no se cuela como portada estática.
+                val videoItem = uri.getQueryParameter("video") == "1"
+                if (!videoItem || !VideoPlaybackIntent.isWanted(trackId)) {
+                    android.util.Log.i(
+                        "LioraExt",
+                        "VideoMode: $trackId fuente de audio (videoItem=$videoItem)",
+                    )
                     return defaultMediaSourceFactory.createMediaSource(mediaItem)
                 }
                 android.util.Log.i("LioraExt", "VideoMode: construyendo fuente de vídeo para $trackId")
@@ -952,7 +963,7 @@ private class YouTubeVideoMediaSource(
         val callbackHandler = Handler(Looper.myLooper() ?: Looper.getMainLooper())
         resolveJob = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val storedVideo = app.videoStore.existing(trackId)
+                val storedVideo = app.videoStore.existingForPlayback(trackId)
                 val streams = app.extensions.providers.youtubePlaybackStreams(
                     trackId = trackId,
                     // Si el vídeo ya está en el teléfono, solo hace falta el
@@ -968,8 +979,15 @@ private class YouTubeVideoMediaSource(
                     "LioraExt",
                     "VideoMode: streams audio=${streams.audio != null} " +
                             "video=${streams.video != null} hls=${streams.isVideoHls} " +
-                            "videoExpired=${streams.video?.isExpired()} local=${storedVideo != null}",
+                            "videoExpired=${streams.video?.isExpired()} local=${storedVideo != null} " +
+                            "musicVideoType=${streams.musicVideoType ?: "desconocido"}",
                 )
+                if (MusicVideoTypes.isStaticArtTrack(streams.musicVideoType)) {
+                    storedVideo?.let { app.videoStore.delete(trackId) }
+                    throw VideoUnavailableException(
+                        "La pista $trackId es una carátula estática (ATV), no un videoclip",
+                    )
+                }
 
                 val builtChild = if (storedVideo != null) {
                     // El vídeo vive con la pista: se abre desde el teléfono y
@@ -994,12 +1012,12 @@ private class YouTubeVideoMediaSource(
                         delegateFactory.createMediaSource(localVideoItem),
                     )
                 } else {
-                    val videoSourceData = streams.video?.takeUnless { it.isExpired() }
-                        ?: throw VideoUnavailableException("Sin stream de vídeo para $trackId")
+                    val videoSourceData = (streams.video ?: throw VideoUnavailableException("Sin stream de vídeo para $trackId"))
+    .also { if (it.isExpired()) throw IOException("El enlace del vídeo caducó para $trackId") }
 
                     if (streams.isVideoHls) {
                         val videoResolved = app.extensions.audio.resolve(videoSourceData)
-                            ?: throw VideoUnavailableException(
+                            ?: throw IOException(
                                 "No se pudo resolver el vídeo HLS para $trackId",
                             )
                         if (videoResolved.headers.isNotEmpty()) {
@@ -1012,7 +1030,7 @@ private class YouTubeVideoMediaSource(
                         delegateFactory.createMediaSource(hlsItem)
                     } else {
                         val videoResolved = app.extensions.audio.resolve(videoSourceData)
-                            ?: throw VideoUnavailableException(
+                            ?: throw IOException(
                                 "No se pudo resolver el vídeo para $trackId",
                             )
                         val audioResolved = app.extensions.audio.resolve(streams.audio)
@@ -1032,6 +1050,7 @@ private class YouTubeVideoMediaSource(
                             headers = videoResolved.headers.ifEmpty {
                                 ProviderSourceRegistry.headersFor(videoResolved.url).orEmpty()
                             },
+                            musicVideoType = streams.musicVideoType,
                         )
                         val videoItem = item.buildUpon()
                             .setUri(Uri.parse(videoResolved.url))

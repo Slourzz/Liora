@@ -222,7 +222,7 @@ class MixAudioEngine(
                 Thread.sleep(5)
             }
             val startRampFrames = (timeline.sampleRate * 12 / 1000).coerceAtLeast(1)
-            val endRampFrames = (timeline.sampleRate * 60 / 1000).coerceAtLeast(1)
+            val endRampFrames = (timeline.sampleRate * 25 / 1000).coerceAtLeast(1)
             var startFrameCounter = 0L
             val endingLeadFrames = (timeline.sampleRate * 65 / 1000).coerceAtLeast(1)
             var endingNotified = false
@@ -243,7 +243,8 @@ class MixAudioEngine(
                     for (i in 0 until count) {
                         val remaining = (framesToEnd + count - i).coerceAtLeast(0L)
                         if (remaining < endRampFrames) {
-                            val gain = (remaining.toFloat() / endRampFrames).coerceIn(0f, 1f)
+                            val t = (remaining.toFloat() / endRampFrames).coerceIn(0f, 1f)
+                            val gain = kotlin.math.sin(t * Math.PI * 0.5).toFloat()
                             buffer[i * 2] *= gain
                             buffer[i * 2 + 1] *= gain
                         }

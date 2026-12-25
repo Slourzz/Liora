@@ -69,6 +69,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import com.liora.android.data.lyrics.LyricsSourceAvailability
+import com.liora.android.data.lyrics.LyricsSourceProbe
 import com.liora.android.data.model.LyricsAttribution
 import com.liora.android.data.model.LyricsContributor
 import com.liora.android.ui.player.LioraMenuPopover
@@ -466,6 +468,7 @@ fun LyricsSourceSheet(
     liquidGlass: Boolean = true,
     themesEnabled: Boolean = false,
     accentColor: Color = MaterialTheme.colorScheme.primary,
+    sourceProbes: Map<String, LyricsSourceProbe> = emptyMap(),
 ) {
     if (!visible) return
     val haptics = LocalHapticFeedback.current
@@ -513,7 +516,7 @@ fun LyricsSourceSheet(
                         PixelSourceOptionData(
                             icon = LioraIcons.Rounded.AutoAwesome,
                             label = "Automático",
-                            subtitle = "Busca en cascada según precisión",
+                            subtitle = "Prefiere word by word; luego completa con el resto",
                             selected = selectedSourceId == null,
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -527,9 +530,9 @@ fun LyricsSourceSheet(
                 PixelSourceOptionGroup(
                     header = LyricsSyncTier.WordByWord.label,
                     options = wordSources.map { option ->
-                        PixelSourceOptionData(
-                            label = option.name,
-                            subtitle = option.description,
+                        pixelSourceOption(
+                            option = option,
+                            probe = sourceProbes[option.id],
                             selected = selectedSourceId == option.id,
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -543,9 +546,9 @@ fun LyricsSourceSheet(
                 PixelSourceOptionGroup(
                     header = LyricsSyncTier.LineByLine.label,
                     options = lineSources.map { option ->
-                        PixelSourceOptionData(
-                            label = option.name,
-                            subtitle = option.description,
+                        pixelSourceOption(
+                            option = option,
+                            probe = sourceProbes[option.id],
                             selected = selectedSourceId == option.id,
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -559,9 +562,9 @@ fun LyricsSourceSheet(
                 PixelSourceOptionGroup(
                     header = LyricsSyncTier.PlainText.label,
                     options = plainSources.map { option ->
-                        PixelSourceOptionData(
-                            label = option.name,
-                            subtitle = option.description,
+                        pixelSourceOption(
+                            option = option,
+                            probe = sourceProbes[option.id],
                             selected = selectedSourceId == option.id,
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -838,11 +841,47 @@ private fun GlassSourceSection(
 
 // ------------------------------------------------------------------ Bottom Sheets Pixel / M3 Expressive
 
+private fun pixelSourceOption(
+    option: LyricsSourceOption,
+    probe: LyricsSourceProbe?,
+    selected: Boolean,
+    onClick: () -> Unit,
+): PixelSourceOptionData {
+    val availability = probe?.availability ?: LyricsSourceAvailability.Checking
+    val available = availability == LyricsSourceAvailability.Available
+    val status = when (availability) {
+        LyricsSourceAvailability.Checking -> "Comprobando…"
+        LyricsSourceAvailability.Available -> if (probe?.hasWordTiming == true) {
+            "Con letra · palabra por palabra"
+        } else {
+            "Con letra"
+        }
+        LyricsSourceAvailability.NoLyrics -> "Sin letra"
+        LyricsSourceAvailability.Unreachable -> "Sin conexión"
+    }
+    val warning = availability == LyricsSourceAvailability.NoLyrics ||
+        availability == LyricsSourceAvailability.Unreachable
+    return PixelSourceOptionData(
+        label = option.name,
+        subtitle = option.description,
+        status = status,
+        selected = selected,
+        enabled = available,
+        statusIsWarning = warning,
+        showBlockedIcon = warning,
+        onClick = onClick,
+    )
+}
+
 private data class PixelSourceOptionData(
     val icon: ImageVector? = null,
     val label: String,
     val subtitle: String? = null,
+    val status: String? = null,
     val selected: Boolean,
+    val enabled: Boolean = true,
+    val statusIsWarning: Boolean = false,
+    val showBlockedIcon: Boolean = false,
     val onClick: () -> Unit,
 )
 
@@ -879,23 +918,24 @@ private fun PixelSourceOptionGroup(
         }
         options.forEachIndexed { index, option ->
             val shape = pixelLyricsGroupedCardShape(index = index, total = options.size)
-            val container = if (option.selected) {
-                scheme.secondaryContainer
-            } else {
-                scheme.surfaceContainerHigh
+            val container = when {
+                option.selected -> scheme.secondaryContainer
+                !option.enabled -> scheme.surfaceContainerHigh.copy(alpha = 0.58f)
+                else -> scheme.surfaceContainerHigh
             }
-            val content = if (option.selected) {
+            val baseContent = if (option.selected) {
                 scheme.onSecondaryContainer
             } else {
                 scheme.onSurface
             }
+            val content = if (option.enabled) baseContent else baseContent.copy(alpha = 0.45f)
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(shape)
                     .background(container)
-                    .clickable(onClick = option.onClick)
+                    .clickable(enabled = option.enabled, onClick = option.onClick)
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -903,7 +943,11 @@ private fun PixelSourceOptionGroup(
                     Icon(
                         imageVector = option.icon,
                         contentDescription = null,
-                        tint = if (option.selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+                        tint = if (option.selected) {
+                            scheme.onSecondaryContainer
+                        } else {
+                            scheme.onSurfaceVariant.copy(alpha = if (option.enabled) 1f else 0.45f)
+                        },
                         modifier = Modifier.size(22.dp),
                     )
                     Spacer(Modifier.width(14.dp))
@@ -922,11 +966,28 @@ private fun PixelSourceOptionGroup(
                         Text(
                             text = option.subtitle,
                             color = if (option.selected) {
-                                scheme.onSecondaryContainer.copy(alpha = 0.78f)
+                                scheme.onSecondaryContainer.copy(alpha = if (option.enabled) 0.78f else 0.45f)
                             } else {
-                                scheme.onSurfaceVariant
+                                scheme.onSurfaceVariant.copy(alpha = if (option.enabled) 1f else 0.55f)
                             },
                             fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (!option.status.isNullOrBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = option.status,
+                            color = when {
+                                !option.enabled && option.statusIsWarning ->
+                                    scheme.error.copy(alpha = 0.82f)
+                                option.selected ->
+                                    scheme.onSecondaryContainer.copy(alpha = 0.9f)
+                                else -> scheme.onSurfaceVariant
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -939,6 +1000,14 @@ private fun PixelSourceOptionGroup(
                         contentDescription = null,
                         tint = content,
                         modifier = Modifier.size(20.dp),
+                    )
+                } else if (option.showBlockedIcon) {
+                    Spacer(Modifier.width(12.dp))
+                    Icon(
+                        imageVector = LioraIcons.Rounded.ErrorOutline,
+                        contentDescription = "Fuente sin letra disponible",
+                        tint = scheme.error.copy(alpha = 0.72f),
+                        modifier = Modifier.size(19.dp),
                     )
                 }
             }

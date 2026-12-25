@@ -48,6 +48,7 @@ class LyricsRepository(
         preferredTrackId: String? = null,
         forcedProviderId: String? = null,
         excludeProviderId: String? = null,
+        excludeProviderIds: Set<String> = emptySet(),
     ): LyricsAttempt = withContext(Dispatchers.IO) {
         // Fuente elegida por el usuario («Cambiar fuente»): se pregunta SOLO a
         // ese proveedor, sin cascada ni rescate QQ, para que lo que ve la
@@ -55,24 +56,30 @@ class LyricsRepository(
         if (forcedProviderId != null) {
             return@withContext findForced(song, preferredTrackId, forcedProviderId)
         }
-        val appleAttempt = if (excludeProviderId == ProviderAppleMusic) {
+        val excluded = buildSet {
+            addAll(excludeProviderIds)
+            excludeProviderId?.let(::add)
+        }
+        val appleAttempt = if (ProviderAppleMusic in excluded) {
             AppleLyricsAttempt(lines = emptyList(), reachable = false)
         } else {
             apple.findLyrics(song, preferredTrackId)
         }
         if (appleAttempt.lines.isNotEmpty()) {
-            // TTML con sílabas: el mejor resultado posible.
-            return@withContext LyricsAttempt(
+            // TTML con sílabas: el mejor resultado posible; si Apple solo trae
+            // líneas, [finish] intenta primero el rescate QQ por sílabas.
+            return@withContext finish(
                 lines = appleAttempt.lines,
                 reachable = appleAttempt.reachable,
-                hasWordTiming = appleAttempt.lines.hasWordTiming(),
+                song = song,
                 providerName = "Apple Music",
+                excludedProviderIds = excluded,
             )
         }
 
         var reachable = appleAttempt.reachable
 
-        val lrcLibAttempt = if (excludeProviderId == ProviderLrcLib) {
+        val lrcLibAttempt = if (ProviderLrcLib in excluded) {
             ProviderLyricsAttempt(lines = emptyList(), reachable = false)
         } else {
             lrcLib.findLyrics(song.title, song.artist, song.duration)
@@ -84,11 +91,11 @@ class LyricsRepository(
                 reachable = reachable,
                 song = song,
                 providerName = "LRCLIB",
-                excludeProviderId = excludeProviderId,
+                excludedProviderIds = excluded,
             )
         }
 
-        val kuGouAttempt = if (excludeProviderId == ProviderKuGou) {
+        val kuGouAttempt = if (ProviderKuGou in excluded) {
             ProviderLyricsAttempt(lines = emptyList(), reachable = false)
         } else {
             kuGou.findLyrics(
@@ -105,11 +112,11 @@ class LyricsRepository(
                 reachable = reachable,
                 song = song,
                 providerName = "KuGou",
-                excludeProviderId = excludeProviderId,
+                excludedProviderIds = excluded,
             )
         }
 
-        val megalobizAttempt = if (excludeProviderId == ProviderMegalobiz) {
+        val megalobizAttempt = if (ProviderMegalobiz in excluded) {
             ProviderLyricsAttempt(lines = emptyList(), reachable = false)
         } else {
             megalobiz.findLyrics(song.title, song.artist)
@@ -121,11 +128,11 @@ class LyricsRepository(
                 reachable = reachable,
                 song = song,
                 providerName = "Megalobiz",
-                excludeProviderId = excludeProviderId,
+                excludedProviderIds = excluded,
             )
         }
 
-        val geniusAttempt = if (excludeProviderId == ProviderGenius) {
+        val geniusAttempt = if (ProviderGenius in excluded) {
             ProviderLyricsAttempt(lines = emptyList(), reachable = false)
         } else {
             genius.findLyrics(song.title, song.artist)
@@ -141,6 +148,18 @@ class LyricsRepository(
         }
 
         LyricsAttempt(lines = emptyList(), reachable = reachable)
+    }
+
+    /**
+     * Busca la letra en UN solo proveedor (el elegido en «Cambiar fuente» o la
+     * sonda de disponibilidad): sin cascada ni rescate QQ.
+     */
+    suspend fun findFromProvider(
+        song: Song,
+        providerId: String,
+        preferredTrackId: String? = null,
+    ): LyricsAttempt = withContext(Dispatchers.IO) {
+        findForced(song, preferredTrackId, providerId)
     }
 
     /**
@@ -226,7 +245,7 @@ class LyricsRepository(
         reachable: Boolean,
         song: Song,
         providerName: String,
-        excludeProviderId: String? = null,
+        excludedProviderIds: Set<String> = emptySet(),
     ): LyricsAttempt {
         if (lines.hasWordTiming()) {
             return LyricsAttempt(
@@ -237,7 +256,7 @@ class LyricsRepository(
             )
         }
         // QQ ya fue el proveedor probado (y falló): no se repite su petición.
-        if (excludeProviderId == ProviderQqMusic) {
+        if (ProviderQqMusic in excludedProviderIds) {
             return LyricsAttempt(
                 lines = lines,
                 reachable = reachable,

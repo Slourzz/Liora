@@ -74,7 +74,7 @@ fun SmartArtwork(
     }
 
     if (remote) {
-        com.liora.android.ui.screens.ProviderArtwork(
+        ProviderArtwork(
             artworkUrl = source,
             modifier = modifier,
             iconSize = iconSize,

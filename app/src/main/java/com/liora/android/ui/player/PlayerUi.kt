@@ -1,4 +1,8 @@
 package com.liora.android.ui.player
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.positionInRoot
 
 import androidx.compose.ui.graphics.asImageBitmap
 import android.app.Activity
@@ -223,7 +227,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import com.liora.android.ui.components.rememberSongArtworkState
 import com.liora.android.ui.components.shimmerWhileWorking
 import com.liora.android.ui.haptics.Haptics
-import com.liora.android.ui.lyrics.lyrics.lyra.LyraLyricsDisplay
+import com.liora.android.ui.lyrics.lyra.LyraLyricsDisplay
 import com.liora.android.ui.lyrics.lyrics.lyra.LyraSingleLinePreview
 import com.liora.android.ui.lyrics.lyrics.lyra.renderer.romanizationText
 import com.liora.android.ui.player.LyricsShareRequest
@@ -238,6 +242,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import com.liora.android.ui.theme.isDark
 import com.liora.android.LioraApplication
 import com.liora.android.ui.viewmodel.AutoMixVisualState
+import com.liora.android.data.lyrics.LyricsSourceProbe
 import com.liora.android.ui.viewmodel.LyricsTranslationState
 import com.liora.android.ui.viewmodel.PlaybackProgress
 import com.liora.android.ui.viewmodel.QueueUiItem
@@ -373,7 +378,7 @@ private fun fullBleedFadeBrush(strength: Float = 1f): Brush {
 }
 
 /** El radio de las esquinas de la portada en cada uno de sus sitios. */
-private val MiniCoverRadius = 12.dp
+private val MiniCoverRadius = 5.dp
 private val HeroCoverRadius = 14.dp
 private val HeaderCoverRadius = 12.dp
 
@@ -491,6 +496,8 @@ fun LioraFullPlayer(
     lyricsAttribution: LyricsAttribution? = null,
     lyricsSourceId: String? = null,
     onLyricsSourceChange: (String?) -> Unit = {},
+    lyricsSourceProbes: Map<String, LyricsSourceProbe> = emptyMap(),
+    onRefreshLyricsSourceAvailability: () -> Unit = {},
     lyricsTranslation: LyricsTranslationState = LyricsTranslationState.Idle,
     translationError: String? = null,
     onDismissTranslationError: () -> Unit = {},
@@ -504,6 +511,8 @@ fun LioraFullPlayer(
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
+
+    canSkipNext: Boolean = true,
     onSeek: (Long) -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
@@ -612,6 +621,74 @@ fun LioraFullPlayer(
     }
     val mixSongA = lockedMixPair?.first ?: resolvedSongA
     val mixSongB = if (effectiveMixing) (lockedMixPair?.second ?: resolvedSongB) else null
+    val mixAnimatedUrlsHolder = remember(effectiveMixing) {
+        object {
+            var initializedA = false
+            var songAId: Any? = null
+            var urlA: String? = null
+            var isCanvasA: Boolean = false
+            var songBId: Any? = null
+            var urlB: String? = null
+            var isCanvasB: Boolean = false
+        }
+    }
+    val nextQueueSongForMix = remember(queue, queueCurrentIndex) {
+        queue.getOrNull(queueCurrentIndex + 1)
+    }
+    val mixAnimatedUrlA = if (effectiveMixing) {
+        if (!mixAnimatedUrlsHolder.initializedA || mixAnimatedUrlsHolder.songAId != mixSongA.id) {
+            mixAnimatedUrlsHolder.initializedA = true
+            mixAnimatedUrlsHolder.songAId = mixSongA.id
+            mixAnimatedUrlsHolder.urlA = if (song.id == mixSongA.id) animatedArtworkUrl else null
+            mixAnimatedUrlsHolder.isCanvasA = song.id == mixSongA.id && animatedArtworkIsCanvas
+        } else if (mixAnimatedUrlsHolder.urlA.isNullOrBlank() && song.id == mixSongA.id && !animatedArtworkUrl.isNullOrBlank()) {
+            mixAnimatedUrlsHolder.urlA = animatedArtworkUrl
+            mixAnimatedUrlsHolder.isCanvasA = animatedArtworkIsCanvas
+        }
+        mixAnimatedUrlsHolder.urlA
+    } else {
+        animatedArtworkUrl
+    }
+    val mixIsCanvasA = if (effectiveMixing) mixAnimatedUrlsHolder.isCanvasA else animatedArtworkIsCanvas
+    val mixAnimatedUrlB = if (effectiveMixing) {
+        val targetBId = mixSongB?.id
+        if (mixAnimatedUrlsHolder.songBId != targetBId) {
+            mixAnimatedUrlsHolder.songBId = targetBId
+            when {
+                targetBId == null -> {
+                    mixAnimatedUrlsHolder.urlB = null
+                    mixAnimatedUrlsHolder.isCanvasB = false
+                }
+                song.id == targetBId -> {
+                    mixAnimatedUrlsHolder.urlB = animatedArtworkUrl
+                    mixAnimatedUrlsHolder.isCanvasB = animatedArtworkIsCanvas
+                }
+                nextQueueSongForMix?.id == targetBId -> {
+                    mixAnimatedUrlsHolder.urlB = incomingAnimatedArtworkUrl
+                    mixAnimatedUrlsHolder.isCanvasB = incomingAnimatedArtworkIsCanvas
+                }
+                else -> {
+                    mixAnimatedUrlsHolder.urlB = null
+                    mixAnimatedUrlsHolder.isCanvasB = false
+                }
+            }
+        } else if (mixAnimatedUrlsHolder.urlB.isNullOrBlank() && targetBId != null) {
+            when {
+                song.id == targetBId && !animatedArtworkUrl.isNullOrBlank() -> {
+                    mixAnimatedUrlsHolder.urlB = animatedArtworkUrl
+                    mixAnimatedUrlsHolder.isCanvasB = animatedArtworkIsCanvas
+                }
+                nextQueueSongForMix?.id == targetBId && !incomingAnimatedArtworkUrl.isNullOrBlank() -> {
+                    mixAnimatedUrlsHolder.urlB = incomingAnimatedArtworkUrl
+                    mixAnimatedUrlsHolder.isCanvasB = incomingAnimatedArtworkIsCanvas
+                }
+            }
+        }
+        mixAnimatedUrlsHolder.urlB
+    } else {
+        incomingAnimatedArtworkUrl
+    }
+    val mixIsCanvasB = if (effectiveMixing) mixAnimatedUrlsHolder.isCanvasB else incomingAnimatedArtworkIsCanvas
 
     LaunchedEffect(effectiveMixing, mixProgress, mixSongB) {
         android.util.Log.i(
@@ -663,6 +740,10 @@ fun LioraFullPlayer(
     var lyricsOptionsMenuAnchorBounds by remember { mutableStateOf<Rect?>(null) }
     var lyricsSourceSheetOpen by remember { mutableStateOf(false) }
     var lyricsSourceAnchorBounds by remember { mutableStateOf<Rect?>(null) }
+    val currentOnRefreshLyricsSources by rememberUpdatedState(onRefreshLyricsSourceAvailability)
+    LaunchedEffect(lyricsSourceSheetOpen, song.id) {
+        if (lyricsSourceSheetOpen) currentOnRefreshLyricsSources()
+    }
     var openPlaylistPickerOnOptions by remember { mutableStateOf(false) }
     var isVideoFullscreen by remember { mutableStateOf(false) }
     var lyricOffsetMs by remember(song.id) { mutableLongStateOf(0L) }
@@ -976,6 +1057,95 @@ fun LioraFullPlayer(
             lyricsControlsVisible = true
         }
     }
+
+    val mixIsLandscapeConfig = androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
+        android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val mixLayoutStateHolder = remember(effectiveMixing) {
+        object {
+            var captured = false
+            var wasFullBleedA = false
+        }
+    }
+    if (effectiveMixing && !mixLayoutStateHolder.captured) {
+        mixLayoutStateHolder.captured = true
+        mixLayoutStateHolder.wasFullBleedA = fullBleedProgress > 0.05f && !mixIsCanvasA
+    }
+    val mixWasFullBleedA = if (effectiveMixing) mixLayoutStateHolder.wasFullBleedA else false
+    val mixIsFullBleedB = !mixIsCanvasB && (fullBleedArtwork || !mixAnimatedUrlB.isNullOrBlank())
+
+    val mixFullScreenBg = !mixIsLandscapeConfig && !videoMode && effectiveMixing && (
+        fullScreenCanvas || mixIsCanvasA || mixIsCanvasB || fullBleedProgress > 0.01f || mixWasFullBleedA
+    )
+
+    val mixSceneContext = LocalContext.current
+    val mixBgCaptureLayer = rememberGraphicsLayer()
+    var mixBgSizePx by remember { mutableStateOf(Size.Zero) }
+    var mixBgOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    var mixKawarpBgBmp by remember { mutableStateOf<Bitmap?>(null) }
+
+    val lastHeroRectHolder = remember {
+        object {
+            var pos: Offset = Offset.Zero
+            var size: Size = Size.Zero
+        }
+    }
+    val currentHeroArtwork = dock.heroArtwork
+    if (!mixFullScreenBg && !fullScreenCanvas && fullBleedProgress < 0.05f &&
+        dock.openFraction > 0.99f && panelIsArtwork &&
+        currentHeroArtwork != null && currentHeroArtwork.size.width > 50f && currentHeroArtwork.size.height > 50f
+    ) {
+        lastHeroRectHolder.pos = currentHeroArtwork.position
+        lastHeroRectHolder.size = currentHeroArtwork.size
+    }
+
+    var mixSeedA by remember(mixSongA.id) { mutableStateOf<Color?>(null) }
+    LaunchedEffect(mixSongA.id) {
+        mixSeedA = ArtworkRepository.seedColor(mixSceneContext, mixSongA)
+    }
+    var mixPreloadedSeedB by remember(nextQueueSongForMix?.id) { mutableStateOf<Color?>(null) }
+    LaunchedEffect(nextQueueSongForMix?.id) {
+        val target = nextQueueSongForMix
+        mixPreloadedSeedB = if (target != null) ArtworkRepository.seedColor(mixSceneContext, target) else null
+    }
+    var mixSeedB by remember(mixSongB?.id) { mutableStateOf<Color?>(null) }
+    LaunchedEffect(mixSongB?.id) {
+        val target = mixSongB
+        mixSeedB = if (target != null) ArtworkRepository.seedColor(mixSceneContext, target) else null
+    }
+
+    val captureKawarpBg = !mixIsLandscapeConfig && !videoMode &&
+        backgroundStyle == PlayerBackground.Kawarp &&
+        panelIsArtwork && !fullScreenCanvas && !mixFullScreenBg && fullBleedProgress < 0.05f
+
+    LaunchedEffect(mixFullScreenBg, mixSongA.id, mixIsCanvasA, backgroundStyle) {
+        if (mixFullScreenBg && !mixIsCanvasA && backgroundStyle == PlayerBackground.Kawarp &&
+            mixBgCaptureLayer.size.width > 0 && mixBgCaptureLayer.size.height > 0
+        ) {
+            mixKawarpBgBmp = runCatching {
+                val raw = mixBgCaptureLayer.toImageBitmap().asAndroidBitmap()
+                toSoftwareBitmap(raw)
+            }.getOrNull()
+        } else if (!mixFullScreenBg) {
+            mixKawarpBgBmp = null
+        }
+    }
+    val mixPreloadedCoverB = nextQueueSongForMix?.let { rememberSongArtwork(it, 512) }
+    val mixLiveFrameA = rememberAnimatedArtworkFrame(
+        url = mixAnimatedUrlA,
+        active = !mixIsLandscapeConfig && !videoMode && effectiveMixing && !mixAnimatedUrlA.isNullOrBlank(),
+        isPlaying = isPlaying && panelIsArtwork,
+        preloadOnly = false,
+        isCanvas = mixIsCanvasA,
+        sizePx = if (mixFullScreenBg) 720 else 512,
+    )
+    val mixLiveFrameB = rememberAnimatedArtworkFrame(
+        url = mixAnimatedUrlB,
+        active = !mixIsLandscapeConfig && !videoMode && effectiveMixing && !mixAnimatedUrlB.isNullOrBlank(),
+        isPlaying = isPlaying && panelIsArtwork,
+        preloadOnly = !mixIsLandscapeConfig && !videoMode && !effectiveMixing && !mixAnimatedUrlB.isNullOrBlank(),
+        isCanvas = mixIsCanvasB,
+        sizePx = if (mixFullScreenBg) 720 else 512,
+    )
 
     LaunchedEffect(panel, song.id, fullScreenCanvas, artworkControlsWakeToken, isPlaying) {
         if (panel == PlayerPanel.Artwork && fullScreenCanvas) {
@@ -1339,6 +1509,23 @@ fun LioraFullPlayer(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .onGloballyPositioned { coords ->
+                            val newSize = Size(coords.size.width.toFloat(), coords.size.height.toFloat())
+                            if (newSize.width > 0f && newSize.height > 0f &&
+                                (kotlin.math.abs(newSize.width - mixBgSizePx.width) > 1f ||
+                                    kotlin.math.abs(newSize.height - mixBgSizePx.height) > 1f)
+                            ) {
+                                mixBgSizePx = newSize
+                            }
+                            if (dock.openFraction > 0.99f && !mixFullScreenBg) {
+                                val origin = coords.positionInRoot()
+                                if (kotlin.math.abs(origin.x - mixBgOriginInRoot.x) > 1f ||
+                                    kotlin.math.abs(origin.y - mixBgOriginInRoot.y) > 1f
+                                ) {
+                                    mixBgOriginInRoot = origin
+                                }
+                            }
+                        }
                         .hazeSource(state = portraitHazeState)
                         .then(
                             if (liquidGlass) {
@@ -1351,14 +1538,29 @@ fun LioraFullPlayer(
                             },
                         ),
                 ) {
-                    Atmosphere(
-                        song = mixSongA,
-                        nextSong = mixSongB,
-                        mixProgress = if (effectiveMixing) mixProgress else null,
-                        field = animatedField ?: field,
-                        style = backgroundStyle,
-                        isPlaying = isPlaying,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawWithContent {
+                                if (captureKawarpBg) {
+                                    mixBgCaptureLayer.record {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                    drawLayer(mixBgCaptureLayer)
+                                } else {
+                                    drawContent()
+                                }
+                            },
+                    ) {
+                        Atmosphere(
+                            song = mixSongA,
+                            nextSong = mixSongB,
+                            mixProgress = if (effectiveMixing) mixProgress else null,
+                            field = animatedField ?: field,
+                            style = backgroundStyle,
+                            isPlaying = isPlaying,
+                        )
+                    }
 
                     // Crossfade sin hueco negro hacia fondo desenfocado al abrir Letras o Cola
                     if (!isLandscape && panelBlurBackdropAlpha > 0.005f &&
@@ -1397,7 +1599,7 @@ fun LioraFullPlayer(
                                 progress = fullBleedProgress,
                                 onToggle = toggleFullBleedArtwork,
                                 artworkModifier = fullBleedMeasure,
-                                artworkVisible = { !copyActive && !(effectiveMixing && cover != null && reference.size.width > 0f) },
+                                artworkVisible = { !copyActive && !mixFullScreenBg && !(effectiveMixing && cover != null && reference.size.width > 0f) },
                                 coverTransitionStyle = coverTransitionStyle,
                                 coverTransitionDirection = coverTransitionDirection,
                             )
@@ -1440,14 +1642,14 @@ fun LioraFullPlayer(
                                 .fillMaxSize()
                                 .graphicsLayer {
                                     val sheetAlpha = (unfold.value / 0.06f).coerceIn(0f, 1f)
-                                    alpha = sheetAlpha * panelMorph.value
+                                    alpha = if (mixFullScreenBg) 0f else sheetAlpha * panelMorph.value
                                 },
                         ) {
                             FullScreenAnimatedCanvas(
                                 url = animatedArtworkUrl,
-                                isPlaying = isPlaying && panelIsArtwork,
+                                isPlaying = isPlaying && panelIsArtwork && !mixFullScreenBg,
                                 onSample = if (
-                                    isPlaying && panelIsArtwork &&
+                                    isPlaying && panelIsArtwork && !mixFullScreenBg &&
                                     backgroundStyle == PlayerBackground.Kawarp
                                 ) {
                                     onAnimatedFrame
@@ -1471,13 +1673,145 @@ fun LioraFullPlayer(
                             }
                         }
                     }
+
+                    if (!isLandscape && mixFullScreenBg) {
+                        val fullCoverA = rememberSongArtwork(mixSongA, 512) ?: cover.takeIf { mixSongA.id == song.id }
+                        val fullCoverB = mixSongB?.let { rememberSongArtwork(it, 512) }
+                            ?: mixPreloadedCoverB?.takeIf { mixSongB?.id == nextQueueSongForMix?.id }
+                        val effectiveMixSeedB = mixSeedB ?: mixPreloadedSeedB?.takeIf { mixSongB?.id == nextQueueSongForMix?.id }
+
+                        val density = LocalDensity.current
+                        val sceneOutW = 540
+                        val sceneOutH = if (mixBgSizePx.width > 1f && mixBgSizePx.height > 1f) {
+                            (sceneOutW * mixBgSizePx.height / mixBgSizePx.width).roundToInt().coerceIn(540, 1440)
+                        } else {
+                            1170
+                        }
+                        val screenW = mixBgSizePx.width.takeIf { it > 1f } ?: 1080f
+                        val screenH = mixBgSizePx.height.takeIf { it > 1f } ?: (screenW * sceneOutH / sceneOutW.toFloat())
+                        val heroRadiusPx = with(density) { HeroCoverRadius.toPx() }
+                        val hasCapturedHero = lastHeroRectHolder.size.width > 50f && lastHeroRectHolder.size.height > 50f
+                        val heroLeft = if (hasCapturedHero) lastHeroRectHolder.pos.x - mixBgOriginInRoot.x else screenW * 0.095f
+                        val heroTop = if (hasCapturedHero) lastHeroRectHolder.pos.y - mixBgOriginInRoot.y else screenH * 0.105f
+                        val heroW = if (hasCapturedHero) lastHeroRectHolder.size.width else screenW * 0.81f
+                        val heroH = if (hasCapturedHero) lastHeroRectHolder.size.height else heroW
+
+                        val normalSceneA = remember(
+                            mixSongA.id,
+                            mixIsCanvasA,
+                            mixWasFullBleedA,
+                            fullCoverA,
+                            mixSeedA,
+                            backgroundStyle,
+                            mixKawarpBgBmp,
+                            sceneOutW,
+                            sceneOutH,
+                            heroLeft,
+                            heroTop,
+                            heroW,
+                            heroH,
+                            heroRadiusPx,
+                        ) {
+                            if (mixIsCanvasA) null
+                            else composeNormalPlayerSceneBitmap(
+                                outW = sceneOutW,
+                                outH = sceneOutH,
+                                screenW = screenW,
+                                screenH = screenH,
+                                cover = fullCoverA,
+                                seedColor = mixSeedA,
+                                style = backgroundStyle,
+                                capturedKawarpBg = mixKawarpBgBmp,
+                                heroLeftPx = heroLeft,
+                                heroTopPx = heroTop,
+                                heroWidthPx = heroW,
+                                heroHeightPx = heroH,
+                                heroRadiusPx = heroRadiusPx,
+                                isFullBleed = mixWasFullBleedA,
+                            )
+                        }
+
+                        val normalSceneB = remember(
+                            mixSongB?.id,
+                            mixIsCanvasB,
+                            mixIsFullBleedB,
+                            fullCoverB,
+                            effectiveMixSeedB,
+                            backgroundStyle,
+                            sceneOutW,
+                            sceneOutH,
+                            heroLeft,
+                            heroTop,
+                            heroW,
+                            heroH,
+                            heroRadiusPx,
+                        ) {
+                            if (mixSongB == null || mixIsCanvasB) null
+                            else composeNormalPlayerSceneBitmap(
+                                outW = sceneOutW,
+                                outH = sceneOutH,
+                                screenW = screenW,
+                                screenH = screenH,
+                                cover = fullCoverB,
+                                seedColor = effectiveMixSeedB,
+                                style = backgroundStyle,
+                                capturedKawarpBg = null,
+                                heroLeftPx = heroLeft,
+                                heroTopPx = heroTop,
+                                heroWidthPx = heroW,
+                                heroHeightPx = heroH,
+                                heroRadiusPx = heroRadiusPx,
+                                isFullBleed = mixIsFullBleedB,
+                            )
+                        }
+
+                        val sceneArtA: ImageBitmap? = if (mixIsCanvasA) (mixLiveFrameA ?: fullCoverA) else (normalSceneA ?: fullCoverA)
+                        val sceneArtB: ImageBitmap? = if (mixIsCanvasB) (mixLiveFrameB ?: fullCoverB) else (normalSceneB ?: fullCoverB)
+
+                        LaunchedEffect(
+                            mixFullScreenBg,
+                            mixSongA.id,
+                            mixSongB?.id,
+                            mixIsCanvasA,
+                            mixIsCanvasB,
+                            hasCapturedHero,
+                            mixKawarpBgBmp != null,
+                            mixLiveFrameA != null,
+                            mixLiveFrameB != null,
+                        ) {
+                            android.util.Log.d(
+                                "LioraMixDiag",
+                                "bgMix songA=${mixSongA.id} songB=${mixSongB?.id} canvasA=$mixIsCanvasA canvasB=$mixIsCanvasB " +
+                                    "fullBleedA=$mixWasFullBleedA fullBleedB=$mixIsFullBleedB heroCaptured=$hasCapturedHero " +
+                                    "rect=${heroLeft.roundToInt()},${heroTop.roundToInt()},${heroW.roundToInt()}x${heroH.roundToInt()} " +
+                                    "kawarpCap=${mixKawarpBgBmp != null} liveA=${mixLiveFrameA != null} liveB=${mixLiveFrameB != null} p=$mixProgress",
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val sheetAlpha = (unfold.value / 0.06f).coerceIn(0f, 1f)
+                                    alpha = sheetAlpha * panelMorph.value
+                                },
+                        ) {
+                            com.liora.android.ui.components.AutoMixCoverFlow(
+                                artworkA = sceneArtA,
+                                artworkB = sceneArtB,
+                                mixProgress = mixProgress,
+                                cornerRadius = 0.dp,
+                                showAmbientShadow = false,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
                 }
 
                 // FROSTED PROGRESSIVE BLUR EN EL DECK INFERIOR (Canvas / Full-Bleed en modo vertical)
-                if (!isLandscape && (fullScreenCanvas || fullBleedProgress > 0.05f)) {
+                if (!isLandscape && (fullScreenCanvas || fullBleedProgress > 0.05f || mixFullScreenBg)) {
                     val bottomFrostedAlpha by animateFloatAsState(
                         targetValue = if (panelIsArtwork && controlsVisible) {
-                            if (fullScreenCanvas) 1f else fullBleedProgress
+                            if (fullScreenCanvas || mixFullScreenBg) 1f else fullBleedProgress
                         } else {
                             0f
                         },
@@ -1663,11 +1997,12 @@ fun LioraFullPlayer(
                                     onEnterFullscreenVideo = { isVideoFullscreen = true },
                                     liquidGlass = liquidGlass,
                                     backdrop = playerBackdrop,
+                                    hazeState = portraitHazeState,
                                     incomingSong = mixSongB,
                                     isMixing = effectiveMixing,
                                     coverTransitionStyle = coverTransitionStyle,
                                     coverTransitionDirection = coverTransitionDirection,
-                                    fullScreenCanvas = fullScreenCanvas,
+                                    fullScreenCanvas = fullScreenCanvas || mixFullScreenBg,
                                     mixProgress = mixProgress,
                                     contentProgress = { unfold.value },
                                     fullBleedProgress = fullBleedProgress,
@@ -1675,7 +2010,7 @@ fun LioraFullPlayer(
                                     onToggleFullBleedArtwork = toggleFullBleedArtwork,
                                     isPlaying = isPlaying,
                                     artworkModifier = heroMeasure,
-                                    artworkVisible = { !copyActive && !(effectiveMixing && cover != null && reference.size.width > 0f) },
+                                    artworkVisible = { !copyActive && !mixFullScreenBg && !(effectiveMixing && cover != null && reference.size.width > 0f) },
                                     lyrics = lyrics,
                                     positionMs = syncedPositionMs,
                                     lyricsAnimationsEnabled = lyricsAnimated,
@@ -1713,7 +2048,7 @@ fun LioraFullPlayer(
                                     bodyRevealAlpha = panelContentAlpha,
                                     onOpenArtwork = { requestPanel(PlayerPanel.Artwork) },
                                     artworkModifier = headerMeasure,
-                                    artworkVisible = { !copyActive && !(effectiveMixing && cover != null && reference.size.width > 0f) },
+                                    artworkVisible = { !copyActive && !mixFullScreenBg && !(effectiveMixing && cover != null && reference.size.width > 0f) },
                                     player = player,
                                     videoMode = videoMode,
                                     showRomanization = showRomanization,
@@ -1777,8 +2112,9 @@ fun LioraFullPlayer(
                                     onScrollDirection = { visible -> setControlsVisible(visible) },
                                     liquidGlass = liquidGlass,
                                     backdrop = playerBackdrop,
+                                    hazeState = portraitHazeState,
                                     artworkModifier = headerMeasure,
-                                    artworkVisible = { !copyActive && !(effectiveMixing && cover != null && reference.size.width > 0f) },
+                                    artworkVisible = { !copyActive && !mixFullScreenBg && !(effectiveMixing && cover != null && reference.size.width > 0f) },
                                     player = player,
                                     videoMode = videoMode,
                                     onLikeSong = if (canLikeYoutubeTrack) onLikeYoutubeTrack else onAddToLikes,
@@ -1842,6 +2178,7 @@ fun LioraFullPlayer(
                                     onPlayPause = onPlayPause,
                                     onPrevious = onPrevious,
                                     onNext = onNext,
+    canSkipNext = canSkipNext,
                                 )
                                 Spacer(Modifier.height(if (videoMode) 28.dp else 16.dp))
                                 PlayerVolumeBar(accentColor = coverAccentColor)
@@ -1921,6 +2258,7 @@ fun LioraFullPlayer(
                 liquidGlass = liquidGlass,
                 themesEnabled = themesEnabled,
                 accentColor = coverAccentColor ?: MaterialTheme.colorScheme.primary,
+                sourceProbes = lyricsSourceProbes,
             )
         }
 
@@ -2026,7 +2364,7 @@ fun LioraFullPlayer(
                             alpha = 0f
                             return@graphicsLayer
                         }
-                        if (flight == null && !effectiveMixing) {
+                        if (flight == null && (!effectiveMixing || mixFullScreenBg)) {
                             alpha = 0f
                             return@graphicsLayer
                         }
@@ -2060,7 +2398,7 @@ fun LioraFullPlayer(
                         shape = RoundedCornerShape(with(density) { radiusPx.toDp() })
                         clip = !effectiveMixing
                     }
-                    .zIndex(if (effectiveMixing) 60f else 0f)
+                    .zIndex(if (effectiveMixing && !mixFullScreenBg) 60f else 0f)
                     .drawWithContent {
                         drawContent()
                         val t = (dock.openFraction * panelMorph.value * fullBleedProgress).coerceIn(0f, 1f)
@@ -2072,24 +2410,32 @@ fun LioraFullPlayer(
                         }
                     },
             ) {
-                if (effectiveMixing) {
+                if (effectiveMixing && !mixFullScreenBg) {
                     val coverA = rememberSongArtwork(mixSongA, 512) ?: cover.takeIf { mixSongA.id == song.id }
                     val coverB = mixSongB?.let { rememberSongArtwork(it, 512) }
+                        ?: mixPreloadedCoverB?.takeIf { mixSongB?.id == nextQueueSongForMix?.id }
 
-                    val liveFrameA = rememberAnimatedArtworkFrame(
-                        url = animatedArtworkUrl,
-                        active = effectiveMixing && !animatedArtworkUrl.isNullOrBlank(),
-                        isPlaying = isPlaying,
-                    )
-                    val liveFrameB = rememberAnimatedArtworkFrame(
-                        url = incomingAnimatedArtworkUrl,
-                        active = effectiveMixing && !incomingAnimatedArtworkUrl.isNullOrBlank(),
-                        isPlaying = isPlaying,
-                    )
-
+                    LaunchedEffect(
+                        effectiveMixing,
+                        fullBleedProgress,
+                        mixSongA.id,
+                        mixSongB?.id,
+                        coverB != null,
+                        mixLiveFrameA != null,
+                        mixLiveFrameB != null,
+                        mixAnimatedUrlA,
+                        mixAnimatedUrlB,
+                    ) {
+                        android.util.Log.d(
+                            "LioraMixDiag",
+                            "ui fullBleed=$fullBleedProgress songA=${mixSongA.id} songB=${mixSongB?.id} " +
+                                "urlA=${!mixAnimatedUrlA.isNullOrBlank()} urlB=${!mixAnimatedUrlB.isNullOrBlank()} " +
+                                "hasCoverB=${coverB != null} hasLiveA=${mixLiveFrameA != null} hasLiveB=${mixLiveFrameB != null} p=$mixProgress",
+                        )
+                    }
                     com.liora.android.ui.components.AutoMixCoverFlow(
-                        artworkA = liveFrameA ?: coverA,
-                        artworkB = liveFrameB ?: coverB,
+                        artworkA = mixLiveFrameA ?: coverA,
+                        artworkB = mixLiveFrameB ?: coverB,
                         mixProgress = mixProgress,
                         cornerRadius = HeroCoverRadius,
                         showAmbientShadow = fullBleedProgress < 0.01f,
@@ -2621,6 +2967,7 @@ private fun ArtworkPanel(
     onEnterFullscreenVideo: () -> Unit = {},
     liquidGlass: Boolean = false,
     backdrop: PrismalBackdrop,
+    hazeState: HazeState? = null,
     incomingSong: Song? = null,
     mixProgress: Float = 0f,
     contentProgress: () -> Float,
@@ -2666,9 +3013,11 @@ private fun ArtworkPanel(
             videoReady = false
             return@DisposableEffect onDispose { }
         }
-        val alreadyHasVideo = player.videoSize.width > 0 || player.currentTracks.groups.any { group ->
-            group.type == C.TRACK_TYPE_VIDEO && group.isSelected
-        }
+        // Solo se considera listo cuando ExoPlayer ha decodificado vídeo real
+        // (tamaño de vídeo/fotograma). Tener una pista visual seleccionada no
+        // basta: una carátula estática seleccionaría una pista de vídeo sin
+        // que haya un videoclip que mostrar.
+        val alreadyHasVideo = player.videoSize.width > 0 && player.videoSize.height > 0
         if (alreadyHasVideo) {
             videoReady = true
         }
@@ -2984,14 +3333,19 @@ private fun ArtworkPanel(
                     }
                 }
                 if (canLikeYoutubeTrack) {
-                    IconButton(
+                    PlayerHeaderActionButton(
                         onClick = onLikeYoutubeTrack,
                         enabled = !youtubeLikeBusy,
+                        contentDescription = if (youtubeTrackLiked) {
+                            "Quitar Me gusta en YouTube Music"
+                        } else {
+                            "Me gusta en YouTube Music"
+                        },
+                        liquidGlass = liquidGlass,
+                        backdrop = backdrop,
+                        hazeState = hazeState,
                         modifier = Modifier
                             .padding(start = 12.dp)
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.09f))
                             .graphicsLayer {
                                 val arrival = ((contentProgress() - 0.20f) / 0.36f).coerceIn(0f, 1f)
                                 alpha = arrival
@@ -3000,7 +3354,7 @@ private fun ArtworkPanel(
                     ) {
                         if (youtubeLikeBusy) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(17.dp),
+                                modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                                 color = Color.White,
                             )
@@ -3011,27 +3365,24 @@ private fun ArtworkPanel(
                                 } else {
                                     LioraUiIcons.HeartOutline
                                 },
-                                contentDescription = if (youtubeTrackLiked) {
-                                    "Quitar Me gusta en YouTube Music"
-                                } else {
-                                    "Me gusta en YouTube Music"
-                                },
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp),
+                                contentDescription = null,
+                                tint = if (youtubeTrackLiked) Color(0xFFFF4D6D) else Color.White,
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
                 }
-                IconButton(
+                PlayerHeaderActionButton(
                     onClick = onOpenOptions,
+                    contentDescription = "Opciones del reproductor",
+                    liquidGlass = liquidGlass,
+                    backdrop = backdrop,
+                    hazeState = hazeState,
                     modifier = Modifier
                         .padding(start = if (canLikeYoutubeTrack) 8.dp else 12.dp)
-                        .size(42.dp)
                         .onGloballyPositioned { coords ->
                             if (coords.isAttached) onOptionsAnchorChanged(coords.boundsInWindow())
                         }
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.09f))
                         .graphicsLayer {
                             val arrival = ((contentProgress() - 0.20f) / 0.36f).coerceIn(0f, 1f)
                             alpha = arrival
@@ -3040,9 +3391,9 @@ private fun ArtworkPanel(
                 ) {
                     Icon(
                         imageVector = LioraIcons.Rounded.MoreHoriz,
-                        contentDescription = "Opciones del reproductor",
+                        contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -3144,6 +3495,8 @@ private fun FullscreenVideoPlayer(
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
+
+    canSkipNext: Boolean = true,
     onSeek: (Long) -> Unit,
     onExitFullscreen: () -> Unit,
     audioQuality: AudioStreamQualityInfo? = null,
@@ -4569,6 +4922,9 @@ private fun LyricsPanel(
             videoMode = videoMode,
             onOpenOptions = onOpenOptions,
             onOptionsAnchorChanged = onOptionsAnchorChanged,
+            liquidGlass = liquidGlass,
+            backdrop = backdrop,
+            hazeState = hazeState,
         )
 
         Spacer(Modifier.height(18.dp))
@@ -4825,6 +5181,7 @@ private fun QueuePanel(
     onScrollDirection: (Boolean) -> Unit,
     liquidGlass: Boolean,
     backdrop: PrismalBackdrop,
+    hazeState: HazeState? = null,
     onLikeSong: () -> Unit = {},
     songLiked: Boolean = false,
     onOpenOptions: () -> Unit = {},
@@ -5327,6 +5684,9 @@ private fun QueuePanel(
             liked = songLiked,
             onOpenOptions = onOpenOptions,
             onOptionsAnchorChanged = onOptionsAnchorChanged,
+            liquidGlass = liquidGlass,
+            backdrop = backdrop,
+            hazeState = hazeState,
         )
 
         Spacer(Modifier.height(14.dp))
@@ -5435,6 +5795,7 @@ private fun QueuePanel(
                                 )
                                 .graphicsLayer { alpha = 0.58f },
                             onClick = { onPlayContextQueueIndex(index) },
+                            accentColor = accentColor,
                         )
                     }
                 }
@@ -5506,6 +5867,7 @@ private fun QueuePanel(
                             dragOffsetY = currentDragOffset,
                             isSettlingDrag = settlingId == item.id,
                             dragSettleOffsetY = if (settlingId == item.id) settlingOffsetY else 0f,
+                            accentColor = accentColor,
                             onDragStart = {
                                 settlingJob?.cancel()
                                 settlingId = null
@@ -5608,6 +5970,7 @@ private fun QueuePanel(
                             draggable = true,
                             liked = song.id in likedSongIds,
                             onToggleLike = { onToggleSongLike(song) },
+                            accentColor = accentColor,
                             onDragStart = {
                                 contextSettlingJob?.cancel()
                                 contextSettlingKey = null
@@ -5640,6 +6003,48 @@ private fun QueuePanel(
     }
 }
 
+@OptIn(ExperimentalHazeApi::class)
+@Composable
+private fun PlayerHeaderActionButton(
+    onClick: () -> Unit,
+    contentDescription: String,
+    liquidGlass: Boolean,
+    backdrop: PrismalBackdrop,
+    hazeState: HazeState? = null,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val physics = rememberPrismalButtonPhysics()
+    val shape = CircleShape
+    val surfaceModifier = when {
+        liquidGlass -> Modifier
+            .prismalButtonScale(physics = physics, pressLift = 2.dp)
+            .clip(shape)
+            .playerGlass(
+                backdrop = backdrop,
+                shape = shape,
+                surfaceColor = Color.White.copy(alpha = 0.16f),
+                rimAlpha = 0.9f,
+            )
+            .prismalButtonPress(physics)
+        hazeState != null -> Modifier.lioraHazeCircle(hazeState = hazeState, active = false)
+        else -> Modifier
+            .clip(shape)
+            .background(Color.White.copy(alpha = 0.13f))
+    }
+    Box(
+        modifier = modifier
+            .size(34.dp)
+            .then(surfaceModifier)
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
+    }
+}
+
 @Composable
 private fun QueueHeader(
     song: Song,
@@ -5652,6 +6057,9 @@ private fun QueueHeader(
     liked: Boolean = false,
     onOpenOptions: () -> Unit = {},
     onOptionsAnchorChanged: (Rect) -> Unit = {},
+    liquidGlass: Boolean = false,
+    backdrop: PrismalBackdrop,
+    hazeState: HazeState? = null,
 ) {
     val artworkState = rememberSongArtworkState(song, 512)
     val artwork = artworkState.bitmap
@@ -5739,42 +6147,40 @@ private fun QueueHeader(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Botón circular Favorito (estilo iOS)
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.11f))
-                    .clickable(onClick = onLike),
-                contentAlignment = Alignment.Center,
+            // Botón circular Favorito (mismo tamaño que cola/letras)
+            PlayerHeaderActionButton(
+                onClick = onLike,
+                contentDescription = "Me gusta",
+                liquidGlass = liquidGlass,
+                backdrop = backdrop,
+                hazeState = hazeState,
             ) {
                 Icon(
                     imageVector = if (liked) LioraUiIcons.HeartFilled else LioraUiIcons.HeartOutline,
-                    contentDescription = "Me gusta",
+                    contentDescription = null,
                     tint = if (liked) Color(0xFFFF4D6D) else Color.White.copy(alpha = 0.88f),
-                    modifier = Modifier.size(17.dp),
+                    modifier = Modifier.size(18.dp),
                 )
             }
 
             // Botón circular Más opciones (...)
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.11f))
-                    .onGloballyPositioned { coords ->
-                        if (coords.isAttached) onOptionsAnchorChanged(coords.boundsInWindow())
-                    }
-                    .clickable(onClick = onOpenOptions),
-                contentAlignment = Alignment.Center,
+            PlayerHeaderActionButton(
+                onClick = onOpenOptions,
+                contentDescription = "Más opciones",
+                liquidGlass = liquidGlass,
+                backdrop = backdrop,
+                hazeState = hazeState,
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    if (coords.isAttached) onOptionsAnchorChanged(coords.boundsInWindow())
+                },
             ) {
                 Icon(
                     imageVector = LioraIcons.Rounded.MoreHoriz,
-                    contentDescription = "Más opciones",
+                    contentDescription = null,
                     tint = Color.White.copy(alpha = 0.88f),
-                    modifier = Modifier.size(17.dp),
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
@@ -5798,6 +6204,7 @@ private fun QueueSongRow(
     draggable: Boolean = onRemove != null,
     liked: Boolean = false,
     onToggleLike: (() -> Unit)? = null,
+    accentColor: Color? = null,
 ) {
     val artwork = rememberSongArtwork(song, 128)
     val artworkColor = rememberSongArtworkPlaceholderColor(song)
@@ -5846,9 +6253,11 @@ private fun QueueSongRow(
             ),
         contentAlignment = Alignment.CenterEnd,
     ) {
-        // Fondo de swipe al estilo BitChord: tinte tenue y un único icono,
-        // sin texto, que aparece pegado al borde del gesto.
-        val swipeTint = if (swipeOffset < 0f) Color(0xFFE35B67) else Color(0xFF5B6CFF)
+        // Fondo de swipe al estilo BitChord: tinte tenue y un único icono.
+        // La cola usa una versión más clara del fondo actual del reproductor.
+        val queueBase = accentColor?.let(::mutedSurface) ?: PlayerNight
+        val queueBandTint = lerp(queueBase, Color.White, 0.45f)
+        val swipeTint = if (swipeOffset < 0f) Color(0xFFE35B67) else queueBandTint
         if (abs(swipeOffset) > 2f) {
             Box(
                 modifier = Modifier
@@ -6357,6 +6766,8 @@ private fun TransportControls(
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
+
+    canSkipNext: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -6388,6 +6799,7 @@ private fun TransportControls(
 
         DirectionalSkipButton(
             direction = 1,
+                    modifier = Modifier.graphicsLayer { alpha = if (canSkipNext) 1f else 0.35f },
             onClick = onNext,
             description = "Siguiente",
         )
@@ -6405,7 +6817,7 @@ private fun DirectionalSkipButton(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val currentOnClick by rememberUpdatedState(onClick)
-    val skipState = rememberLioraSkipState()
+    val skipState = com.liora.android.ui.icons.rememberLioraSkipState()
 
     IconButton(
         onClick = {
@@ -6415,7 +6827,7 @@ private fun DirectionalSkipButton(
         },
         modifier = modifier.size(66.dp),
     ) {
-        LioraSoftSkip(
+        com.liora.android.ui.icons.LioraSoftSkip(
             state = skipState,
             backwards = direction < 0,
             tint = Color.White,
@@ -6872,7 +7284,7 @@ private fun buildAnimatedPlayer(context: Context, url: String): ExoPlayer =
         playWhenReady = true
     }
 
-private object CanvasPlayerCache {
+internal object CanvasPlayerCache {
     private val cache = LruCache<String, ExoPlayer>(8)
 
     fun obtain(context: Context, url: String, key: String = url): ExoPlayer {
@@ -7362,6 +7774,8 @@ private fun M500LandscapePlayer(
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
+
+    canSkipNext: Boolean = true,
     onSeek: (Long) -> Unit,
     canLikeYoutubeTrack: Boolean,
     youtubeTrackLiked: Boolean,
@@ -7461,7 +7875,7 @@ private fun M500LandscapePlayer(
                     direction = 1,
                     onClick = onNext,
                     description = "Siguiente",
-                    modifier = Modifier.size(if (compact) 42.dp else 50.dp),
+                    modifier = (Modifier.size(if (compact) 42.dp else 50.dp)).graphicsLayer { alpha = if (canSkipNext) 1f else 0.35f },
                     iconSize = if (compact) 28.dp else 34.dp,
                 )
             }
@@ -8409,27 +8823,62 @@ private fun rememberAnimatedArtworkFrame(
     url: String?,
     active: Boolean,
     isPlaying: Boolean,
+    preloadOnly: Boolean = false,
+    isCanvas: Boolean = false,
     sizePx: Int = 512,
     fps: Int = 30,
 ): ImageBitmap? {
-    if (url.isNullOrBlank() || !active) return null
+    if (url.isNullOrBlank() || (!active && !preloadOnly)) return null
     val context = LocalContext.current
     val player = remember(url) { CanvasPlayerCache.obtain(context, url) }
     val textureView = remember(context, url) {
         TextureView(context).apply {
-            alpha = 0f
+            alpha = 0.01f
             isOpaque = false
         }
     }
     var frame by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    var hasRenderedFirstFrame by remember(player, textureView) { mutableStateOf(false) }
 
-    LaunchedEffect(player, isPlaying) {
-        player.playWhenReady = isPlaying
+    fun captureFrame(): ImageBitmap? {
+        if (!textureView.isAvailable) return null
+        val vs = player.videoSize
+        val outW: Int
+        val outH: Int
+        if (vs.width > 0 && vs.height > 0) {
+            val ratio = (vs.width * vs.pixelWidthHeightRatio) / vs.height.toFloat()
+            if (ratio >= 1f) {
+                outW = sizePx
+                outH = (sizePx / ratio).roundToInt().coerceAtLeast(1)
+            } else {
+                outH = sizePx
+                outW = (sizePx * ratio).roundToInt().coerceAtLeast(1)
+            }
+        } else if (isCanvas) {
+            outH = sizePx
+            outW = (sizePx * 9f / 16f).roundToInt().coerceAtLeast(1)
+        } else {
+            outW = sizePx
+            outH = sizePx
+        }
+        val bmp = runCatching { textureView.getBitmap(outW, outH) }.getOrNull() ?: return null
+        return if (!bmp.isRecycled) bmp.asImageBitmap() else null
+    }
+
+    LaunchedEffect(player, active, isPlaying) {
+        player.playWhenReady = active && isPlaying
     }
 
     DisposableEffect(player, textureView) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                hasRenderedFirstFrame = true
+            }
+        }
+        player.addListener(listener)
         player.setVideoTextureView(textureView)
         onDispose {
+            player.removeListener(listener)
             player.clearVideoTextureView(textureView)
         }
     }
@@ -8439,18 +8888,195 @@ private fun rememberAnimatedArtworkFrame(
         modifier = Modifier.size(1.dp),
     )
 
-    LaunchedEffect(textureView, active, isPlaying, fps) {
-        val intervalMs = (1000L / fps.coerceIn(10, 60))
-        while (isActive) {
-            if (textureView.isAvailable) {
-                val bmp = runCatching { textureView.getBitmap(sizePx, sizePx) }.getOrNull()
-                if (bmp != null && !bmp.isRecycled) {
-                    frame = bmp.asImageBitmap()
+    LaunchedEffect(textureView, active, isPlaying, preloadOnly, hasRenderedFirstFrame, isCanvas, sizePx, fps) {
+        if (!hasRenderedFirstFrame) return@LaunchedEffect
+        if (active) {
+            val intervalMs = (1000L / fps.coerceIn(10, 60))
+            while (isActive) {
+                if (isPlaying || frame == null) {
+                    captureFrame()?.let { frame = it }
                 }
+                delay(intervalMs)
             }
-            delay(intervalMs)
+        } else if (preloadOnly && frame == null) {
+            while (isActive && frame == null) {
+                captureFrame()?.let {
+                    frame = it
+                    break
+                }
+                delay(150L)
+            }
         }
     }
 
     return frame
+}
+
+private fun toSoftwareBitmap(src: android.graphics.Bitmap): android.graphics.Bitmap? {
+    if (src.isRecycled || src.width <= 0 || src.height <= 0) return null
+    return if (
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+        src.config == android.graphics.Bitmap.Config.HARDWARE
+    ) {
+        runCatching { src.copy(android.graphics.Bitmap.Config.ARGB_8888, false) }.getOrNull()
+    } else {
+        src
+    }
+}
+
+private fun drawBitmapCenterCrop(
+    canvas: android.graphics.Canvas,
+    src: android.graphics.Bitmap,
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
+    extraScale: Float = 1f,
+    paint: android.graphics.Paint,
+) {
+    val dstW = right - left
+    val dstH = bottom - top
+    val srcW = src.width.toFloat()
+    val srcH = src.height.toFloat()
+    if (dstW <= 0f || dstH <= 0f || srcW <= 0f || srcH <= 0f) return
+    val scale = maxOf(dstW / srcW, dstH / srcH) * extraScale
+    val drawW = srcW * scale
+    val drawH = srcH * scale
+    val dx = left + (dstW - drawW) * 0.5f
+    val dy = top + (dstH - drawH) * 0.5f
+    canvas.save()
+    canvas.clipRect(left, top, right, bottom)
+    canvas.drawBitmap(src, null, android.graphics.RectF(dx, dy, dx + drawW, dy + drawH), paint)
+    canvas.restore()
+}
+
+private fun composeNormalPlayerSceneBitmap(
+    outW: Int,
+    outH: Int,
+    screenW: Float,
+    screenH: Float,
+    cover: ImageBitmap?,
+    seedColor: Color?,
+    style: PlayerBackground,
+    capturedKawarpBg: Bitmap?,
+    heroLeftPx: Float,
+    heroTopPx: Float,
+    heroWidthPx: Float,
+    heroHeightPx: Float,
+    heroRadiusPx: Float,
+    isFullBleed: Boolean,
+): ImageBitmap? {
+    if (outW <= 0 || outH <= 0 || screenW <= 0f || screenH <= 0f) return null
+    return runCatching {
+        val out = android.graphics.Bitmap.createBitmap(outW, outH, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(out)
+        val filterPaint = android.graphics.Paint(
+            android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG,
+        )
+        val safeCover = cover?.asAndroidBitmap()?.let(::toSoftwareBitmap)
+        val safeKawarp = capturedKawarpBg?.let(::toSoftwareBitmap)
+
+        // 1. Fondo igual al del reproductor actual
+        when {
+            style == PlayerBackground.Kawarp && safeKawarp != null -> {
+                drawBitmapCenterCrop(canvas, safeKawarp, 0f, 0f, outW.toFloat(), outH.toFloat(), 1f, filterPaint)
+            }
+            style == PlayerBackground.Blurry && safeCover != null -> {
+                canvas.drawColor((seedColor ?: Color.Black).toArgb())
+                val w1 = 48
+                val h1 = (w1 * outH / outW.toFloat()).roundToInt().coerceAtLeast(16)
+                val w2 = 14
+                val h2 = (w2 * outH / outW.toFloat()).roundToInt().coerceAtLeast(10)
+                val step1 = android.graphics.Bitmap.createBitmap(w1, h1, android.graphics.Bitmap.Config.ARGB_8888)
+                val c1 = android.graphics.Canvas(step1)
+                drawBitmapCenterCrop(c1, safeCover, 0f, 0f, w1.toFloat(), h1.toFloat(), 1.25f, filterPaint)
+                val step2 = android.graphics.Bitmap.createScaledBitmap(step1, w2, h2, true)
+                if (step2 !== step1) step1.recycle()
+                canvas.drawBitmap(step2, null, android.graphics.Rect(0, 0, outW, outH), filterPaint)
+                step2.recycle()
+                canvas.drawColor(android.graphics.Color.argb(97, 0, 0, 0))
+            }
+            else -> {
+                val surface = seedColor?.let(::mutedSurface) ?: AtmosphereFallback
+                val topColor = lerp(surface, Color.White, 0.05f)
+                val bottomColor = lerp(surface, Color.Black, 0.24f)
+                val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = android.graphics.LinearGradient(
+                        0f,
+                        0f,
+                        0f,
+                        outH.toFloat(),
+                        intArrayOf(topColor.toArgb(), surface.toArgb(), bottomColor.toArgb()),
+                        floatArrayOf(0f, 0.55f, 1f),
+                        android.graphics.Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), bgPaint)
+                val shadePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = android.graphics.RadialGradient(
+                        outW * 0.68f,
+                        outH * 1.02f,
+                        maxOf(outW, outH).toFloat(),
+                        intArrayOf(android.graphics.Color.argb(51, 0, 0, 0), android.graphics.Color.TRANSPARENT),
+                        floatArrayOf(0f, 1f),
+                        android.graphics.Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), shadePaint)
+            }
+        }
+
+        // 2. Portada en su posicion y tamano reales (sin agrandarla)
+        if (isFullBleed && safeCover != null) {
+            val layerBounds = android.graphics.RectF(0f, 0f, outW.toFloat(), outW.toFloat())
+            val saveCount = canvas.saveLayer(layerBounds, null)
+            drawBitmapCenterCrop(canvas, safeCover, 0f, 0f, outW.toFloat(), outW.toFloat(), 1f, filterPaint)
+            val maskPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+                shader = android.graphics.LinearGradient(
+                    0f,
+                    outW * 0.55f,
+                    0f,
+                    outW.toFloat(),
+                    intArrayOf(android.graphics.Color.BLACK, android.graphics.Color.TRANSPARENT),
+                    floatArrayOf(0f, 1f),
+                    android.graphics.Shader.TileMode.CLAMP,
+                )
+            }
+            canvas.drawRect(layerBounds, maskPaint)
+            canvas.restoreToCount(saveCount)
+        } else {
+            val sx = outW / screenW
+            val sy = outH / screenH
+            val rect = android.graphics.RectF(
+                heroLeftPx * sx,
+                heroTopPx * sy,
+                (heroLeftPx + heroWidthPx) * sx,
+                (heroTopPx + heroHeightPx) * sy,
+            )
+            val radius = (heroRadiusPx * sx).coerceAtLeast(0f)
+            val shadowPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.argb(64, 0, 0, 0)
+                setShadowLayer(18f * sx, 0f, 8f * sx, android.graphics.Color.argb(90, 0, 0, 0))
+            }
+            canvas.drawRoundRect(rect, radius, radius, shadowPaint)
+
+            val clipPath = android.graphics.Path().apply {
+                addRoundRect(rect, radius, radius, android.graphics.Path.Direction.CW)
+            }
+            canvas.save()
+            canvas.clipPath(clipPath)
+            if (safeCover != null) {
+                drawBitmapCenterCrop(canvas, safeCover, rect.left, rect.top, rect.right, rect.bottom, 1f, filterPaint)
+            } else {
+                val placeholderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.argb(24, 255, 255, 255)
+                }
+                canvas.drawRect(rect, placeholderPaint)
+            }
+            canvas.restore()
+        }
+
+        out.asImageBitmap()
+    }.getOrNull()
 }

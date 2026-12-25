@@ -4,6 +4,26 @@ import com.liora.android.data.identification.SongIdentificationRepository
 import com.liora.android.data.model.LyricsAttribution
 import com.liora.android.data.model.LyricsResult
 import com.liora.android.data.model.Song
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Estado de disponibilidad de una fuente para la canción actual. */
+enum class LyricsSourceAvailability {
+    Checking,
+    Available,
+    NoLyrics,
+    Unreachable,
+}
+
+/** Resultado de comprobar si una fuente tiene letra para la canción actual. */
+data class LyricsSourceProbe(
+    val providerId: String,
+    val availability: LyricsSourceAvailability = LyricsSourceAvailability.Checking,
+    val hasWordTiming: Boolean = false,
+)
 
 /**
  * Encadena las fuentes de letras de Liora:
@@ -128,6 +148,113 @@ class LioraLyricsRepository(
     }
 
     /**
+     * Comprueba en paralelo qué fuentes tienen letra real para [song].
+     *
+     * [onProbe] se llama en cuanto cada fuente responde, para que la hoja de
+     * «Fuente de letras» pueda ir marcando las disponibles sin esperar a las
+     * más lentas. Solo se sondean proveedores con repositorio real.
+     */
+    suspend fun probeSources(
+        song: Song,
+        providerIds: List<String>,
+        onProbe: (LyricsSourceProbe) -> Unit,
+    ) {
+        coroutineScope {
+            val identification = async {
+                runCatching { songIdentification.identify(song) }.getOrNull()
+            }
+            for (providerId in providerIds.distinct()) {
+                launch {
+                    val probe = probeSource(song, providerId, identification.await())
+                    onProbe(probe)
+                }
+            }
+        }
+    }
+
+    private suspend fun probeSource(
+        song: Song,
+        providerId: String,
+        identification: com.liora.android.data.identification.SongIdentification?,
+    ): LyricsSourceProbe = try {
+        withTimeoutOrNull(ProbeTimeoutMs) {
+            probeSourceInternal(song, providerId, identification)
+        } ?: LyricsSourceProbe(providerId, LyricsSourceAvailability.Unreachable)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        LyricsSourceProbe(providerId, LyricsSourceAvailability.Unreachable)
+    }
+
+    private suspend fun probeSourceInternal(
+        song: Song,
+        providerId: String,
+        identification: com.liora.android.data.identification.SongIdentification?,
+    ): LyricsSourceProbe {
+        if (providerId == SpicyProviderId) {
+            if (!spicyLyrics.isConfigured) {
+                return LyricsSourceProbe(providerId, LyricsSourceAvailability.NoLyrics)
+            }
+            val directSpotifyId = song.spotifyTrackId?.takeIf(String::isNotBlank)
+            var ident = identification
+            if (directSpotifyId == null && ident?.spotifyTrackIds.isNullOrEmpty()) {
+                ident = runCatching { songIdentification.identify(song, refresh = true) }.getOrNull()
+            }
+            val spotifyIds = buildList {
+                directSpotifyId?.let(::add)
+                ident?.spotifyTrackIds?.let(::addAll)
+            }.distinct()
+            if (spotifyIds.isEmpty()) {
+                return LyricsSourceProbe(providerId, LyricsSourceAvailability.NoLyrics)
+            }
+            var reachable = false
+            for (spotifyId in spotifyIds.take(MaxSpicyAttempts)) {
+                val attempt = spicyLyrics.findLyrics(spotifyId, song.duration)
+                if (attempt.reachable) reachable = true
+                val result = attempt.result
+                if (result != null && result.lines.isNotEmpty()) {
+                    return LyricsSourceProbe(
+                        providerId = providerId,
+                        availability = LyricsSourceAvailability.Available,
+                        hasWordTiming = result.lines.any { it.words.isNotEmpty() },
+                    )
+                }
+            }
+            return LyricsSourceProbe(
+                providerId = providerId,
+                availability = if (reachable) {
+                    LyricsSourceAvailability.NoLyrics
+                } else {
+                    LyricsSourceAvailability.Unreachable
+                },
+            )
+        }
+
+        val chain = chainLyrics
+            ?: return LyricsSourceProbe(providerId, LyricsSourceAvailability.NoLyrics)
+        return try {
+            val attempt = chain.findFromProvider(
+                song = song,
+                providerId = providerId,
+                preferredTrackId = identification?.itunesTrackId,
+            )
+            when {
+                attempt.lines.isNotEmpty() -> LyricsSourceProbe(
+                    providerId = providerId,
+                    availability = LyricsSourceAvailability.Available,
+                    hasWordTiming = attempt.hasWordTiming,
+                )
+                attempt.reachable -> LyricsSourceProbe(providerId, LyricsSourceAvailability.NoLyrics)
+                else -> LyricsSourceProbe(providerId, LyricsSourceAvailability.Unreachable)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            LyricsSourceProbe(providerId, LyricsSourceAvailability.Unreachable)
+        }
+    }
+
+    /**
      * La búsqueda de verdad, sin tocar lo guardado. Devuelve el resultado y si
      * es fiable: solo es fiable si alguna fuente respondió de verdad.
      */
@@ -194,36 +321,31 @@ class LioraLyricsRepository(
             )
         }
 
+        // Automático: se prefiere cualquier resultado con tiempos por palabra
+        // o sílaba (Spicy Syllable, Apple/QQ con palabras) antes que una letra
+        // por línea o estática. Si varias word-by-word existen, gana la primera
+        // según el orden de la cascada; las demás quedan como respaldo.
+        var fallbackResult: LyricsResult? = null
+
         if (spicyLyrics.isConfigured) {
             // ListenBrainz puede devolver varias ediciones de la misma
             // grabación; se prueban unas pocas por si alguna no tiene sync.
             for (spotifyId in spotifyIds.take(MaxSpicyAttempts)) {
                 val attempt = spicyLyrics.findLyrics(spotifyId, song.duration)
                 if (attempt.reachable) confirmed = true
-                attempt.result?.let { return SearchOutcome(it, confirmed) }
+                val result = attempt.result ?: continue
+                if (result.lines.isEmpty()) continue
+                if (result.lines.hasWordTiming()) {
+                    return SearchOutcome(result, confirmed)
+                }
+                if (fallbackResult == null) fallbackResult = result
             }
         }
 
-        val apple = appleMusicLyrics.findLyrics(
-            song = song,
-            preferredTrackId = identification?.itunesTrackId,
-        )
-        if (apple.reachable) confirmed = true
-
-        if (apple.lines.isNotEmpty()) {
-            return SearchOutcome(
-                result = LyricsResult(
-                    lines = apple.lines,
-                    attribution = LyricsAttribution(providerName = "Apple Music"),
-                ),
-                confirmed = confirmed,
-            )
-        }
-
-        // Apple no tenía la letra (o no hubo red): entra la cadena
-        // LRCLIB → KuGou → Megalobiz → Genius, con rescate por sílabas de
-        // QQ Music. La cadena vuelve a probar Apple primero y reutiliza la
-        // caché TTML del disco, así que este segundo paso es barato.
+        // La cadena incluye Apple Music → LRCLIB → KuGou → Megalobiz →
+        // Genius con rescate QQ por sílabas. Apple sin palabras también pasa
+        // por el rescate QQ, y si no hay nada word-by-word se conserva el
+        // primer resultado de la cascada como respaldo.
         val chain = chainLyrics?.findLyrics(
             song = song,
             preferredTrackId = identification?.itunesTrackId,
@@ -231,25 +353,43 @@ class LioraLyricsRepository(
         if (chain != null) {
             if (chain.reachable) confirmed = true
             if (chain.lines.isNotEmpty()) {
-                return SearchOutcome(
-                    result = LyricsResult(
-                        lines = chain.lines,
-                        attribution = LyricsAttribution(
-                            providerName = chain.providerName ?: "LRCLIB",
-                        ),
+                val chainResult = LyricsResult(
+                    lines = chain.lines,
+                    attribution = LyricsAttribution(
+                        providerName = chain.providerName ?: "LRCLIB",
                     ),
-                    confirmed = confirmed,
                 )
+                if (chain.hasWordTiming) {
+                    return SearchOutcome(chainResult, confirmed)
+                }
+                if (fallbackResult == null) fallbackResult = chainResult
+            }
+        } else {
+            val apple = appleMusicLyrics.findLyrics(
+                song = song,
+                preferredTrackId = identification?.itunesTrackId,
+            )
+            if (apple.reachable) confirmed = true
+            if (apple.lines.isNotEmpty()) {
+                val appleResult = LyricsResult(
+                    lines = apple.lines,
+                    attribution = LyricsAttribution(providerName = "Apple Music"),
+                )
+                if (apple.lines.hasWordTiming()) {
+                    return SearchOutcome(appleResult, confirmed)
+                }
+                if (fallbackResult == null) fallbackResult = appleResult
             }
         }
 
+        fallbackResult?.let { return SearchOutcome(it, confirmed) }
         return SearchOutcome(LyricsResult(), confirmed, fromUserSource = forcedProviderId == null)
     }
 
     /**
      * Cascada automática sin Spicy: Apple Music → cadena LRCLIB/KuGou/
-     * Megalobiz/Genius (con rescate QQ). [excludeProviderId] evita repetir
-     * la petición al proveedor ya probado y fallido. Siempre marca
+     * Megalobiz/Genius (con rescate QQ). Excluye el proveedor ya probado y
+     * fallido, prefiere cualquier resultado word-by-word y siempre marca
      * `fromUserSource = false`: si aquí hay letra, vino del fallback.
      */
     private suspend fun searchLyricsWithoutSpicy(
@@ -259,12 +399,27 @@ class LioraLyricsRepository(
         forcedProviderId: String?,
     ): SearchOutcome {
         var reachableConfirmed = confirmed
-        val excluded = forcedProviderId
+        val excluded = setOfNotNull(forcedProviderId)
 
         fun LyricsResult.withProvider(name: String): LyricsResult =
             copy(attribution = LyricsAttribution(providerName = name))
 
-        if (excluded != LyricsRepository.ProviderAppleMusic) {
+        val chain = chainLyrics?.findLyrics(
+            song = song,
+            preferredTrackId = identification?.itunesTrackId,
+            excludeProviderIds = excluded,
+        )
+        if (chain != null) {
+            if (chain.reachable) reachableConfirmed = true
+            if (chain.lines.isNotEmpty()) {
+                return SearchOutcome(
+                    result = LyricsResult(lines = chain.lines)
+                        .withProvider(chain.providerName ?: "LRCLIB"),
+                    confirmed = reachableConfirmed,
+                    fromUserSource = false,
+                )
+            }
+        } else if (LyricsRepository.ProviderAppleMusic !in excluded) {
             val apple = appleMusicLyrics.findLyrics(
                 song = song,
                 preferredTrackId = identification?.itunesTrackId,
@@ -280,29 +435,15 @@ class LioraLyricsRepository(
             }
         }
 
-        val chain = chainLyrics?.findLyrics(
-            song = song,
-            preferredTrackId = identification?.itunesTrackId,
-            excludeProviderId = excluded,
-        )
-        if (chain != null) {
-            if (chain.reachable) reachableConfirmed = true
-            if (chain.lines.isNotEmpty()) {
-                return SearchOutcome(
-                    result = LyricsResult(lines = chain.lines)
-                        .withProvider(chain.providerName ?: "LRCLIB"),
-                    confirmed = reachableConfirmed,
-                    fromUserSource = false,
-                )
-            }
-        }
-
         return SearchOutcome(
             result = LyricsResult(),
             confirmed = reachableConfirmed,
             fromUserSource = false,
         )
     }
+
+    private fun List<com.liora.android.data.model.LyricLine>.hasWordTiming(): Boolean =
+        any { it.words.isNotEmpty() }
 
     /** El resultado de la búsqueda y si se puede dar por bueno. */
     private data class SearchOutcome(
@@ -315,5 +456,7 @@ class LioraLyricsRepository(
 
     private companion object {
         const val MaxSpicyAttempts = 3
+        const val SpicyProviderId = "spicy"
+        const val ProbeTimeoutMs = 20_000L
     }
 }

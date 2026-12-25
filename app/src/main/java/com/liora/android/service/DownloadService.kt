@@ -684,19 +684,29 @@ class DownloadService : Service() {
         lastSaved: DownloadedTrack?,
         lastError: String?,
     ): String = if (job.isCollection) {
+        val collectionName = job.album.trim()
         when {
             completed == 0 && failed == 0 -> "Las canciones ya estaban descargadas"
-            failed == 0 -> buildString {
-                append("$completed ")
-                append(if (completed == 1) "canción descargada" else "canciones descargadas")
-                if (skipped > 0) append(" · $skipped ya estaban")
-            }
             completed == 0 -> lastError ?: "No se pudo descargar ninguna canción"
-            else -> "$completed descargadas · $failed con error"
+            failed == 0 -> {
+                if (collectionName.isNotBlank()) {
+                    val countLabel = if (completed == 1) "Canción descargada" else "Canciones descargadas"
+                    "$completed $countLabel de $collectionName"
+                } else {
+                    if (completed == 1) "1 canción descargada" else "$completed canciones descargadas"
+                }
+            }
+            else -> {
+                if (collectionName.isNotBlank()) {
+                    "$completed Canciones descargadas de $collectionName · $failed con error"
+                } else {
+                    "$completed descargadas · $failed con error"
+                }
+            }
         }
     } else {
-        if (completed > 0 && lastSaved != null) {
-            "Guardado en ${lastSaved.location} (${lastSaved.format?.takeIf { it.isNotBlank() } ?: "audio"})"
+        if (completed > 0) {
+            "Canción descargada"
         } else if (skipped > 0) {
             "La canción ya estaba descargada"
         } else {

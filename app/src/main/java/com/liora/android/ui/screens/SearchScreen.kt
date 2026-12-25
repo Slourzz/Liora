@@ -1,4 +1,6 @@
 package com.liora.android.ui.screens
+import com.liora.android.ui.components.lioraMenuAnchor
+import androidx.compose.ui.geometry.Rect
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
@@ -91,6 +93,7 @@ import androidx.compose.ui.unit.sp
 import com.liora.android.data.downloads.DownloadKind
 import com.liora.android.data.downloads.DownloadedCollection
 import com.liora.android.data.downloads.DownloadedTrack
+import com.liora.android.data.prefs.LioraPrefs
 import com.liora.android.data.downloads.downloadKey
 import com.liora.android.data.downloads.isMarkedDownloaded
 import com.liora.android.data.model.Song
@@ -107,10 +110,13 @@ import com.liora.android.ui.components.LioraIcons
 import com.liora.android.ui.components.LocalHomeArtworkTracker
 import com.liora.android.ui.components.LocalSongRow
 import com.liora.android.ui.components.PlaylistAutoArtwork
+import com.liora.android.ui.components.ProviderArtwork
+import com.liora.android.ui.components.ProviderTrackOptionsSheet
 import com.liora.android.ui.components.QueueSwipeBox
 import com.liora.android.ui.components.SearchSkeleton
 import com.liora.android.ui.components.SmartArtwork
 import com.liora.android.ui.components.TopFadeBlur
+import com.liora.android.ui.components.glassSource
 import com.liora.android.ui.components.lioraGlass
 import com.liora.android.ui.components.lioraGlassTint
 import com.liora.android.ui.components.shimmerWhileWorking
@@ -432,20 +438,22 @@ fun SearchScreen(
 
     val appContext = LocalContext.current
     val historyStore = remember { SearchHistoryStore(appContext) }
-    var query by rememberSaveable { mutableStateOf("") }
+    val initialQuery = remember { "" }
+    var query by rememberSaveable { mutableStateOf(initialQuery) }
     var scope by rememberSaveable {
         mutableStateOf(
             SearchScope.entries.firstOrNull { it.name == historyStore.readScope() }
                 ?: SearchScope.GLOBAL,
         )
     }
-    var showSuggestions by rememberSaveable { mutableStateOf(true) }
+    var showSuggestions by rememberSaveable { mutableStateOf(initialQuery.isEmpty()) }
     fun selectScope(value: SearchScope) {
         if (scope != value) scope = value
         historyStore.writeScope(value.name)
     }
     var addTrack by remember { mutableStateOf<PlaylistTrack?>(null) }
     var selectedProviderOptions by remember { mutableStateOf<ProviderTrack?>(null) }
+    var selectedProviderAnchor by remember { mutableStateOf<Rect?>(null) }
     val artistPage by viewModel.openArtistPage.collectAsState()
     val artistDiscography by viewModel.artistDiscography.collectAsState()
     val overlayStateHolder = rememberSaveableStateHolder()
@@ -632,6 +640,7 @@ fun SearchScreen(
                 ArtistDiscographyScreen(
                     data = selectedArtist,
                     bottomPadding = bottomPadding,
+                    collapseConnection = collapseConnection,
                     liquidGlass = liquidGlass,
                     backdrop = backdrop,
                     hazeState = hazeState,
@@ -642,6 +651,7 @@ fun SearchScreen(
                 ArtistProfileScreen(
                     data = selectedArtist,
                     bottomPadding = bottomPadding,
+                    collapseConnection = collapseConnection,
                     downloading = downloadProgress,
                     downloaded = downloadedKeys,
                     liquidGlass = liquidGlass,
@@ -660,7 +670,11 @@ fun SearchScreen(
         return
     }
 
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    LaunchedEffect(Unit) {
+        if (query.isEmpty()) {
+            focusRequester.requestFocus()
+        }
+    }
 
     LaunchedEffect(needle, scope) {
         if (scope == SearchScope.GLOBAL && needle.length >= 2) {
@@ -776,52 +790,27 @@ fun SearchScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-    ) {
-        Column(
+    Box(modifier = Modifier.fillMaxSize()) {
+        // La fuente Prismal/Haze captura solo el contenido desplazable. El
+        // campo de búsqueda vive fuera de esta capa para refractar sin crear
+        // un ciclo de RenderNode en modo Glass.
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
-        ) {
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PageGutter),
-            ) {
-                SearchField(
-                    query = query,
-                    onQueryChange = {
-                        query = it
-                        showSuggestions = true
-                        if (searchFilter != YoutubeResolver.SearchFilter.ALL) {
-                            viewModel.setSearchFilter(YoutubeResolver.SearchFilter.ALL)
-                        }
-                    },
+                .background(MaterialTheme.colorScheme.background)
+                .glassSource(
                     liquidGlass = liquidGlass,
                     backdrop = backdrop,
                     hazeState = hazeState,
-                    focusRequester = focusRequester,
-                    onSubmit = {
-                        showSuggestions = false
-                        keyboard?.hide()
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(SearchFieldHeight),
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                AccountAvatar(
-                    avatarUrl = accountAvatar,
-                    signedIn = signedIn,
-                    onClick = { viewModel.startYoutubeSignIn() },
-                )
-            }
+                    scrollableState = listState,
+                ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding(),
+            ) {
+                Spacer(modifier = Modifier.height(12.dp + SearchFieldHeight))
 
             AnimatedVisibility(
                 visible = needle.isEmpty(),
@@ -842,7 +831,7 @@ fun SearchScreen(
             }
 
             AnimatedVisibility(
-                visible = scope == SearchScope.GLOBAL && needle.isNotEmpty() && !showSuggestions,
+                visible = scope == SearchScope.GLOBAL && needle.isNotEmpty() && showSuggestions.not(),
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically(),
             ) {
@@ -868,12 +857,6 @@ fun SearchScreen(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-                TopFadeBlur(
-                    hazeState = hazeState,
-                    pageColor = MaterialTheme.colorScheme.background,
-                    alpha = topFadeAlpha,
-                    modifier = Modifier.align(Alignment.TopCenter),
-                )
                 when {
                     uiState !is UiState.Success -> SearchMessage(
                         title = "Todavía no podemos buscar",
@@ -1044,6 +1027,7 @@ fun SearchScreen(
                                                 selectedProviderOptions =
                                                     downloadedTrack.asProviderTrack()
                                             },
+                                            onMoreBounds = { selectedProviderAnchor = it },
                                         )
                                     } else {
                                         BrowseRow(
@@ -1131,6 +1115,7 @@ fun SearchScreen(
                                     onAddToQueue = { viewModel.addProviderTrackToQueue(track) },
                                     onSwipeToLike = { viewModel.likeProviderTrack(track) },
                                     onMore = { selectedProviderOptions = track },
+                                    onMoreBounds = { selectedProviderAnchor = it },
                                     showMore = false,
                                 )
                             }
@@ -1160,6 +1145,7 @@ fun SearchScreen(
                                     onAddToQueue = { viewModel.addProviderTrackToQueue(track) },
                                     onSwipeToLike = { viewModel.likeProviderTrack(track) },
                                     onMore = { selectedProviderOptions = track },
+                                    onMoreBounds = { selectedProviderAnchor = it },
                                     showMore = false,
                                 )
                             }
@@ -1209,6 +1195,7 @@ fun SearchScreen(
                                             onAddToQueue = { viewModel.addProviderTrackToQueue(track) },
                                             onSwipeToLike = { viewModel.likeProviderTrack(track) },
                                             onMore = { selectedProviderOptions = track },
+                                    onMoreBounds = { selectedProviderAnchor = it },
                                         )
                                     }
                                 }
@@ -1304,9 +1291,62 @@ fun SearchScreen(
                 }
             }
         }
+        }
+
+        TopFadeBlur(
+            hazeState = hazeState,
+            pageColor = MaterialTheme.colorScheme.background,
+            alpha = topFadeAlpha,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+        ) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = PageGutter),
+            ) {
+                SearchField(
+                    query = query,
+                    onQueryChange = {
+                        query = it
+                        showSuggestions = true
+                        if (searchFilter != YoutubeResolver.SearchFilter.ALL) {
+                            viewModel.setSearchFilter(YoutubeResolver.SearchFilter.ALL)
+                        }
+                    },
+                    liquidGlass = liquidGlass,
+                    backdrop = backdrop,
+                    hazeState = hazeState,
+                    focusRequester = focusRequester,
+                    onSubmit = {
+                        showSuggestions = false
+                        keyboard?.hide()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(SearchFieldHeight),
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                AccountAvatar(
+                    avatarUrl = accountAvatar,
+                    signedIn = signedIn,
+                    onClick = { viewModel.startYoutubeSignIn() },
+                )
+            }
+        }
 
         val optionsTrack = selectedProviderOptions
         if (optionsTrack != null) {
+            val prefs = remember(appContext) { LioraPrefs(appContext) }
+            val themesEnabled = prefs.themesEnabled
+
             val likedPlaylist = playlists.firstOrNull {
                 it.id == "liora-liked-songs" || it.title.equals("Me gusta", ignoreCase = true)
             }
@@ -1324,7 +1364,7 @@ fun SearchScreen(
                 downloaded = optionsTrack.isMarkedDownloaded(downloadedKeys),
                 downloadProgress = downloadProgress[optionsTrack.downloadKey()],
                 canOpenAlbum = matchingAlbum != null,
-                onDismiss = { selectedProviderOptions = null },
+                onDismiss = { selectedProviderOptions = null; selectedProviderAnchor = null },
                 onOpenAlbum = {
                     selectedProviderOptions = null
                     matchingAlbum?.let {
@@ -1380,6 +1420,11 @@ fun SearchScreen(
                     viewModel.downloadProviderTrack(optionsTrack)
                     selectedProviderOptions = null
                 },
+                backdrop = backdrop,
+                hazeState = hazeState,
+                liquidGlass = liquidGlass,
+                themesEnabled = themesEnabled,
+                anchorBoundsInWindow = selectedProviderAnchor,
             )
         }
 
@@ -1875,10 +1920,12 @@ private fun ProviderRow(
     onClick: () -> Unit,
     onAddToQueue: () -> Unit,
     onMore: () -> Unit,
+    onMoreBounds: ((Rect) -> Unit)? = null,
     modifier: Modifier = Modifier,
     showMore: Boolean = true,
     onSwipeToLike: (() -> Unit)? = null,
 ) {
+    var moreAnchor by remember { mutableStateOf(Rect.Zero) }
     QueueSwipeBox(
         key = title,
         onAddToQueue = onAddToQueue,
@@ -1922,7 +1969,7 @@ private fun ProviderRow(
                 }
             }
             if (showMore) {
-                IconButton(onClick = onMore) {
+                IconButton(onClick = { if (moreAnchor != Rect.Zero) onMoreBounds?.invoke(moreAnchor); onMore() }, modifier = Modifier.lioraMenuAnchor { moreAnchor = it }) {
                     Icon(
                         imageVector = LioraIcons.Default.MoreVert,
                         contentDescription = "Más opciones",
@@ -1935,313 +1982,7 @@ private fun ProviderRow(
     }
 }
 
-/**
- * Menú contextual compartido para las pistas de Búsqueda global.
- * La portada de la pista seleccionada compone el fondo del panel; fuera de
- * la hoja no se aplica scrim ni efecto backdrop.
- */
-@Composable
-private fun ProviderTrackOptionsSheet(
-    track: ProviderTrack,
-    isLiked: Boolean,
-    likeBusy: Boolean,
-    downloaded: Boolean,
-    downloadProgress: Float?,
-    canOpenAlbum: Boolean,
-    onDismiss: () -> Unit,
-    onOpenAlbum: () -> Unit,
-    onOpenArtist: () -> Unit,
-    onAddToQueue: () -> Unit,
-    onPlayNext: () -> Unit,
-    onAddToPlaylist: () -> Unit,
-    onToggleLike: () -> Unit,
-    onDownload: () -> Unit,
-) {
-    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
-    Box(modifier = Modifier.fillMaxSize()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
-                ),
-        )
 
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .heightIn(max = screenHeight * 0.88f)
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { },
-        ) {
-            SmartArtwork(
-                source = track.artworkUrl,
-                iconSize = 48.dp,
-                maxSizePx = 512,
-                modifier = Modifier
-                    .matchParentSize()
-                    .graphicsLayer {
-                        scaleX = 1.22f
-                        scaleY = 1.22f
-                    }
-                    .blur(38.dp),
-            )
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.34f),
-                            0.42f to Color.Black.copy(alpha = 0.70f),
-                            1f to Color.Black.copy(alpha = 0.92f),
-                        ),
-                    ),
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = screenHeight * 0.88f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 26.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(32.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 38.dp, height = 4.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.52f)),
-                    )
-                }
-                Row(
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 17.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    SmartArtwork(
-                        source = track.artworkUrl,
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(11.dp)),
-                        iconSize = 24.dp,
-                        maxSizePx = 192,
-                    )
-                    Spacer(Modifier.width(13.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = track.title,
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = listOf(track.artist, track.album)
-                                .filter { it.isNotBlank() }
-                                .joinToString(" · "),
-                            color = Color.White.copy(alpha = 0.68f),
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    ProviderTrackOptionRow(
-                        iconVector = LioraSettingsTabIcons.LocalMusicFolder.filled,
-                        title = "Ir al álbum",
-                        subtitle = track.album.takeIf { it.isNotBlank() },
-                        enabled = canOpenAlbum,
-                        onClick = onOpenAlbum,
-                    )
-                    ProviderTrackOptionRow(
-                        iconVector = LioraSettingsTabIcons.AccountCircle.filled,
-                        title = "Ir al artista",
-                        subtitle = track.artist,
-                        enabled = track.artist.isNotBlank(),
-                        onClick = onOpenArtist,
-                    )
-                    ProviderTrackOptionsDivider()
-                    ProviderTrackOptionRow(
-                        iconVector = LioraSettingsTabIcons.AutoMix.filled,
-                        title = "Agregar a la cola",
-                        onClick = onAddToQueue,
-                    )
-                    ProviderTrackOptionRow(
-                        iconVector = LioraSettingsTabIcons.LyricsStyle.filled,
-                        title = "Reproducir después",
-                        onClick = onPlayNext,
-                    )
-                    ProviderTrackOptionsDivider()
-                    ProviderTrackOptionRow(
-                        iconVector = LioraSettingsTabIcons.Extensions.filled,
-                        title = "Agregar a playlist",
-                        onClick = onAddToPlaylist,
-                    )
-                    ProviderTrackOptionRow(
-                        iconVector = if (isLiked) LioraUiIcons.HeartFilled else LioraUiIcons.HeartOutline,
-                        title = if (isLiked) "Eliminar de Me gusta" else "Agregar a tus me gusta",
-                        enabled = !likeBusy,
-                        onClick = onToggleLike,
-                    )
-                    ProviderTrackOptionsDivider()
-                    ProviderTrackOptionRow(
-                        iconVector = LioraSettingsTabIcons.Database.filled,
-                        title = when {
-                            downloaded -> "Ya descargada"
-                            downloadProgress != null -> "Descargando canción…"
-                            else -> "Descargar canción"
-                        },
-                        enabled = !downloaded && downloadProgress == null,
-                        onClick = onDownload,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ProviderTrackOptionRow(
-    iconVector: ImageVector? = null,
-    title: String,
-    subtitle: String? = null,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(13.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (iconVector != null) {
-            Icon(
-                imageVector = iconVector,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = if (enabled) 0.94f else 0.34f),
-                modifier = Modifier.size(22.dp),
-            )
-        }
-        Spacer(Modifier.width(17.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                color = Color.White.copy(alpha = if (enabled) 1f else 0.42f),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            subtitle?.takeIf { it.isNotBlank() }?.let {
-                Text(
-                    text = it,
-                    color = Color.White.copy(alpha = if (enabled) 0.60f else 0.28f),
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ProviderTrackOptionsDivider() {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 7.dp)
-            .height(1.dp)
-            .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.20f)),
-    )
-}
-
-/**
- * La portada de una pista de un proveedor.
- *
- * La baja la propia app (no la extensión): el proveedor solo dice de dónde
- * es, y la app se encarga de cogerla y de cachearla.
- */
-@Composable
-internal fun ProviderArtwork(
-    artworkUrl: String?,
-    modifier: Modifier = Modifier,
-    iconSize: Dp = 20.dp,
-    maxSizePx: Int = 256,
-) {
-    val context = LocalContext.current
-    val tracker = LocalHomeArtworkTracker.current
-    var bitmap by remember(artworkUrl, maxSizePx) { mutableStateOf<ImageBitmap?>(null) }
-    var loading by remember(artworkUrl, maxSizePx) {
-        mutableStateOf(!artworkUrl.isNullOrBlank())
-    }
-
-    LaunchedEffect(artworkUrl, maxSizePx, tracker) {
-        val key = artworkUrl
-            ?.takeIf(String::isNotBlank)
-            ?.let { "provider:$it@$maxSizePx" }
-        if (key != null) tracker?.register(key)
-        loading = !artworkUrl.isNullOrBlank()
-        try {
-            bitmap = artworkUrl?.let { url ->
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        ProviderArtworkLoader.load(context, url, maxSizePx)?.asImageBitmap()
-                    }
-                }.getOrNull()
-            }
-        } finally {
-            loading = false
-            if (key != null) tracker?.complete(key)
-        }
-    }
-
-    Box(
-        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest),
-        contentAlignment = Alignment.Center,
-    ) {
-        val image = bitmap
-        when {
-            image != null -> Image(
-                bitmap = image,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-
-            loading -> Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                    .shimmerWhileWorking(durationMs = 1200, baseAlpha = 1f),
-            )
-
-            else -> Icon(
-                imageVector = LioraIcons.Default.MusicNote,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(iconSize),
-            )
-        }
-    }
-}
 
 /** Mensaje centrado para los estados sin lista (pista, sin resultados…). */
 @Composable

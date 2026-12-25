@@ -99,6 +99,7 @@ import com.liora.android.extensions.model.ProviderTrack
 import com.liora.android.ui.components.SmartArtwork
 import com.liora.android.ui.components.backdrop.highlight.Highlight
 import com.liora.android.ui.components.drawLioraGlassMaterial
+import com.liora.android.ui.components.lioraHazeThinStyle
 import com.liora.android.ui.components.rememberSongArtwork
 import com.styropyr0.prismal.PrismalBackdrop
 import dev.chrisbanes.haze.ExperimentalHazeApi
@@ -326,6 +327,7 @@ fun LioraMenuPopover(
     BackHandler(enabled = expanded, onBack = onDismiss)
 
     val palette = remember { GlassMenuPalette() }
+    val hazeStyle = lioraHazeThinStyle()
     val insets = WindowInsets.safeDrawing
     var overlayOffset by remember { mutableStateOf(Offset.Zero) }
 
@@ -386,17 +388,10 @@ fun LioraMenuPopover(
                             Modifier
                                 .hazeBlur(
                                     input = HazeInput.Sources(hazeState),
-                                    style = HazeBlurStyle {
-                                        blurEnabled(true)
-                                        blurRadius(36.dp)
-                                        noiseFactor(0f)
-                                        backgroundColor(Color.Black.copy(alpha = 0.26f))
-                                        colorEffects(emptyList())
-                                    },
+                                    style = hazeStyle,
                                     performanceMode = HazePerformanceMode.Performance,
-                                    expandLayerBounds = false,
                                 )
-                                .background(Color.White.copy(alpha = 0.17f))
+                                .background(palette.slab)
                         },
                     )
                     .border(
@@ -468,10 +463,7 @@ fun LioraMenuPopover(
         layout(width, height) {
             scrimPlaceable.place(0, 0)
             shadowPlate.placeWithLayer(panelX, panelY, layerBlock = growthTransform)
-            panel.placeWithLayer(panelX, panelY) {
-                growthTransform()
-                compositingStrategy = CompositingStrategy.Offscreen
-            }
+            panel.placeWithLayer(panelX, panelY, layerBlock = growthTransform)
         }
     }
 }

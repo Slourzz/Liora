@@ -34,6 +34,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liora.android.ui.icons.LioraUiIcons
+import com.liora.android.ui.icons.LioraTransportIcons
+import com.liora.android.ui.icons.LioraSettingsTabIcons
+import com.liora.android.ui.icons.LioraNavIcons
+import com.liora.android.ui.icons.LioraMenuIcons
+import androidx.compose.ui.graphics.vector.ImageVector
 import com.liora.android.R
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack as AutoMirroredFilledArrowBack
@@ -152,48 +158,48 @@ import androidx.compose.material.icons.rounded.VolumeUp as RoundedVolumeUp
 object LioraIcons {
     object AutoMirrored {
     object Filled {
-        val ArrowBack = Icons.AutoMirrored.Filled.AutoMirroredFilledArrowBack
-        val KeyboardArrowRight = Icons.AutoMirrored.Filled.AutoMirroredFilledKeyboardArrowRight
-        val PlaylistAdd = Icons.AutoMirrored.Filled.AutoMirroredFilledPlaylistAdd
+        val ArrowBack: ImageVector get() = LioraMenuIcons.ArrowBack
+        val KeyboardArrowRight: ImageVector get() = LioraNavIcons.ChevronRight
+        val PlaylistAdd: ImageVector get() = LioraMenuIcons.PlaylistAdd
     }
     object Rounded {
-        val ArrowBack = Icons.AutoMirrored.Rounded.AutoMirroredRoundedArrowBack
+        val ArrowBack: ImageVector get() = LioraMenuIcons.ArrowBack
         val ArrowForwardIos = Icons.AutoMirrored.Rounded.AutoMirroredRoundedArrowForwardIos
         val KeyboardArrowLeft = Icons.AutoMirrored.Rounded.AutoMirroredRoundedKeyboardArrowLeft
         val List = Icons.AutoMirrored.Rounded.AutoMirroredRoundedList
-        val PlaylistAdd = Icons.AutoMirrored.Rounded.AutoMirroredRoundedPlaylistAdd
-        val QueueMusic = Icons.AutoMirrored.Rounded.AutoMirroredRoundedQueueMusic
-        val Sort = Icons.AutoMirrored.Rounded.AutoMirroredRoundedSort
+        val PlaylistAdd: ImageVector get() = LioraMenuIcons.PlaylistAdd
+        val QueueMusic: ImageVector get() = LioraMenuIcons.AddToQueue
+        val Sort: ImageVector get() = LioraMenuIcons.Sort
     }
     }
     object Filled {
-        val AccountCircle = Icons.Filled.FilledAccountCircle
-        val Add = Icons.Filled.FilledAdd
-        val ArrowBack = Icons.Filled.FilledArrowBack
-        val ArrowDownward = Icons.Filled.FilledArrowDownward
+        val AccountCircle: ImageVector get() = LioraSettingsTabIcons.AccountCircle.outline
+        val Add: ImageVector get() = LioraUiIcons.Plus
+        val ArrowBack: ImageVector get() = LioraMenuIcons.ArrowBack
+        val ArrowDownward: ImageVector get() = LioraMenuIcons.ArrowDownward
         val ArrowDropDown = Icons.Filled.FilledArrowDropDown
-        val ArrowUpward = Icons.Filled.FilledArrowUpward
-        val Check = Icons.Filled.FilledCheck
-        val ChevronRight = Icons.Filled.FilledChevronRight
-        val Clear = Icons.Filled.FilledClear
-        val Close = Icons.Filled.FilledClose
-        val DeleteOutline = Icons.Filled.FilledDeleteOutline
-        val Download = Icons.Filled.FilledDownload
-        val Edit = Icons.Filled.FilledEdit
-        val Favorite = Icons.Filled.FilledFavorite
-        val FavoriteBorder = Icons.Filled.FilledFavoriteBorder
-        val GraphicEq = Icons.Filled.FilledGraphicEq
-        val Home = Icons.Filled.FilledHome
-        val LibraryMusic = Icons.Filled.FilledLibraryMusic
-        val MoreVert = Icons.Filled.FilledMoreVert
-        val MusicNote = Icons.Filled.FilledMusicNote
-        val Person = Icons.Filled.FilledPerson
-        val PlayArrow = Icons.Filled.FilledPlayArrow
-        val Refresh = Icons.Filled.FilledRefresh
-        val Search = Icons.Filled.FilledSearch
-        val Settings = Icons.Filled.FilledSettings
-        val Shuffle = Icons.Filled.FilledShuffle
-        val Sort = Icons.Filled.FilledSort
+        val ArrowUpward: ImageVector get() = LioraMenuIcons.ArrowUpward
+        val Check: ImageVector get() = LioraUiIcons.Check
+        val ChevronRight: ImageVector get() = LioraNavIcons.ChevronRight
+        val Clear: ImageVector get() = LioraNavIcons.Close
+        val Close: ImageVector get() = LioraNavIcons.Close
+        val DeleteOutline: ImageVector get() = LioraUiIcons.TrashOutline
+        val Download: ImageVector get() = LioraMenuIcons.Download
+        val Edit: ImageVector get() = LioraMenuIcons.Edit
+        val Favorite: ImageVector get() = LioraUiIcons.HeartFilled
+        val FavoriteBorder: ImageVector get() = LioraUiIcons.HeartOutline
+        val GraphicEq: ImageVector get() = LioraMenuIcons.GraphicEq
+        val Home: ImageVector get() = LioraNavIcons.HomeFilled
+        val LibraryMusic: ImageVector get() = LioraNavIcons.LibraryFilled
+        val MoreVert: ImageVector get() = LioraNavIcons.MoreVertFilled
+        val MusicNote: ImageVector get() = LioraMenuIcons.MusicNote
+        val Person: ImageVector get() = LioraMenuIcons.Person
+        val PlayArrow: ImageVector get() = LioraTransportIcons.Play
+        val Refresh: ImageVector get() = LioraSettingsTabIcons.RefreshMetadata
+        val Search: ImageVector get() = LioraNavIcons.SearchOutline
+        val Settings: ImageVector get() = LioraNavIcons.SettingsOutline
+        val Shuffle: ImageVector get() = LioraTransportIcons.Shuffle
+        val Sort: ImageVector get() = LioraMenuIcons.Sort
     }
     val Default: Filled get() = Filled
     object Outlined {
@@ -205,63 +211,63 @@ object LioraIcons {
         val Settings = Icons.Outlined.OutlinedSettings
     }
     object Rounded {
-        val AccountCircle = Icons.Rounded.RoundedAccountCircle
-        val Add = Icons.Rounded.RoundedAdd
+        val AccountCircle: ImageVector get() = LioraSettingsTabIcons.AccountCircle.outline
+        val Add: ImageVector get() = LioraUiIcons.Plus
         val AddPhotoAlternate = Icons.Rounded.RoundedAddPhotoAlternate
-        val Album = Icons.Rounded.RoundedAlbum
-        val ArrowBack = Icons.Rounded.RoundedArrowBack
-        val ArrowDownward = Icons.Rounded.RoundedArrowDownward
-        val ArrowUpward = Icons.Rounded.RoundedArrowUpward
-        val AutoAwesome = Icons.Rounded.RoundedAutoAwesome
-        val Bedtime = Icons.Rounded.RoundedBedtime
-        val Check = Icons.Rounded.RoundedCheck
+        val Album: ImageVector get() = LioraMenuIcons.Album
+        val ArrowBack: ImageVector get() = LioraMenuIcons.ArrowBack
+        val ArrowDownward: ImageVector get() = LioraMenuIcons.ArrowDownward
+        val ArrowUpward: ImageVector get() = LioraMenuIcons.ArrowUpward
+        val AutoAwesome: ImageVector get() = LioraSettingsTabIcons.DynamicStyle.outline
+        val Bedtime: ImageVector get() = LioraMenuIcons.Bedtime
+        val Check: ImageVector get() = LioraUiIcons.Check
         val CheckCircle = Icons.Rounded.RoundedCheckCircle
-        val ChevronLeft = Icons.Rounded.RoundedChevronLeft
-        val Close = Icons.Rounded.RoundedClose
-        val Delete = Icons.Rounded.RoundedDelete
-        val DeleteOutline = Icons.Rounded.RoundedDeleteOutline
-        val Download = Icons.Rounded.RoundedDownload
+        val ChevronLeft: ImageVector get() = LioraNavIcons.ChevronLeft
+        val Close: ImageVector get() = LioraNavIcons.Close
+        val Delete: ImageVector get() = LioraUiIcons.TrashFilled
+        val DeleteOutline: ImageVector get() = LioraUiIcons.TrashOutline
+        val Download: ImageVector get() = LioraMenuIcons.Download
         val DragHandle = Icons.Rounded.RoundedDragHandle
-        val Edit = Icons.Rounded.RoundedEdit
-        val EditNote = Icons.Rounded.RoundedEditNote
+        val Edit: ImageVector get() = LioraMenuIcons.Edit
+        val EditNote: ImageVector get() = LioraMenuIcons.EditNote
         val ErrorOutline = Icons.Rounded.RoundedErrorOutline
         val ExpandMore = Icons.Rounded.RoundedExpandMore
         val Extension = Icons.Rounded.RoundedExtension
-        val Favorite = Icons.Rounded.RoundedFavorite
-        val FavoriteBorder = Icons.Rounded.RoundedFavoriteBorder
+        val Favorite: ImageVector get() = LioraUiIcons.HeartFilled
+        val FavoriteBorder: ImageVector get() = LioraUiIcons.HeartOutline
         val Folder = Icons.Rounded.RoundedFolder
         val Fullscreen = Icons.Rounded.RoundedFullscreen
         val FullscreenExit = Icons.Rounded.RoundedFullscreenExit
         val Gradient = Icons.Rounded.RoundedGradient
         val GridView = Icons.Rounded.RoundedGridView
         val Image = Icons.Rounded.RoundedImage
-        val Info = Icons.Rounded.RoundedInfo
+        val Info: ImageVector get() = LioraMenuIcons.Info
         val IosShare = Icons.Rounded.RoundedIosShare
         val Language = Icons.Rounded.RoundedLanguage
         val Logout = Icons.Rounded.RoundedLogout
-        val Lyrics = Icons.Rounded.RoundedLyrics
-        val MoreHoriz = Icons.Rounded.RoundedMoreHoriz
-        val MusicNote = Icons.Rounded.RoundedMusicNote
-        val NorthEast = Icons.Rounded.RoundedNorthEast
+        val Lyrics: ImageVector get() = LioraTransportIcons.LyricsBubble
+        val MoreHoriz: ImageVector get() = LioraNavIcons.MoreHorizFilled
+        val MusicNote: ImageVector get() = LioraMenuIcons.MusicNote
+        val NorthEast: ImageVector get() = LioraMenuIcons.NorthEast
         val NorthWest = Icons.Rounded.RoundedNorthWest
-        val OndemandVideo = Icons.Rounded.RoundedOndemandVideo
+        val OndemandVideo: ImageVector get() = LioraMenuIcons.Video
         val OpenInNew = Icons.Rounded.RoundedOpenInNew
-        val Person = Icons.Rounded.RoundedPerson
-        val PlayArrow = Icons.Rounded.RoundedPlayArrow
+        val Person: ImageVector get() = LioraMenuIcons.Person
+        val PlayArrow: ImageVector get() = LioraTransportIcons.Play
         val PlaylistPlay = Icons.Rounded.RoundedPlaylistPlay
-        val QueueMusic = Icons.Rounded.RoundedQueueMusic
-        val QueuePlayNext = Icons.Rounded.RoundedQueuePlayNext
-        val Radio = Icons.Rounded.RoundedRadio
-        val Refresh = Icons.Rounded.RoundedRefresh
+        val QueueMusic: ImageVector get() = LioraMenuIcons.AddToQueue
+        val QueuePlayNext: ImageVector get() = LioraMenuIcons.PlayNext
+        val Radio: ImageVector get() = LioraNavIcons.Radio
+        val Refresh: ImageVector get() = LioraSettingsTabIcons.RefreshMetadata
         val Reorder = Icons.Rounded.RoundedReorder
-        val Schedule = Icons.Rounded.RoundedSchedule
+        val Schedule: ImageVector get() = LioraMenuIcons.Clock
         val SelectAll = Icons.Rounded.RoundedSelectAll
-        val SortByAlpha = Icons.Rounded.RoundedSortByAlpha
-        val Subtitles = Icons.Rounded.RoundedSubtitles
-        val SwapHoriz = Icons.Rounded.RoundedSwapHoriz
+        val SortByAlpha: ImageVector get() = LioraMenuIcons.SortByAlpha
+        val Subtitles: ImageVector get() = LioraMenuIcons.Subtitles
+        val SwapHoriz: ImageVector get() = LioraMenuIcons.SwapHoriz
         val SwitchAccount = Icons.Rounded.RoundedSwitchAccount
         val ThumbUp = Icons.Rounded.RoundedThumbUp
-        val Translate = Icons.Rounded.RoundedTranslate
+        val Translate: ImageVector get() = LioraMenuIcons.Translate
         val Tune = Icons.Rounded.RoundedTune
         val ViewCarousel = Icons.Rounded.RoundedViewCarousel
         val VolumeDown = Icons.Rounded.RoundedVolumeDown

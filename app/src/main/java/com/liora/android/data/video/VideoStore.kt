@@ -49,7 +49,20 @@ class VideoStore(context: Context) {
      * copia a medias) se descarta y se vuelve a bajar. Así la pista no puede
      * cortarse a la mitad por usar un vídeo truncado.
      */
-    fun existing(trackId: String): File? {
+    fun existing(trackId: String): File? = existing(trackId, requireKnownType = false)
+
+    /**
+     * El vídeo guardado que puede usarse tal cual en reproducción.
+     *
+     * Además de estar completo, exige que el tipo de vídeo se conozca y no sea
+     * una pista ATV: los archivos antiguos sin tipo se descartan porque pudieron
+     * guardarse de una carátula estática y volverían a mostrarse como si fueran
+     * el videoclip.
+     */
+    fun existingForPlayback(trackId: String): File? =
+        existing(trackId, requireKnownType = true)
+
+    private fun existing(trackId: String, requireKnownType: Boolean): File? {
         val candidate = file(trackId)
         if (!candidate.isFile || candidate.length() < MinBytes) return null
         val expected = metaFile(candidate)
@@ -58,10 +71,30 @@ class VideoStore(context: Context) {
             ?: -1L
         val complete = expected > 0L && candidate.length() == expected &&
             (!isMp4(candidate) || isCompleteMp4(candidate))
-        if (complete) return candidate
-        Log.w("LioraVideo", "Vídeo incompleto para $trackId; se descarta y se vuelve a bajar")
-        deleteFiles(candidate)
-        return null
+        if (!complete) {
+            Log.w("LioraVideo", "Vídeo incompleto para $trackId; se descarta y se vuelve a bajar")
+            deleteFiles(candidate)
+            return null
+        }
+        val typeMarker = typeFile(candidate)
+        val savedType = if (typeMarker.isFile) {
+            runCatching { typeMarker.readText().trim() }.getOrDefault("").takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        if (MusicVideoTypes.isStaticArtTrack(savedType)) {
+            Log.w("LioraVideo", "Vídeo de carátula estática para $trackId; se descarta")
+            deleteFiles(candidate)
+            return null
+        }
+        // Un archivo sin tipo (o con el tipo en blanco que dejaban las versiones
+        // anteriores) pudo ser una portada estática: no se reutiliza a ciegas.
+        if (requireKnownType && savedType == null) {
+            Log.w("LioraVideo", "Vídeo sin tipo conocido para $trackId; se vuelve a resolver")
+            deleteFiles(candidate)
+            return null
+        }
+        return candidate
     }
 
     /** Suelta el vídeo guardado (se vuelve a bajar cuando haga falta). */
@@ -73,16 +106,26 @@ class VideoStore(context: Context) {
      * Lanza la descarga sin frenar la reproducción. Si esa pista ya se está
      * bajando, la segunda llamada no duplica la petición.
      */
-    fun saveInBackground(trackId: String, url: String, headers: Map<String, String>) {
+    fun saveInBackground(
+        trackId: String,
+        url: String,
+        headers: Map<String, String>,
+        musicVideoType: String? = null,
+    ) {
         if (existing(trackId) != null) return
-        scope.launch { save(trackId, url, headers) }
+        scope.launch { save(trackId, url, headers, musicVideoType) }
     }
 
     /**
      * Descarga completa del stream de vídeo. Si ya hay una descarga en curso
      * para la misma pista, la segunda espera y no duplica la petición.
      */
-    suspend fun save(trackId: String, url: String, headers: Map<String, String>) =
+    suspend fun save(
+        trackId: String,
+        url: String,
+        headers: Map<String, String>,
+        musicVideoType: String? = null,
+    ) =
         withContext(Dispatchers.IO) {
             if (existing(trackId) != null) return@withContext
             val lock = locks.computeIfAbsent(trackId) { Mutex() }
@@ -128,8 +171,11 @@ class VideoStore(context: Context) {
                             target.delete()
                             check(temporary.renameTo(target)) { "No se pudo publicar el vídeo" }
                         }
+                        runCatching {
+                            typeFile(target).writeText(musicVideoType?.trim().orEmpty())
+                        }
                         runCatching { metaFile(target).writeText(written.toString()) }
-                        Log.i("LioraVideo", "Vídeo guardado para $trackId (${written / 1024 / 1024} MB)")
+                        Log.i("LioraVideo", "Vídeo guardado para $trackId (${written / 1024 / 1024} MB, tipo=${musicVideoType ?: "desconocido"})")
                     } finally {
                         connection.disconnect()
                     }
@@ -178,9 +224,12 @@ class VideoStore(context: Context) {
 
     private fun metaFile(video: File): File = File(video.parentFile, "${video.name}.len")
 
+    private fun typeFile(video: File): File = File(video.parentFile, "${video.name}.type")
+
     private fun deleteFiles(video: File) {
         runCatching { video.delete() }
         runCatching { metaFile(video).delete() }
+        runCatching { typeFile(video).delete() }
     }
 
     /** ¿El archivo es un MP4? (los streams VP9 de YouTube llegan en WebM). */

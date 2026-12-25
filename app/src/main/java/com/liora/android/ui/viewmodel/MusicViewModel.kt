@@ -38,6 +38,8 @@ import com.liora.android.data.downloads.keys
 import com.liora.android.data.downloads.localSongKeys
 import com.liora.android.data.downloads.playbackUri
 import com.liora.android.data.lyrics.LioraLyricsRepository
+import com.liora.android.data.lyrics.LyricsSourceAvailability
+import com.liora.android.data.lyrics.LyricsSourceProbe
 import com.liora.android.data.lyrics.LyricsTranslationProgress
 import com.liora.android.data.lyrics.LyricsTranslationRepository
 import com.liora.android.data.model.AudioFolder
@@ -59,6 +61,7 @@ import com.liora.android.data.spotify.SpotifyPlaylistSummary
 import com.liora.android.data.spotify.SpotifyPlaylistTrack
 import com.liora.android.data.prefs.LioraPrefs
 import com.liora.android.data.repository.MediaRepository
+import com.liora.android.data.video.MusicVideoTypes
 import com.liora.android.data.video.VideoModeState
 import com.liora.android.data.video.VideoPlaybackIntent
 import com.liora.android.data.video.VideoTrackPolicy
@@ -93,6 +96,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChangedBy
@@ -273,6 +277,17 @@ private const val SEARCH_OVERALL_TIMEOUT_MS = 20_000L
 /** Lo que se espera entre teclas antes de pedir sugerencias. */
 private const val SUGGEST_DEBOUNCE_MS = 180L
 
+/** Proveedores reales que sondea el selector de fuente (mismos ids que la UI). */
+private val KnownLyricsProviderIds = listOf(
+    "spicy",
+    "apple_music",
+    "qq_music",
+    "kugou",
+    "lrclib",
+    "megalobiz",
+    "genius",
+)
+
 /** ID reservado para el espejo local de «Me gusta» (la lista remota sigue siendo VLLM). */
 private const val LIORA_LIKED_PLAYLIST_ID = "liora-liked-songs"
 
@@ -446,6 +461,7 @@ class MusicViewModel(
                             smartMixBlend = blend,
                         )
                         refreshProgress()
+                        refreshSkipAvailability()
                         delay(32L)
                     }
                 } else {
@@ -460,6 +476,7 @@ class MusicViewModel(
                     }
                     _mixVisualState.value = AutoMixVisualState()
                     refreshProgress()
+                        refreshSkipAvailability()
                 }
             }
         }
@@ -543,6 +560,8 @@ class MusicViewModel(
     private val _animatedArtwork = MutableStateFlow<AnimatedArtwork?>(null)
     val animatedArtwork: StateFlow<AnimatedArtwork?> = _animatedArtwork.asStateFlow()
 
+    val customAnimatedArtworkUrl: StateFlow<String> = MutableStateFlow(prefs.customAnimatedArtworkUrl).asStateFlow()
+
     private var animatedArtworkJob: Job? = null
 
     /** La canción cuya portada animada ya se está buscando o ya se buscó. */
@@ -590,6 +609,18 @@ class MusicViewModel(
      */
     private val _lyricsSourceId = MutableStateFlow(prefs.lyricsSourceId)
     val lyricsSourceId: StateFlow<String?> = _lyricsSourceId.asStateFlow()
+
+    /**
+     * Disponibilidad real de cada fuente de letras para la canción actual.
+     * La hoja de «Fuente de letras» en modo Pixel la usa para marcar las que
+     * no tienen letra y no dejar elegirlas.
+     */
+    private val _lyricsSourceProbes = MutableStateFlow<Map<String, LyricsSourceProbe>>(emptyMap())
+    val lyricsSourceProbes: StateFlow<Map<String, LyricsSourceProbe>> =
+        _lyricsSourceProbes.asStateFlow()
+
+    private var lyricsProbeJob: Job? = null
+    private var lyricsProbeSongId: Long? = null
 
     /** En qué punto está la traducción de la letra actual. */
     private val _lyricsTranslation =
@@ -736,6 +767,10 @@ class MusicViewModel(
                     lyricsVerificationJob?.cancel()
                     lyricsVerificationJob = null
                     lyricsVerificationSongId = null
+                    lyricsProbeJob?.cancel()
+                    lyricsProbeJob = null
+                    lyricsProbeSongId = null
+                    _lyricsSourceProbes.value = emptyMap()
                     _lyricsTranslation.value = LyricsTranslationState.Idle
                     lyricsOriginal = emptyList()
                     lyricsTranslated = emptyList()
@@ -777,6 +812,11 @@ class MusicViewModel(
      * y manda sobre la verificación automática de Spicy.
      */
     fun setLyricsSource(sourceId: String?) {
+        if (sourceId != null &&
+            _lyricsSourceProbes.value[sourceId]?.availability != LyricsSourceAvailability.Available
+        ) {
+            return
+        }
         if (_lyricsSourceId.value == sourceId) return
         _lyricsSourceId.value = sourceId
         prefs.lyricsSourceId = sourceId
@@ -802,6 +842,30 @@ class MusicViewModel(
             _lyricsLoading.value = false
             refreshStoredLyricsCount()
             if (sourceId == null) startLyricsVerification(song)
+        }
+    }
+
+    /**
+     * Sondea en paralelo las fuentes de letras para la canción actual. Se
+     * llama al abrir el selector de fuente en modo Pixel; cada resultado
+     * actualiza su fila en cuanto llega.
+     */
+    fun refreshLyricsSourceAvailability() {
+        val song = _currentSong.value ?: return
+        if (lyricsProbeSongId == song.id && lyricsProbeJob?.isActive == true) return
+        lyricsProbeJob?.cancel()
+        lyricsProbeSongId = song.id
+        _lyricsSourceProbes.value = KnownLyricsProviderIds.associateWith { providerId ->
+            LyricsSourceProbe(providerId, LyricsSourceAvailability.Checking)
+        }
+        lyricsProbeJob = viewModelScope.launch {
+            lyricsRepository.probeSources(song, KnownLyricsProviderIds) { probe ->
+                if (_currentSong.value?.id == song.id) {
+                    _lyricsSourceProbes.update { current ->
+                        current + (probe.providerId to probe)
+                    }
+                }
+            }
         }
     }
 
@@ -941,8 +1005,18 @@ class MusicViewModel(
      */
     suspend fun resolveAnimatedArtworkFor(song: Song): AnimatedArtwork? {
         return runCatching {
+            val customUrl = prefs.customAnimatedArtworkUrl.trim()
+            if (customUrl.isNotBlank()) {
+                return@runCatching AnimatedArtwork(url = customUrl, providerId = "custom-url")
+            }
             extensions.animatedArtwork(song.title, song.artist, song.album)
         }.getOrNull()
+    }
+
+    fun setCustomAnimatedArtworkUrl(url: String) {
+        prefs.customAnimatedArtworkUrl = url
+        (customAnimatedArtworkUrl as? MutableStateFlow)?.value = url
+        refreshAnimatedArtwork()
     }
 
     fun refreshAnimatedArtwork() {
@@ -1155,6 +1229,9 @@ class MusicViewModel(
             if (_lyricsTranslation.value is LyricsTranslationState.Translating) return@launch
 
             val current = lyricsBySong[song.id] ?: return@launch
+            val currentHasWordTiming = current.lines.any { it.words.isNotEmpty() }
+            val candidateHasWordTiming = candidate.lines.any { it.words.isNotEmpty() }
+            if (currentHasWordTiming && !candidateHasWordTiming) return@launch
             if (!isNewerLyrics(current, candidate)) return@launch
 
             publishLyrics(song, candidate)
@@ -1244,17 +1321,39 @@ class MusicViewModel(
     private var trackedYoutubeVideoId: String? = null
     private var trackedYoutubeSessionKey: String? = null
 
-    /** Evita reintentar audio en bucle si el vídeo y su audio fallan. */
-    private var videoFallbackTrackId: String? = null
+    /** Candidato de vídeo que se está reproduciendo para la pista actual. */
+    private var activeVideoCandidateId: String? = null
 
-    /** Pista original que sonaba antes de cambiar al videoclip. */
-    private var videoAudioFallbackTrack: ProviderTrack? = null
+    /** Pista original para la que se lanzó la última búsqueda de vídeo. */
+    private var videoLookupTrackId: String? = null
 
-    /** ID del videoclip al que se cambió, para saber si seguimos en él. */
-    private var videoSwitchedTrackId: String? = null
+    /** Último MediaItem real visto en `onMediaItemTransition`. */
+    private var lastTransitionMediaId: String? = null
 
-    /** Videoclip para el que ya se intentó una resolución nueva tras un 403. */
-    private var videoFreshRetryTrackId: String? = null
+    /** Candidato de vídeo para el que ya se intentó una URL nueva tras un 403. */
+    private var videoFreshRetryCandidateId: String? = null
+    private var videoFreshRetryCount: Int = 0
+    private var failedVideoTrackId: String? = null
+    private val failedVideoCandidateIds = mutableSetOf<String>()
+
+    private fun isForbiddenPlaybackError(error: androidx.media3.common.PlaybackException): Boolean {
+        var cause: Throwable? = error.cause
+        var depth = 0
+        while (cause != null && depth < 6) {
+            if (cause is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException &&
+                cause.responseCode == 403
+            ) {
+                return true
+            }
+            if (cause.message?.contains("403") == true) return true
+            cause = cause.cause
+            depth++
+        }
+        return error.message?.contains("403") == true
+    }
+
+    /** Candidato cuyo fallo ya se procesó (evita duplicar PlayerError + broadcast). */
+    private var handledVideoFailureCandidateId: String? = null
     private var trackedYoutubeCpn: String? = null
     private var trackedYoutubeLastReportedPositionMs: Long = 0L
     private var youtubePlaybackStartSent = false
@@ -1373,6 +1472,8 @@ class MusicViewModel(
     /** Modo de repetición del reproductor (Player.REPEAT_MODE_*). */
     private val _repeatMode = MutableStateFlow(Player.REPEAT_MODE_OFF)
     val repeatMode: StateFlow<Int> = _repeatMode.asStateFlow()
+    private val _canSkipNext = MutableStateFlow(false)
+    val canSkipNext: StateFlow<Boolean> = _canSkipNext.asStateFlow()
 
     private var progressJob: Job? = null
 
@@ -1585,6 +1686,7 @@ class MusicViewModel(
     }
 
     private var consecutivePlaybackErrors = 0
+    private var audioFreshRetryTrackId: String? = null
     fun initializeMediaController(context: Context) {
         if (controllerFuture != null) return
 
@@ -1607,12 +1709,14 @@ class MusicViewModel(
                     _isPlaying.value = playing || _mixVisualState.value.active
                     if (playing) {
                         consecutivePlaybackErrors = 0
+                        audioFreshRetryTrackId = null
                         startYoutubePlaybackTracking()
                     } else {
                         finishYoutubePlaybackTracking()
                     }
                     savePlaybackState()
                     refreshProgress()
+                        refreshSkipAvailability()
                 }
 
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -1638,23 +1742,17 @@ class MusicViewModel(
                         finishYoutubePlaybackTracking()
                         return
                     }
-                    if (videoFallbackTrackId != null &&
-                        mediaItem.mediaId != videoFallbackTrackId
-                    ) {
-                        videoFallbackTrackId = null
-                    }
-                    // Si se sale del videoclip al que se cambió, la reserva del
-                    // audio original ya no sirve para volver.
-                    if (videoSwitchedTrackId != null &&
-                        mediaItem.mediaId != videoSwitchedTrackId
-                    ) {
-                        videoAudioFallbackTrack = null
-                        videoSwitchedTrackId = null
-                    }
-                    if (videoFreshRetryTrackId != null &&
-                        mediaItem.mediaId != videoFreshRetryTrackId
-                    ) {
-                        videoFreshRetryTrackId = null
+                    val trackChanged = mediaItem.mediaId != lastTransitionMediaId
+                    if (trackChanged) {
+                        lastTransitionMediaId = mediaItem.mediaId
+                        videoFreshRetryCandidateId = null
+                        videoFreshRetryCount = 0
+                        handledVideoFailureCandidateId = null
+                        activeVideoCandidateId = null
+                        videoLookupTrackId = null
+                        pendingVideoSeekTrackId = null
+                        // Una búsqueda en vuelo pertenecía a la pista anterior.
+                        cancelVideoSearch()
                     }
                     finishYoutubePlaybackTracking()
                     trackedYoutubeVideoId = null
@@ -1684,11 +1782,28 @@ class MusicViewModel(
                         )
                     }
                     refreshProgress()
+                        refreshSkipAvailability()
                     suppressYoutubePrefetch = true
                     refreshNeighbors()
                     suppressYoutubePrefetch = false
                     reconcileYoutubePrefetch(controller, allowPrefetch = false)
                     savePlaybackState()
+                    if (trackChanged && videoRequested &&
+                        _providerTrack.value?.providerId == "ytmusic"
+                    ) {
+                        // El modo vídeo sigue activo al cambiar de canción: se
+                        // busca el videoclip real de la nueva pista en vez de
+                        // reproducir su pista de catálogo (a menudo carátula ATV).
+                        Log.i(
+                            "LioraTraduce",
+                            "onMediaItemTransition: modo vídeo activo, buscando videoclip de " +
+                                    "${_providerTrack.value?.id}",
+                        )
+                        startVideoLookupForCurrentTrack(
+                            auto = true,
+                            reason = "nueva pista en modo vídeo",
+                        )
+                    }
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
@@ -1701,9 +1816,11 @@ class MusicViewModel(
                     // última pista de toda la lista (cuando Repeat All está apagado).
                     if (playbackState == Player.STATE_ENDED) {
                         finishYoutubePlaybackTracking()
-                        _isPlaying.value = false
-                        _playWhenReady.value = false
+                        val keepMixPlaying = _mixVisualState.value.active
+                        _isPlaying.value = keepMixPlaying
+                        _playWhenReady.value = keepMixPlaying
                         refreshProgress()
+                        refreshSkipAvailability()
                         savePlaybackState()
                     }
                 }
@@ -1715,18 +1832,49 @@ class MusicViewModel(
                     // canción descargada el estado llegó a ponerse en AudioOnly,
                     // y entonces la UI se quedaba sin superficie aunque el audio
                     // del vídeo sí sonara. Si hay pista visual, se muestra.
-                    val hasVideo = tracks.groups.any { group ->
-                        group.type == C.TRACK_TYPE_VIDEO &&
-                                (0 until group.length).any { index ->
-                                    group.isTrackSupported(index) && group.isTrackSelected(index)
-                                }
+                    var selectedVideoFormat: androidx.media3.common.Format? = null
+                    for (group in tracks.groups) {
+                        if (group.type != C.TRACK_TYPE_VIDEO) continue
+                        for (index in 0 until group.length) {
+                            if (group.isTrackSupported(index) && group.isTrackSelected(index)) {
+                                selectedVideoFormat = group.getTrackFormat(index)
+                                break
+                            }
+                        }
+                        if (selectedVideoFormat != null) break
                     }
+                    val hasVideo = selectedVideoFormat != null
+                    val frameRate = selectedVideoFormat?.frameRate ?: 0f
                     Log.i(
                         "LioraTraduce",
                         "onTracksChanged grupos=${tracks.groups.size} videoSoportado=$hasVideo " +
-                                "estado=${_videoModeState.value}",
+                                "fps=$frameRate estado=${_videoModeState.value}",
                     )
                     if (videoRequested && hasVideo) {
+                        // Una pista ATV puede llegar sin `musicVideoType` y
+                        // decodificarse como portada fija a ~1 fps. Se descarta
+                        // igual que si YouTube la declarase ATV y se prueba el
+                        // siguiente candidato real.
+                        if (MusicVideoTypes.isStaticArtFrameRate(frameRate)) {
+                            val candidateId = activeVideoCandidateId
+                                ?: videoCandidateIdOf(controller.currentMediaItem)
+                            Log.i(
+                                "LioraTraduce",
+                                "onTracksChanged: vídeo estático detectado id=$candidateId fps=$frameRate",
+                            )
+                            if (candidateId != null) {
+                                handleStaticVideoCandidate(candidateId, frameRate)
+                            } else {
+                                activeVideoCandidateId = null
+                                if (_videoModeState.value is VideoModeState.Active) {
+                                    setVideoState(
+                                        VideoModeState.AudioOnly,
+                                        "vídeo estático sin candidato identificable",
+                                    )
+                                }
+                            }
+                            return
+                        }
                         setVideoState(VideoModeState.Active, "ExoPlayer ya tiene pista de vídeo")
                         applyPendingVideoSeek(controller)
                     } else if (videoRequested &&
@@ -1740,36 +1888,95 @@ class MusicViewModel(
                 override fun onPlayerError(error: PlaybackException) {
                     Log.w("LioraExt", "Error de reproducción en cola: ${error.message}")
                     // En modo vídeo un fallo del stream visual no debe saltar la
-                    // canción: primero se prueba una resolución nueva (las URLs
-                    // de googlevideo pueden empezar a dar 403 en su nodo) y,
-                    // si tampoco hay vídeo, se vuelve al audio original.
+                    // canción: primero se prueba una resolución nueva del
+                    // candidato actual y, si tampoco hay vídeo, se prueba otro
+                    // candidato o se vuelve al audio original de la pista.
                     val track = _providerTrack.value
+                    val currentItem = controller.currentMediaItem
+                    val candidateId = activeVideoCandidateId ?: videoCandidateIdOf(currentItem)
                     val videoUnavailable = PlaybackService.isVideoUnavailableError(error)
-                    if (videoRequested && track?.providerId == "ytmusic" &&
-                        !videoUnavailable &&
-                        videoFreshRetryTrackId != track.id
-                    ) {
-                        videoFreshRetryTrackId = track.id
-                        Log.i("LioraTraduce", "onPlayerError: reintentando vídeo con URL nueva")
-                        // Un vídeo guardado a medias o dañado se suelta antes
-                        // de reintentar: la próxima resolución lo vuelve a bajar.
-                        (appContext as? LioraApplication)?.videoStore?.delete(track.id)
-                        extensions.providers.invalidateYoutubeVideo(track.id)
-                        if (reloadCurrentTrackStreamForVideoMode()) return
-                    }
-                    if (videoRequested && track?.providerId == "ytmusic" &&
-                        videoFallbackTrackId != track.id
-                    ) {
-                        videoFallbackTrackId = track.id
-                        VideoPlaybackIntent.suppress(track.id)
-                        setVideoState(VideoModeState.AudioOnly, "error de reproducción con vídeo")
-                        if (restoreAudioTrackAfterVideo() ||
-                            reloadCurrentTrackStreamForVideoMode()
-                        ) {
-                            _downloadMessage.value =
-                                "Este tema no tiene vídeo disponible; se sigue en audio"
+                    val videoModeError = videoRequested &&
+                            track?.providerId == "ytmusic" &&
+                            (candidateId != null || videoUnavailable)
+                    if (videoModeError) {
+                        if (candidateId == null) {
+                            Log.i(
+                                "LioraTraduce",
+                                "onPlayerError: error de vídeo ya gestionado por el servicio; se ignora",
+                            )
                             return
                         }
+                        if (handledVideoFailureCandidateId == candidateId) {
+                            Log.i(
+                                "LioraTraduce",
+                                "onPlayerError: candidato $candidateId ya gestionado; se ignora",
+                            )
+                            return
+                        }
+                        val maxFreshRetries = if (isForbiddenPlaybackError(error)) 1 else 2
+                        val canRetryFreshVideo = !videoUnavailable &&
+                                (videoFreshRetryCandidateId != candidateId || videoFreshRetryCount < maxFreshRetries)
+                        if (canRetryFreshVideo) {
+                            if (videoFreshRetryCandidateId != candidateId) {
+                                videoFreshRetryCandidateId = candidateId
+                                videoFreshRetryCount = 1
+                            } else {
+                                videoFreshRetryCount++
+                            }
+                            Log.i(
+                                "LioraTraduce",
+                                "onPlayerError: reintentando vídeo con URL nueva ($candidateId, intento $videoFreshRetryCount/2)",
+                            )
+                            // Un vídeo guardado a medias o dañado se suelta antes
+                            // de reintentar: la próxima resolución lo vuelve a bajar.
+                            runCatching {
+                                (appContext as? LioraApplication)?.videoStore?.delete(candidateId)
+                            }
+                            reinvalidateVideoCandidate(candidateId)
+                            setVideoState(
+                                VideoModeState.Loading,
+                                "reintento de vídeo con URL nueva",
+                            )
+                            if (rebuildCurrentTimeline(videoCandidateId = candidateId)) return
+                        }
+                        handledVideoFailureCandidateId = candidateId
+                        activeVideoCandidateId = null
+                        VideoPlaybackIntent.suppress(candidateId)
+                        runCatching {
+                            (appContext as? LioraApplication)?.videoStore?.delete(candidateId)
+                        }
+                        reinvalidateVideoCandidate(candidateId)
+                        val failedTrackId = track?.id
+                        if (failedTrackId != null) {
+                            if (failedVideoTrackId != failedTrackId) {
+                                failedVideoTrackId = failedTrackId
+                                failedVideoCandidateIds.clear()
+                            }
+                            failedVideoCandidateIds.add(candidateId)
+                            if (failedVideoCandidateIds.size >= 2) {
+                                Log.w(
+                                    "LioraTraduce",
+                                    "onPlayerError: ${failedVideoCandidateIds.size} candidatos de video fallaron para $failedTrackId; se vuelve a audio",
+                                )
+                                setVideoState(VideoModeState.AudioOnly, "limite de candidatos de video fallidos")
+                                rebuildCurrentTimeline()
+                                return
+                            }
+                        }
+                        Log.w(
+                            "LioraTraduce",
+                            "onPlayerError: candidato $candidateId descartado; se busca otro vídeo",
+                        )
+                        if (!videoRequested) {
+                            setVideoState(VideoModeState.AudioOnly, "fallo de vídeo con modo apagado")
+                            return
+                        }
+                        startVideoLookupForCurrentTrack(
+                            auto = true,
+                            reason = "fallo del candidato $candidateId",
+                            ignoreTrackSuppression = true,
+                        )
+                        return
                     }
                     if (!_isOnline.value) {
                         _isPlaying.value = false
@@ -1777,6 +1984,14 @@ class MusicViewModel(
                         _downloadMessage.value =
                             "Sin conexión para reproducir pistas no descargadas"
                         return
+                    }
+                    if (track?.providerId == "ytmusic" &&
+                        audioFreshRetryTrackId != track.id
+                    ) {
+                        audioFreshRetryTrackId = track.id
+                        Log.i("LioraExt", "onPlayerError: invalidando caché y reintentando audio con URL nueva para ${track.id}")
+                        extensions.providers.invalidateYoutubeAudio(track.id)
+                        if (rebuildCurrentTimeline()) return
                     }
                     consecutivePlaybackErrors++
                     if (consecutivePlaybackErrors >= 3) {
@@ -1811,10 +2026,12 @@ class MusicViewModel(
                 override fun onRepeatModeChanged(repeatMode: Int) {
                     if (!playingUserQueueEntry && userQueue.isEmpty()) {
                         _repeatMode.value = repeatMode
+                        refreshSkipAvailability()
                     }
                 }
             })
             _repeatMode.value = controller.repeatMode
+            refreshSkipAvailability()
             _playWhenReady.value = controller.playWhenReady
             _isPlaying.value = controller.isPlaying
             adoptRunningSession()
@@ -1827,6 +2044,7 @@ class MusicViewModel(
                 songOf(liveItem)?.let(::publishSong)
             }
             refreshProgress()
+                        refreshSkipAvailability()
             refreshNeighbors()
             startProgressTicker()
             restorePlaybackIfPossible()
@@ -2871,7 +3089,9 @@ class MusicViewModel(
         // Al buscar un videoclip no se debe sustituir por una descarga local
         // con el mismo título: se perdería justamente el vídeo pedido.
         val localUri = if (forceRemote) null else localUriFor(track)
-        if (!forceRemote && localUri == null && providerQueue.isEmpty() && userQueue.isEmpty()) {
+        if (!forceRemote && !videoRequested && localUri == null &&
+            providerQueue.isEmpty() && userQueue.isEmpty()
+        ) {
             val localSong = allSongs.firstOrNull { song ->
                 song.title.equals(track.title, ignoreCase = true) &&
                         song.artist.equals(track.artist, ignoreCase = true)
@@ -2884,7 +3104,11 @@ class MusicViewModel(
         }
         // Un archivo descargado no tiene stream de vídeo. Sin esto, el menú
         // seguía diciendo "Ver versión en audio" y el vídeo nunca llegaba.
-        if (localUri != null) abandonVideoForLocalPlayback()
+        // En modo vídeo sobre YouTube Music la pista se resuelve remota para
+        // buscar su videoclip, aunque exista una copia descargada.
+        if (localUri != null && !(videoRequested && track.providerId == "ytmusic")) {
+            abandonVideoForLocalPlayback()
+        }
 
         val song = track.asSong().copy(contentUri = localUri?.let(Uri::parse) ?: Uri.EMPTY)
         ensureQueueForProvider(song)
@@ -3233,9 +3457,10 @@ class MusicViewModel(
     /**
      * Alterna entre la versión en vídeo y el audio.
      *
-     * Al pedir vídeo se busca la versión del tema en YouTube y se reproduce
-     * con su pista visual; al volver se resuelve el mismo tema solo como audio,
-     * sin mover la posición.
+     * Al pedir vídeo se busca el videoclip real en YouTube, se prueban los
+     * candidatos y solo se reproduce el primero que tenga stream visual de
+     * verdad (nunca una pista ATV de carátula estática). Al volver se
+     * resuelve el mismo tema solo como audio, sin mover la posición.
      */
     fun toggleVideoVersion() {
         // La opción sigue al estado visible: "audio" solo si el vídeo está
@@ -3246,139 +3471,325 @@ class MusicViewModel(
             setVideoMode(false)
             return
         }
-        val song = _currentSong.value ?: return
+        val track = providerTrackFor(mediaController?.currentMediaItem) ?: _providerTrack.value
+        if (track == null || track.providerId != "ytmusic") {
+            _downloadMessage.value = "Solo YouTube Music tiene versión en vídeo"
+            return
+        }
+        cancelVideoSearch()
         // La intención es global desde este momento: cualquier pista de la
         // cola que se reproduzca después también pedirá su vídeo.
         VideoPlaybackIntent.clearSuppressions()
         VideoPlaybackIntent.enable()
-        videoFallbackTrackId = null
-        videoFreshRetryTrackId = null
-        _videoModeState.value = VideoModeState.Loading
-        val audioSong = _currentSong.value
-        val audioTrack = _providerTrack.value
-        viewModelScope.launch {
-            _downloadMessage.value = "Buscando versión en vídeo..."
-            // Solo se descarta el recuerdo de un fallo anterior. Si ya hay una
-            // resolución de vídeo válida en caché se reutiliza al instante en
-            // vez de repetir toda la extracción.
-            audioTrack?.id?.takeIf { it.isNotBlank() }?.let {
-                extensions.youtube.invalidateVideoUnavailable(it)
-            }
-            Log.i("LioraTraduce", "toggleVideoVersion: '${song.title}' de '${song.artist}'")
-            val maxHeight = VideoTrackPolicy.limitsFor(appContext).maxHeight
-            val probeTimeoutMs = 35_000L
-            // Se prueban los candidatos en orden y solo se cambia de pista si
-            // alguno entrega un stream visual de verdad. Antes se cambiaba al
-            // primer resultado aunque no tuviera vídeo, y el reproductor acababa
-            // sonando el audio del videoclip sin imagen.
-            val videoTrack = withContext(Dispatchers.IO) {
-                val resolver = extensions.youtube
-                val providers = extensions.providers
-                val currentId = audioTrack?.id?.takeIf { it.isNotBlank() }
+        clearVideoLookupState()
+        checkAndShowVideoExperimentalWarning()
+        Log.i("LioraTraduce", "toggleVideoVersion: '${track.title}' de '${track.artist}'")
+        startVideoLookupForCurrentTrack(auto = false, reason = "búsqueda manual de vídeo")
+    }
 
-                suspend fun probe(candidateId: String): Boolean {
-                    if (VideoPlaybackIntent.isSuppressed(candidateId)) return false
-                    resolver.invalidateVideoUnavailable(candidateId)
-                    val streams = withTimeoutOrNull(probeTimeoutMs) {
-                        providers.youtubePlaybackStreams(
-                            trackId = candidateId,
-                            preferVideo = true,
-                            maxVideoHeight = maxHeight,
-                            videoOnlyProbe = true,
-                        )
-                    }
-                    val video = streams?.video
-                    return video != null && !video.isExpired()
-                }
+    private fun checkAndShowVideoExperimentalWarning() {
+        if (!prefs.videoExperimentalWarned) {
+            prefs.videoExperimentalWarned = true
+            _downloadMessage.value = "La función de reproducir vídeos aún es experimental, por lo que puede tener fallos. Desactívala si el vídeo no se reproduce correctamente."
+        }
+    }
 
-                // Atajo: si el vídeo de la pista actual ya está guardado en el
-                // teléfono, no hace falta resolver ni buscar nada; la recarga
-                // solo pedirá el audio.
-                val storedVideo = currentId?.let { id ->
-                    runCatching {
-                        (appContext as LioraApplication).videoStore.existing(id)
-                    }.getOrNull()
-                }
-                if (storedVideo != null) {
-                    Log.i("LioraTraduce", "toggleVideoVersion: vídeo local para $currentId")
-                    return@withContext null
-                }
+    private data class VideoVersionLookup(
+        val candidateId: String? = null,
+        val label: String? = null,
+    )
 
-                // La propia pista primero: suele ser el upload oficial y evita
-                // la búsqueda completa cuando ya trae pista visual.
-                if (currentId != null && probe(currentId)) {
-                    Log.i("LioraTraduce", "toggleVideoVersion: la pista actual tiene vídeo")
-                    return@withContext null
-                }
+    /** Devuelve el candidato de vídeo que marca la URI actual, o null si es audio. */
+    private fun videoCandidateIdOf(mediaItem: MediaItem?): String? {
+        val uri = mediaItem?.localConfiguration?.uri ?: return null
+        if (uri.scheme != PlaybackService.RESOLVE_SCHEME ||
+            uri.host != PlaybackService.RESOLVE_HOST
+        ) return null
+        if (uri.getQueryParameter("video") != "1") return null
+        return uri.pathSegments.getOrNull(1)?.takeIf { it.isNotBlank() }
+    }
 
-                val candidates = resolver.resolveVideoCandidates(
-                    song.title,
-                    song.artist,
-                    limit = 5,
-                )
-                var picked: ProviderTrack? = null
-                // Secuencial y respetando la relevancia: el resolvedor de
-                // YouTube serializa las extracciones con un mutex, así que
-                // sondear en paralelo solo hace que las demás esperen y
-                // venzan por timeout mientras la primera sigue extrayendo.
-                for (candidate in candidates) {
-                    if (probe(candidate.id)) {
-                        picked = candidate
-                        break
-                    }
-                }
-                picked
-            }
-            if (!videoRequested) {
-                // El usuario volvió a audio mientras se buscaba.
-                _downloadMessage.value = null
-                return@launch
-            }
+    private fun clearVideoLookupState() {
+        activeVideoCandidateId = null
+        videoLookupTrackId = null
+        videoFreshRetryCandidateId = null
+        videoFreshRetryCount = 0
+        handledVideoFailureCandidateId = null
+        pendingVideoSeekTrackId = null
+    }
+
+    private fun reinvalidateVideoCandidate(candidateId: String) {
+        runCatching { extensions.providers.invalidateYoutubeVideo(candidateId) }
+    }
+
+    /**
+     * Busca y reproduce el videoclip real de la pista actual, sea porque el
+     * usuario lo pidió o porque la cola avanzó en modo vídeo.
+     *
+     * Nunca sustituye la cola: solo cambia la URI resuelta del elemento actual
+     * (mismo `mediaId` y metadatos del tema) para apuntar al candidato elegido
+     * con `video=1`. Mientras busca o si no encuentra ninguno, la pista original
+     * sigue sonando en audio.
+     */
+    private fun startVideoLookupForCurrentTrack(
+        auto: Boolean,
+        reason: String,
+        ignoreTrackSuppression: Boolean = false,
+    ) {
+        if (!videoRequested) return
+        val controller = mediaController
+        val currentItem = controller?.currentMediaItem
+        val track = providerTrackFor(currentItem) ?: _providerTrack.value
+        if (track == null || track.providerId != "ytmusic" || track.id.isBlank()) {
+            setVideoState(VideoModeState.AudioOnly, "la pista actual no es de YouTube Music")
+            return
+        }
+        val currentCandidate = activeVideoCandidateId ?: videoCandidateIdOf(currentItem)
+        if (videoSearchJob?.isActive == true &&
+            videoLookupTrackId == track.id &&
+            currentCandidate == null
+        ) {
+            Log.i("LioraTraduce", "startVideoLookup: ya hay búsqueda activa para ${track.id}")
+            return
+        }
+        // En un cambio de pista, si ya se agotaron sus candidatos antes, no
+        // repetir la búsqueda automáticamente; el modo global sigue activo
+        // para la siguiente canción y una pulsación manual reintenta.
+        if (auto && !ignoreTrackSuppression && currentCandidate == null &&
+            VideoPlaybackIntent.isSuppressed(track.id)
+        ) {
             Log.i(
                 "LioraTraduce",
-                "toggleVideoVersion resultado: ${videoTrack?.title} (${videoTrack?.id})"
+                "startVideoLookup: ${track.id} ya sin vídeo conocido ($reason)",
             )
-            when {
-                videoTrack != null -> {
-                    _downloadMessage.value = null
-                    // El vídeo puede ser otro upload (título y carátula
-                    // distintos). La ficha visible sigue siendo la del tema
-                    // que sonaba: al volver a audio debe verse su portada, no
-                    // la miniatura del videoclip.
-                    val audioArtwork = audioSong
-                        ?.albumArtUri
-                        ?.takeIf { it != Uri.EMPTY }
-                        ?.toString()
-                        ?.takeIf { it.isNotBlank() }
-                        ?: audioTrack?.artworkUrl?.takeIf { it.isNotBlank() }
-                    val playbackTrack = videoTrack.copy(
-                        title = audioSong?.title?.takeIf { it.isNotBlank() }
-                            ?: videoTrack.title,
-                        artist = audioSong?.artist?.takeIf { it.isNotBlank() }
-                            ?: videoTrack.artist,
-                        album = audioSong?.album?.takeIf { it.isNotBlank() }
-                            ?: videoTrack.album,
-                        artworkUrl = audioArtwork ?: videoTrack.artworkUrl,
+            videoLookupTrackId = null
+            setVideoState(VideoModeState.AudioOnly, "pista sin vídeo conocido")
+            return
+        }
+
+        cancelVideoSearch()
+        val searchGeneration = videoSearchGeneration
+        val requestTrackId = track.id
+        videoLookupTrackId = requestTrackId
+        activeVideoCandidateId = null
+        videoFreshRetryCandidateId = null
+        videoFreshRetryCount = 0
+        // Si veníamos de un candidato fallido o estático, se vuelve al audio
+        // original de inmediato mientras se busca el siguiente.
+        if (currentCandidate != null) {
+            Log.i(
+                "LioraTraduce",
+                "startVideoLookup: $reason; se restaura el audio de $requestTrackId mientras tanto",
+            )
+            rebuildCurrentTimeline(videoCandidateId = null)
+        }
+        setVideoState(VideoModeState.Loading, reason)
+        if (!auto) _downloadMessage.value = "Buscando versión en vídeo..."
+
+        val title = track.title
+        val artist = track.artist
+        val expectedDurationMs = track.durationMs.takeIf { it > 0L }
+            ?: ((_currentSong.value?.duration ?: 0L).coerceAtLeast(0L) * 1_000L)
+
+        videoSearchJob = viewModelScope.launch {
+            try {
+                val lookup = withContext(Dispatchers.IO) {
+                    val resolver = extensions.youtube
+                    val providers = extensions.providers
+                    val store = (appContext as? LioraApplication)?.videoStore
+                    val maxHeight = VideoTrackPolicy.limitsFor(appContext).maxHeight
+                    val probeTimeoutMs = 35_000L
+
+                    suspend fun probe(candidateId: String): Boolean {
+                        if (VideoPlaybackIntent.isSuppressed(candidateId)) return false
+                        val stored = runCatching {
+                            store?.existingForPlayback(candidateId)
+                        }.getOrNull()
+                        if (stored != null) {
+                            Log.i(
+                                "LioraTraduce",
+                                "startVideoLookup: vídeo real guardado para $candidateId",
+                            )
+                            return true
+                        }
+                        resolver.invalidateVideoUnavailable(candidateId)
+                        val streams = withTimeoutOrNull(probeTimeoutMs) {
+                            providers.youtubePlaybackStreams(
+                                trackId = candidateId,
+                                preferVideo = true,
+                                maxVideoHeight = maxHeight,
+                                videoOnlyProbe = true,
+                            )
+                        }
+                        val type = streams?.musicVideoType
+                        if (MusicVideoTypes.isStaticArtTrack(type)) {
+                            Log.i(
+                                "LioraTraduce",
+                                "startVideoLookup: $candidateId es ATV (carátula), se descarta",
+                            )
+                            VideoPlaybackIntent.suppress(candidateId)
+                            runCatching { store?.delete(candidateId) }
+                            return false
+                        }
+                        val video = streams?.video
+                        val usable = video != null && !video.isExpired()
+                        if (!usable && streams != null) {
+                            Log.i(
+                                "LioraTraduce",
+                                "startVideoLookup: $candidateId no tiene stream visual; se descarta",
+                            )
+                            VideoPlaybackIntent.suppress(candidateId)
+                        }
+                        return usable
+                    }
+
+                    // Atajo: si la propia pista ya tiene un vídeo real guardado
+                    // (con tipo conocido distinto de ATV), se usa sin buscar.
+                    if (!VideoPlaybackIntent.isSuppressed(requestTrackId)) {
+                        val storedCurrent = runCatching {
+                            store?.existingForPlayback(requestTrackId)
+                        }.getOrNull()
+                        if (storedCurrent != null) {
+                            Log.i(
+                                "LioraTraduce",
+                                "startVideoLookup: vídeo real guardado para $requestTrackId",
+                            )
+                            return@withContext VideoVersionLookup(
+                                candidateId = requestTrackId,
+                                label = title,
+                            )
+                        }
+                    }
+
+                    val candidates = resolver.resolveVideoCandidates(
+                        title = title,
+                        artist = artist,
+                        limit = 10,
+                        expectedDurationMs = expectedDurationMs,
                     )
-                    // Recordamos el audio original para poder volver a él sin
-                    // quedarnos con el audio del propio videoclip si algo falla.
-                    videoAudioFallbackTrack = audioTrack
-                    videoSwitchedTrackId = playbackTrack.id
-                    playProviderTrack(playbackTrack, forceRemote = true)
+                    val probed = mutableSetOf<String>()
+                    var picked: ProviderTrack? = null
+                    for (candidate in candidates) {
+                        if (!probed.add(candidate.id)) continue
+                        if (probe(candidate.id)) {
+                            picked = candidate
+                            break
+                        }
+                    }
+                    // Respaldo: si la pista actual es un videoclip real (no ATV)
+                    // y la búsqueda no encontró otro, se usa su propio flujo.
+                    if (picked == null && probed.add(requestTrackId) &&
+                        !VideoPlaybackIntent.isSuppressed(requestTrackId)
+                    ) {
+                        if (probe(requestTrackId)) {
+                            return@withContext VideoVersionLookup(
+                                candidateId = requestTrackId,
+                                label = title,
+                            )
+                        }
+                    }
+                    if (picked != null) {
+                        VideoVersionLookup(
+                            candidateId = picked.id,
+                            label = picked.title,
+                        )
+                    } else {
+                        VideoVersionLookup()
+                    }
                 }
-
-                // La pista actual puede tener ya su propio flujo de vídeo.
-                reloadCurrentTrackStreamForVideoMode() -> {
+                if (searchGeneration != videoSearchGeneration || !videoRequested) {
+                    Log.i("LioraTraduce", "startVideoLookup: búsqueda cancelada u obsoleta")
+                    return@launch
+                }
+                val stillTrackId = (providerTrackFor(mediaController?.currentMediaItem)
+                    ?: _providerTrack.value)?.id
+                if (stillTrackId != requestTrackId) {
+                    Log.i(
+                        "LioraTraduce",
+                        "startVideoLookup: la pista cambió durante la búsqueda " +
+                                "($requestTrackId -> $stillTrackId)",
+                    )
+                    return@launch
+                }
+                val candidateId = lookup.candidateId
+                if (candidateId != null) {
+                    if (VideoPlaybackIntent.isSuppressed(candidateId)) {
+                        Log.i(
+                            "LioraTraduce",
+                            "startVideoLookup: candidato $candidateId suprimido durante la búsqueda",
+                        )
+                        VideoPlaybackIntent.suppress(requestTrackId)
+                        setVideoState(VideoModeState.AudioOnly, "sin videoclip real disponible")
+                        _downloadMessage.value =
+                            "Este tema no tiene vídeo disponible; se sigue en audio"
+                        return@launch
+                    }
+                    handledVideoFailureCandidateId = null
+                    activeVideoCandidateId = candidateId
+                    videoFreshRetryCandidateId = null
+                    videoFreshRetryCount = 0
                     _downloadMessage.value = null
+                    Log.i(
+                        "LioraTraduce",
+                        "startVideoLookup resultado: '${lookup.label}' ($candidateId) " +
+                                "para $requestTrackId",
+                    )
+                    setVideoState(VideoModeState.Loading, "videoclip encontrado; preparando")
+                    if (!rebuildCurrentTimeline(videoCandidateId = candidateId)) {
+                        Log.w(
+                            "LioraTraduce",
+                            "startVideoLookup: no se pudo reconstruir la pista con $candidateId",
+                        )
+                        activeVideoCandidateId = null
+                        VideoPlaybackIntent.suppress(candidateId)
+                        setVideoState(VideoModeState.AudioOnly, "no se pudo preparar el vídeo")
+                        _downloadMessage.value =
+                            "Este tema no tiene vídeo disponible; se sigue en audio"
+                    }
+                } else {
+                    VideoPlaybackIntent.suppress(requestTrackId)
+                    activeVideoCandidateId = null
+                    setVideoState(VideoModeState.AudioOnly, "sin videoclip real")
+                    _downloadMessage.value =
+                        "Este tema no tiene vídeo disponible; se sigue en audio"
                 }
-
-                else -> {
-                    VideoPlaybackIntent.disable()
-                    _videoModeState.value = VideoModeState.AudioOnly
-                    _downloadMessage.value = "Este tema no tiene vídeo disponible"
+            } finally {
+                if (searchGeneration == videoSearchGeneration &&
+                    videoLookupTrackId == requestTrackId
+                ) {
+                    videoLookupTrackId = null
                 }
             }
         }
+    }
+
+    /** Descarta un candidato cuya pista visual es una portada fija (~1 fps). */
+    private fun handleStaticVideoCandidate(candidateId: String, frameRate: Float) {
+        if (handledVideoFailureCandidateId == candidateId) {
+            Log.i("LioraTraduce", "handleStaticVideo: $candidateId ya gestionado")
+            return
+        }
+        handledVideoFailureCandidateId = candidateId
+        activeVideoCandidateId = null
+        videoFreshRetryCandidateId = null
+        videoFreshRetryCount = 0
+        VideoPlaybackIntent.suppress(candidateId)
+        runCatching {
+            (appContext as? LioraApplication)?.videoStore?.delete(candidateId)
+        }
+        reinvalidateVideoCandidate(candidateId)
+        Log.w(
+            "LioraTraduce",
+            "handleStaticVideo: $candidateId es portada estática (${frameRate}fps); se descarta",
+        )
+        if (!videoRequested) {
+            setVideoState(VideoModeState.AudioOnly, "portada estática en modo audio")
+            return
+        }
+        startVideoLookupForCurrentTrack(
+            auto = true,
+            reason = "carátula estática de $candidateId",
+        )
     }
 
     fun createPlaylist(
@@ -3538,7 +3949,7 @@ class MusicViewModel(
             val current = prefs.playlists()
                 .firstOrNull { it.id == playlistId || it.remotePlaylistId == playlistId }
             val remoteId = current?.remotePlaylistId
-                ?: playlistId.takeIf { it.startsWith("VL") || it.startsWith("PL") || it.length >= 10 }
+                ?: playlistId.takeIf { it.startsWith("VL") || it.startsWith("PL") }
             val session = extensions.accounts.session.value
             if (remoteId != null) {
                 if (session?.isSignedIn != true ||
@@ -5677,20 +6088,22 @@ class MusicViewModel(
         userQueueId: String? = null,
         reloadToken: Int? = null,
         forceRemote: Boolean = false,
+        withVideo: Boolean = false,
+        resolutionTrackId: String? = null,
     ): MediaItem {
-        val localUri = if (forceRemote) null else localUriFor(this)
-        val baseUri = PlaybackService.buildResolveUri(providerId, id)
-        // El vídeo no viaja en el MediaItem: PlaybackService consulta
-        // VideoPlaybackIntent. `reloadToken` solo sirve para que una
-        // sustitución de la cola genere una URI distinta y force la recarga.
-        val targetUri = localUri?.let(Uri::parse)
-            ?: if (reloadToken != null) {
-                baseUri.buildUpon()
-                    .appendQueryParameter("vgen", reloadToken.toString())
-                    .build()
-            } else {
-                baseUri
+        val resolveTrackId = resolutionTrackId?.takeIf { it.isNotBlank() } ?: id
+        val localUri = if (forceRemote || withVideo) null else localUriFor(this)
+        val baseUri = PlaybackService.buildResolveUri(providerId, resolveTrackId)
+            .buildUpon()
+            .apply {
+                if (withVideo) appendQueryParameter("video", "1")
+                if (reloadToken != null) appendQueryParameter("vgen", reloadToken.toString())
             }
+            .build()
+        // El vídeo no viaja en el MediaItem: PlaybackService consulta
+        // VideoPlaybackIntent y la URI marca `video=1` solo para el candidato
+        // elegido. `reloadToken` fuerza una URI distinta al reconstruir la cola.
+        val targetUri = localUri?.let(Uri::parse) ?: baseUri
         val extras = Bundle().apply {
             putString(EXTRA_PROVIDER_ID, providerId)
             if (userQueueId != null) putString(EXTRA_USER_QUEUE_ID, userQueueId)
@@ -5716,6 +6129,13 @@ class MusicViewModel(
 
     private val _downloadMessage = MutableStateFlow<String?>(null)
     val downloadMessage: StateFlow<String?> = _downloadMessage.asStateFlow()
+
+    private val _showVideoExperimentalDialog = MutableStateFlow(false)
+    val showVideoExperimentalDialog: StateFlow<Boolean> = _showVideoExperimentalDialog.asStateFlow()
+
+    fun dismissVideoExperimentalDialog() {
+        _showVideoExperimentalDialog.value = false
+    }
 
     private val _downloads = MutableStateFlow(
         prefs.downloadedTracks().sortedByDescending { it.downloadedAt },
@@ -6413,50 +6833,89 @@ class MusicViewModel(
     private var playerRelatedLookupJob: Job? = null
     private var playerRadioJob: Job? = null
     private var playerArtistOptionsJob: Job? = null
+    private var videoSearchJob: Job? = null
+    private var videoSearchGeneration = 0
+
+    private fun cancelVideoSearch() {
+        videoSearchGeneration++
+        videoSearchJob?.cancel()
+        videoSearchJob = null
+    }
 
     fun setVideoMode(enabled: Boolean) {
         if (!enabled) {
-            val wasEnabled = VideoPlaybackIntent.isEnabled()
+            cancelVideoSearch()
             VideoPlaybackIntent.disable()
+            val hadVideoItem = videoCandidateIdOf(mediaController?.currentMediaItem) != null
+            clearVideoLookupState()
             _videoModeState.value = VideoModeState.AudioOnly
-            if (wasEnabled && !restoreAudioTrackAfterVideo()) {
-                reloadCurrentTrackStreamForVideoMode()
+            _downloadMessage.value = null
+            if (hadVideoItem) {
+                val restored = rebuildCurrentTimeline(videoCandidateId = null)
+                Log.i("LioraTraduce", "setVideoMode(false): vuelta a audio original ok=$restored")
             }
             return
         }
-        if (videoRequested) return
-        val track = _providerTrack.value
+        if (videoRequested &&
+            (_videoModeState.value is VideoModeState.Loading ||
+                _videoModeState.value is VideoModeState.Active)
+        ) return
+        val track = providerTrackFor(mediaController?.currentMediaItem) ?: _providerTrack.value
         if (track == null || track.providerId != "ytmusic") {
             _downloadMessage.value = "Solo YouTube Music tiene versión en vídeo"
             return
         }
+        cancelVideoSearch()
+        VideoPlaybackIntent.clearSuppressions()
         VideoPlaybackIntent.enable()
-        // Loading cubre desde que se pide el vídeo hasta que ExoPlayer tiene
-        // una pista de vídeo soportada (entonces pasa a Active).
-        _videoModeState.value = VideoModeState.Loading
-        if (!reloadCurrentTrackStreamForVideoMode()) {
-            VideoPlaybackIntent.disable()
-            _videoModeState.value = VideoModeState.AudioOnly
-            _downloadMessage.value = "Este tema no tiene vídeo disponible"
-        }
+        clearVideoLookupState()
+        checkAndShowVideoExperimentalWarning()
+        Log.i("LioraTraduce", "setVideoMode(true): '${track.title}' de '${track.artist}'")
+        startVideoLookupForCurrentTrack(auto = false, reason = "modo vídeo activado")
     }
 
     /**
-     * El servicio avisa de que una pista no tiene flujo de vídeo aprovechable.
-     * Se suprime solo esa pista; la intención global sigue activa para que la
-     * siguiente canción de la cola pueda mostrar su vídeo.
+     * El servicio avisa de que un candidato no tiene flujo de vídeo
+     * aprovechable. Se suprime solo ese candidato; la intención global sigue
+     * activa para probar otro candidato o el vídeo de la siguiente canción.
      */
     fun onVideoStreamUnavailable(trackId: String? = null) {
-        val failedId = trackId?.takeIf { it.isNotBlank() } ?: _providerTrack.value?.id
-        if (failedId != null) VideoPlaybackIntent.suppress(failedId)
-        if (!videoRequested) return
-        // Un fallo al precargar una pista futura no debe cortar la actual.
-        val currentId = _providerTrack.value?.id
-        if (!failedId.isNullOrBlank() && currentId != null && failedId != currentId) return
-        _videoModeState.value = VideoModeState.AudioOnly
-        _downloadMessage.value = "Este tema no tiene vídeo disponible; se sigue en audio"
-        // El cambio real a audio lo completa onPlayerError al recibir el fallo
-        // de la fuente; así no se prepara dos veces la misma pista.
+        val currentItem = mediaController?.currentMediaItem
+        val currentCandidate = activeVideoCandidateId ?: videoCandidateIdOf(currentItem)
+        val failedId = trackId?.takeIf { it.isNotBlank() } ?: currentCandidate ?: return
+        if (currentCandidate != null && failedId != currentCandidate) {
+            Log.i(
+                "LioraTraduce",
+                "onVideoStreamUnavailable: $failedId no es el candidato actual " +
+                        "($currentCandidate); se ignora",
+            )
+            return
+        }
+        if (handledVideoFailureCandidateId == failedId) {
+            Log.i("LioraTraduce", "onVideoStreamUnavailable: $failedId ya gestionado; se ignora")
+            return
+        }
+        handledVideoFailureCandidateId = failedId
+        activeVideoCandidateId = null
+        videoFreshRetryCandidateId = null
+        videoFreshRetryCount = 0
+        VideoPlaybackIntent.suppress(failedId)
+        runCatching {
+            (appContext as? LioraApplication)?.videoStore?.delete(failedId)
+        }
+        reinvalidateVideoCandidate(failedId)
+        Log.w(
+            "LioraTraduce",
+            "onVideoStreamUnavailable: candidato $failedId sin stream; se prueba el siguiente",
+        )
+        if (!videoRequested) {
+            setVideoState(VideoModeState.AudioOnly, "stream de vídeo no disponible")
+            return
+        }
+        startVideoLookupForCurrentTrack(
+            auto = true,
+            reason = "stream de vídeo no disponible ($failedId)",
+        )
     }
 
     private var videoReloadGeneration = 0
@@ -6486,91 +6945,61 @@ class MusicViewModel(
     }
 
     /**
-     * Vuelve a la canción original cuando el vídeo se apaga o falla.
-     *
-     * Sin esto, al fallar el vídeo se recargaba en audio el propio videoclip y
-     * sonaba su audio (distinto al de la canción) aunque no hubiera imagen.
-     * Devuelve true si se restauró la pista original.
+     * Reconstruye el timeline conservando toda la cola y cambia solo la URI
+     * resuelta del elemento actual: `videoCandidateId` reproduce ese candidato
+     * con vídeo; null vuelve al audio original. El `mediaId` y los metadatos
+     * siguen siendo los del tema de catálogo, así la identidad de la pista, la
+     * portada, "Me gusta", historial y la canción siguiente no cambian.
      */
-    private fun restoreAudioTrackAfterVideo(): Boolean {
-        val original = videoAudioFallbackTrack ?: return false
-        val switchedId = videoSwitchedTrackId
-        val currentId = _providerTrack.value?.id
-        if (switchedId != null && currentId != null && currentId != switchedId) {
-            // Ya no estamos en el videoclip: la reserva quedó obsoleta.
-            videoAudioFallbackTrack = null
-            videoSwitchedTrackId = null
-            return false
-        }
-        val positionMs = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
-        videoAudioFallbackTrack = null
-        videoSwitchedTrackId = null
-        // Marca la pista restaurada para no reentrar en la recuperación si su
-        // audio también fallara.
-        videoFallbackTrackId = original.id
-        VideoPlaybackIntent.suppress(original.id)
-        setVideoState(VideoModeState.AudioOnly, "audio restaurado tras fallo de video")
-        pendingVideoSeekTrackId = original.id
-        pendingVideoSeekPositionMs = positionMs
-        playProviderTrack(original, forceRemote = false)
-        mediaController?.seekTo(positionMs)
-        return true
-    }
-
-    /** Devuelve true si la pista actual se pudo volver a preparar. */
-    private fun reloadCurrentTrackStreamForVideoMode(): Boolean {
+    private fun rebuildCurrentTimeline(videoCandidateId: String? = null): Boolean {
         val controller = mediaController ?: return false
+        val count = controller.mediaItemCount
         val currentIndex = controller.currentMediaItemIndex
-        if (currentIndex !in 0 until controller.mediaItemCount) return false
-
+        if (count <= 0 || currentIndex !in 0 until count) return false
         val currentItem = controller.getMediaItemAt(currentIndex)
-        val track = providerTrackFor(currentItem) ?: _providerTrack.value
-        if (track == null || track.providerId != "ytmusic") return false
+        val currentTrack = providerTrackFor(currentItem) ?: _providerTrack.value
+        if (videoCandidateId != null &&
+            (currentTrack == null || currentTrack.providerId != "ytmusic")
+        ) return false
 
         val currentPosMs = controller.currentPosition.coerceAtLeast(0L)
         val shouldPlay = controller.playWhenReady
-        Log.i(
-            "LioraTraduce",
-            "reloadVideo: idx=$currentIndex count=${controller.mediaItemCount} " +
-                "id=${currentItem.mediaId} track=${track.id} pos=$currentPosMs",
-        )
-        // Cambiar la URI fuerza a ExoPlayer a reconstruir la fuente, que es
-        // donde PlaybackService consulta la intención de vídeo.
         val token = ++videoReloadGeneration
-        // Con la intención activa se fuerza el stream remoto incluso si hay
-        // una descarga local: el archivo local nunca trae pista de vídeo.
-        val forceRemote = videoRequested
-        pendingVideoSeekTrackId = track.id
-        pendingVideoSeekPositionMs = currentPosMs
-
-        // Se reconstruye la cola entera en una sola operación y se pide la
-        // posición actual como punto de partida. Antes se reemplazaba el item
-        // con `replaceMediaItem` y se hacía `seekTo` justo después; cuando el
-        // timeline todavía no existía ese seek se perdía y el vídeo volvía a
-        // empezar desde 0.
-        val rebuilt = ArrayList<MediaItem>(controller.mediaItemCount)
-        for (i in 0 until controller.mediaItemCount) {
+        val rebuilt = ArrayList<MediaItem>(count)
+        for (i in 0 until count) {
             val item = controller.getMediaItemAt(i)
-            val itemTrack = providerTrackFor(item)
-            if (itemTrack != null && itemTrack.providerId == "ytmusic") {
+            if (i == currentIndex && currentTrack != null &&
+                currentTrack.providerId == "ytmusic"
+            ) {
                 val itemUserQueueId =
                     item.mediaMetadata.extras?.getString(EXTRA_USER_QUEUE_ID)
-                rebuilt += itemTrack.toResolvableMediaItem(
-                    itemUserQueueId,
+                rebuilt += currentTrack.toResolvableMediaItem(
+                    userQueueId = itemUserQueueId,
                     reloadToken = token,
-                    forceRemote = forceRemote,
+                    forceRemote = videoCandidateId != null,
+                    withVideo = videoCandidateId != null,
+                    resolutionTrackId = videoCandidateId,
                 )
             } else {
                 rebuilt += item
             }
         }
         if (rebuilt.isEmpty()) return false
-
+        if (currentTrack != null) {
+            pendingVideoSeekTrackId = currentTrack.id
+            pendingVideoSeekPositionMs = currentPosMs
+        }
+        Log.i(
+            "LioraTraduce",
+            "rebuildTimeline: idx=$currentIndex count=$count track=${currentTrack?.id} " +
+                    "candidate=${videoCandidateId ?: "audio"} pos=$currentPosMs token=$token",
+        )
         controller.setMediaItems(rebuilt, currentIndex, currentPosMs)
         controller.playWhenReady = shouldPlay
         controller.prepare()
         if (shouldPlay) controller.play()
         refreshProgress()
+        refreshSkipAvailability()
         return true
     }
 
@@ -6578,7 +7007,10 @@ class MusicViewModel(
         mediaController?.let { controller ->
             if (controller.playbackState == Player.STATE_ENDED) {
                 controller.seekTo(0L)
+                controller.playWhenReady = true
                 controller.play()
+                _playWhenReady.value = true
+                _isPlaying.value = true
                 return@let
             }
             if (controller.playWhenReady) {
@@ -6589,6 +7021,16 @@ class MusicViewModel(
         }
     }
 
+    private fun refreshSkipAvailability() {
+        val repeatFlow = runCatching { _repeatMode }.getOrNull() ?: return
+        val canSkipFlow = runCatching { _canSkipNext }.getOrNull() ?: return
+        val controller = runCatching { mediaController }.getOrNull()
+        val repeatAll = repeatFlow.value == Player.REPEAT_MODE_ALL
+        val hasManualNext = manualQueue.isNotEmpty() && manualQueueIndex in 0 until manualQueue.lastIndex
+        val hasProviderNext = providerQueue.isNotEmpty() && providerQueueIndex in 0 until providerQueue.lastIndex
+        val hasControllerNext = controller?.hasNextMediaItem() == true
+        canSkipFlow.value = repeatAll || hasManualNext || hasProviderNext || hasControllerNext
+    }
     fun skipToNext() {
         mediaController?.seekToNextMediaItem()
     }
@@ -7058,6 +7500,7 @@ class MusicViewModel(
         mediaController?.let { controller ->
             controller.seekTo(positionMs.coerceAtLeast(0L))
             refreshProgress()
+                        refreshSkipAvailability()
         }
     }
 
@@ -7196,7 +7639,8 @@ class MusicViewModel(
         controller.repeatMode = controllerRepeatMode()
     }
 
-    private fun refreshProgress() {
+    private fun refreshProgress()
+                         {
         val controller = mediaController ?: return
         val duration = controller.duration.coerceAtLeast(0L)
         val basePosition = controller.currentPosition.coerceAtLeast(0L)
@@ -7222,6 +7666,7 @@ class MusicViewModel(
             var ticks = 0
             while (isActive) {
                 refreshProgress()
+                        refreshSkipAvailability()
                 syncCurrentSong()
                 val mixing = _mixVisualState.value.active
                 val playing = mediaController?.isPlaying == true || mixing
@@ -7262,22 +7707,29 @@ class MusicViewModel(
             _videoModeState.value = VideoModeState.AudioOnly
             return
         }
+        val candidateId = videoCandidateIdOf(mediaItem)
         val track = providerTrackFor(mediaItem) ?: _providerTrack.value
-        val itemUri = mediaItem?.localConfiguration?.uri
-        val isLocalPlayback = itemUri != null &&
-                itemUri.scheme != PlaybackService.RESOLVE_SCHEME
-        // Con el vídeo pedido la reproducción siempre va al stream remoto (incluso
-        // si la canción está descargada), así que tener una copia local no impide
-        // el vídeo: era justo lo que dejaba el estado en AudioOnly mientras
-        // ExoPlayer ya decodificaba la pista visual.
+        val lookupActive = videoSearchJob?.isActive == true &&
+                track != null &&
+                videoLookupTrackId == track.id
+        // Con el vídeo pedido la reproducción va al stream remoto (incluso si
+        // la canción está descargada), así que una copia local no impide el
+        // vídeo: la búsqueda automática sustituirá su URI por el candidato.
         val canHaveVideo = track != null &&
                 track.providerId == "ytmusic" &&
-                !isLocalPlayback &&
-                !VideoPlaybackIntent.isSuppressed(track.id)
-        _videoModeState.value = if (canHaveVideo) {
-            VideoModeState.Loading
-        } else {
-            VideoModeState.AudioOnly
+                if (candidateId != null) {
+                    !VideoPlaybackIntent.isSuppressed(candidateId)
+                } else {
+                    !VideoPlaybackIntent.isSuppressed(track.id)
+                }
+        val keepActive = candidateId != null &&
+                canHaveVideo &&
+                activeVideoCandidateId == candidateId &&
+                _videoModeState.value is VideoModeState.Active
+        _videoModeState.value = when {
+            keepActive -> VideoModeState.Active
+            lookupActive || canHaveVideo -> VideoModeState.Loading
+            else -> VideoModeState.AudioOnly
         }
     }
 

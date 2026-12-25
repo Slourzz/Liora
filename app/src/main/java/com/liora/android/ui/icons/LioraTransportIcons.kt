@@ -60,7 +60,7 @@ object LioraTransportIcons {
 
     /** Shuffle con curvas S suaves (misma geometría que LioraSoftShapes). */
     val Shuffle: ImageVector by lazy {
-        LioraIconSpec.stroked("liora_shuffle", width = 2.2f) {
+        LioraIconSpec.stroked("liora_shuffle", width = 1.95f) {
             moveTo(3.8f, 7.2f)
             curveTo(9.8f, 7.2f, 12.4f, 16.8f, 19.2f, 16.8f)
             moveTo(16.8f, 14.3f); lineTo(19.6f, 16.8f); lineTo(16.8f, 19.3f)

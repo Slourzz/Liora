@@ -1,5 +1,7 @@
 package com.liora.android.ui.screens
 
+import com.liora.android.data.prefs.LioraPrefs
+import androidx.compose.ui.platform.LocalContext
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
@@ -159,13 +161,14 @@ fun LibraryScreen(
     hazeState: HazeState,
     bottomPadding: Dp,
     collapseConnection: NestedScrollConnection,
-    themesEnabled: Boolean = false,
+    themesEnabled: Boolean? = null,
     onOpenDownloads: () -> Unit,
     onOpenAccount: () -> Unit,
     /** Playlist que debe abrirse al llegar desde otro sitio (p. ej. Buscar). */
     openPlaylistId: String? = null,
     onOpenPlaylistConsumed: () -> Unit = {},
 ) {
+    val effectiveThemesEnabled = themesEnabled ?: LioraPrefs(LocalContext.current).themesEnabled
     val uiState by viewModel.uiState.collectAsState()
     val currentSong by viewModel.currentSong.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
@@ -393,7 +396,7 @@ fun LibraryScreen(
                 avatarUri = avatarUri,
                 bottomPadding = bottomPadding,
                 liquidGlass = liquidGlass,
-                themesEnabled = themesEnabled,
+                themesEnabled = effectiveThemesEnabled,
                 backdrop = backdrop,
                 hazeState = hazeState,
                 onBack = goBack,
@@ -409,7 +412,7 @@ fun LibraryScreen(
                 state = appleMusicState,
                 bottomPadding = bottomPadding,
                 liquidGlass = liquidGlass,
-                themesEnabled = themesEnabled,
+                themesEnabled = effectiveThemesEnabled,
                 backdrop = backdrop,
                 hazeState = hazeState,
                 onBack = goBack,
@@ -502,7 +505,7 @@ fun LibraryScreen(
                         liquidGlass = liquidGlass,
                         backdrop = backdrop,
                         hazeState = hazeState,
-                        themesEnabled = themesEnabled,
+                        themesEnabled = effectiveThemesEnabled,
                         isOnline = isOnline,
                         onBack = goBack,
                         onPlay = { tracks, index ->
@@ -2447,6 +2450,7 @@ private fun LibraryCategoryScreen(
             LibraryBackBar(
                 liquidGlass = liquidGlass,
                 backdrop = backdrop,
+                hazeState = hazeState,
                 onBack = onBack,
                 modifier = Modifier.align(Alignment.TopStart),
             )

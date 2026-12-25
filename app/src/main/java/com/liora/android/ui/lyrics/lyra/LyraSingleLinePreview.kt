@@ -10,8 +10,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -31,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
@@ -53,17 +52,20 @@ import kotlin.math.roundToInt
 import com.liora.android.ui.components.LioraIcons
 
 /** Tamaño de la flecha y aire que deja entre ella y el final de la frase. */
-private val PreviewArrowSize = 15.dp
+private val PreviewArrowSize = 11.dp
 private val PreviewArrowGap = 5.dp
 
 /** Guarda el último valor no nulo: la animación de salida de los puntos lo necesita. */
 private class LastValue<T>(var value: T)
 
 /**
-- Lo que enseña el preview: una línea de la letra o, en los silencios largos,
-- solo los puntos de espera.
+ * Lo que enseña el preview: una línea de la letra o, en los silencios largos,
+ * solo los puntos de espera.
  */
 private data class PreviewContent(val index: Int, val dots: Boolean)
+
+/** Anchos (px) que necesita el morph entre verso y puntos de espera. */
+private class MorphSizes(var text: Float = 0f, var dots: Float = 0f)
 
 @Composable
 fun LyraSingleLinePreview(
@@ -92,6 +94,18 @@ fun LyraSingleLinePreview(
     val activeIndex = candidate?.takeIf { it in lyrics.indices }
     val showDots = gap != null
     if (activeIndex == null && !showDots) return
+
+    val sizes = remember { MorphSizes() }
+    // Solo hay morph cuando el último cambio fue entre verso y puntos.
+    val lastDots = remember { LastValue(showDots) }
+    val lastKey = remember { LastValue<Any?>(null) }
+    val morphing = remember { LastValue(false) }
+    val key: Any = if (showDots) "dots" else lyrics[activeIndex!!].startMs
+    if (key != lastKey.value) {
+        morphing.value = lastKey.value != null && lastDots.value != showDots
+        lastKey.value = key
+        lastDots.value = showDots
+    }
 
     val interaction = remember { MutableInteractionSource() }
     val density = LocalDensity.current
@@ -152,12 +166,8 @@ fun LyraSingleLinePreview(
             },
             transitionSpec = {
                 if (animationsEnabled) {
-                    (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
-                            slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 3 })
-                        .togetherWith(
-                            fadeOut(tween(160)) +
-                                    slideOutVertically(tween(210, easing = FastOutSlowInEasing)) { -it / 3 },
-                        )
+                    fadeIn(tween(LyraEnterMs, LyraEnterDelayMs, FastOutSlowInEasing))
+                        .togetherWith(fadeOut(tween(LyraExitMs, easing = FastOutSlowInEasing)))
                         .using(SizeTransform(clip = false))
                 } else {
                     fadeIn(tween(0)).togetherWith(fadeOut(tween(0)))
@@ -167,9 +177,22 @@ fun LyraSingleLinePreview(
             contentAlignment = Alignment.CenterStart,
             modifier = Modifier.padding(end = PreviewArrowSize + PreviewArrowGap),
         ) { state ->
+            val grain = lyraGrainModifier(animationsEnabled) { amount ->
+                if (morphing.value && sizes.text > 0f && sizes.dots > 0f) {
+                    // El verso se encoge hasta los puntos; los puntos se estiran hasta el verso.
+                    val target = if (state.dots) {
+                        (sizes.text / sizes.dots).coerceIn(1f, 4f)
+                    } else {
+                        (sizes.dots / sizes.text).coerceIn(0.12f, 1f)
+                    }
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                    scaleX = 1f + (target - 1f) * amount
+                    scaleY = if (state.dots) 1f else 1f - 0.6f * amount
+                }
+            }
             if (state.dots) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().then(grain),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val dotsGap = gap ?: lastGap.value
@@ -180,7 +203,9 @@ fun LyraSingleLinePreview(
                             isPlaying = isPlaying,
                             simpleStyle = animationLevel == LyricAnimationLevel.Simple,
                             normalStyle = animationLevel == LyricAnimationLevel.Normal,
-                            modifier = Modifier.padding(vertical = 2.dp),
+                            modifier = Modifier
+                                .onSizeChanged { sizes.dots = it.width.toFloat() }
+                                .padding(vertical = 2.dp),
                         )
                     }
                 }
@@ -190,7 +215,7 @@ fun LyraSingleLinePreview(
                 val lineIsActive = state.index in frame.activeLineIndices
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().then(grain),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (animationLevel == LyricAnimationLevel.Exaggerated) {
@@ -214,6 +239,8 @@ fun LyraSingleLinePreview(
                             onTextLayout = { layout ->
                                 if (state.index == activeIndex) {
                                     activeLayout = layout
+                                    sizes.text = (0 until layout.lineCount)
+                                        .maxOfOrNull { layout.getLineRight(it) } ?: 0f
                                 }
                             },
                             modifier = Modifier.weight(1f, fill = false),
@@ -239,6 +266,8 @@ fun LyraSingleLinePreview(
                             onTextLayout = { layout ->
                                 if (state.index == activeIndex) {
                                     activeLayout = layout
+                                    sizes.text = (0 until layout.lineCount)
+                                        .maxOfOrNull { layout.getLineRight(it) } ?: 0f
                                 }
                             },
                             modifier = Modifier.weight(1f, fill = false),

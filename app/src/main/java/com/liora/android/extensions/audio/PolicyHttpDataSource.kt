@@ -3,6 +3,7 @@ package com.liora.android.extensions.audio
 import androidx.media3.common.C
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.TransferListener
 import com.liora.android.extensions.net.NetworkPolicy
@@ -94,10 +95,12 @@ class PolicyHttpDataSource(
     private var chunkEndExclusive = -1L
     private var lastChunkWasFinal = false
     private var currentChunkRemaining = -1L
+    private var currentDataSpec: DataSpec? = null
 
     override fun addTransferListener(transferListener: TransferListener) = Unit
 
     override fun open(dataSpec: DataSpec): Long {
+        currentDataSpec = dataSpec
         currentUrl = dataSpec.uri.toString()
         originUri = currentUrl
         redirects = 0
@@ -245,13 +248,28 @@ class PolicyHttpDataSource(
 
             if (status !in 200..299) {
                 com.liora.android.extensions.ExtLog.w(
-                    "La fuente de audio respondió $status (${hostOf(currentUrl)}), " +
+                    "La fuente respondió $status (${hostOf(currentUrl)}), " +
                             "rango: ${sent["Range"] ?: "sin rango"}, " +
                             "con sesión: ${sent.containsKey("Cookie")}, " +
+                            "enRegistro: ${providerHeaders.size}, " +
+                            "mismoHost: $isSameHost, " +
                             "cabeceras: ${sent.keys.joinToString()}",
                 )
                 newResponse.close()
-                throw IOException("La fuente de audio respondió con el código $status")
+                val failedSpec = (currentDataSpec ?: DataSpec.Builder().setUri(currentUrl).build())
+                    .buildUpon()
+                    .setUri(currentUrl)
+                    .setPosition(start)
+                    .setLength(if (remainingLength >= 0L) remainingLength else C.LENGTH_UNSET.toLong())
+                    .build()
+                throw HttpDataSource.InvalidResponseCodeException(
+                    status,
+                    newResponse.message.takeIf { it.isNotBlank() },
+                    null,
+                    newResponse.headers.toMultimap(),
+                    failedSpec,
+                    ByteArray(0),
+                )
             }
 
             val body = newResponse.body
@@ -419,8 +437,8 @@ class PolicyHttpDataSource(
         private const val CONNECT_TIMEOUT_MS = 5_000L
         private const val READ_TIMEOUT_MS = 12_000L
         /** Primer bloque más chico para arrancar rápido; los siguientes de 512 KiB. */
-        private const val FIRST_CHUNK_BYTES = 128L * 1024L
         private const val CHUNK_BYTES = 512L * 1024L
+        private const val FIRST_CHUNK_BYTES = CHUNK_BYTES
         private val CONTENT_RANGE = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""")
 
         private val ipv4FirstDns = object : Dns {

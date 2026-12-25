@@ -328,9 +328,9 @@ object LioraNavIcons {
 
     val MoreHoriz: LioraIconPair by lazy {
         LioraIconSpec.pair("liora_more_horiz", outlineWidth = LioraIconSpec.STROKE_REGULAR) {
-            circle(cx = 5.5f, cy = 12.0f, radius = 1.7f)
-            circle(cx = 12.0f, cy = 12.0f, radius = 1.7f)
-            circle(cx = 18.5f, cy = 12.0f, radius = 1.7f)
+            circle(cx = 5.5f, cy = 12.0f, radius = 1.95f)
+            circle(cx = 12.0f, cy = 12.0f, radius = 1.95f)
+            circle(cx = 18.5f, cy = 12.0f, radius = 1.95f)
         }
     }
     val MoreHorizOutline: ImageVector get() = MoreHoriz.outline
@@ -338,9 +338,9 @@ object LioraNavIcons {
 
     val MoreVert: LioraIconPair by lazy {
         LioraIconSpec.pair("liora_more_vert", outlineWidth = LioraIconSpec.STROKE_REGULAR) {
-            circle(cx = 12.0f, cy = 5.5f, radius = 1.7f)
-            circle(cx = 12.0f, cy = 12.0f, radius = 1.7f)
-            circle(cx = 12.0f, cy = 18.5f, radius = 1.7f)
+            circle(cx = 12.0f, cy = 5.5f, radius = 1.95f)
+            circle(cx = 12.0f, cy = 12.0f, radius = 1.95f)
+            circle(cx = 12.0f, cy = 18.5f, radius = 1.95f)
         }
     }
     val MoreVertOutline: ImageVector get() = MoreVert.outline

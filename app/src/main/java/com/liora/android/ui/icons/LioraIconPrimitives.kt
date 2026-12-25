@@ -223,11 +223,13 @@ fun LioraBounceIconButton(
     enabled: Boolean = true,
     bouncy: Boolean = true,
     modifier: Modifier = Modifier,
+    directionPulse: Int = 0,
 ) {
     val scaleX = remember { Animatable(1f) }
     val scaleY = remember { Animatable(1f) }
     var firstFrame by remember { mutableStateOf(true) }
     var pressPulse by remember { mutableIntStateOf(0) }
+    val nudgeX = remember { Animatable(0f) }
 
     LaunchedEffect(stateKey, pressPulse) {
         if (firstFrame) {
@@ -247,6 +249,13 @@ fun LioraBounceIconButton(
             launch { scaleY.animateTo(1f, spec) }
         }
     }
+    LaunchedEffect(directionPulse) {
+        if (directionPulse != 0) {
+            val sign = if (directionPulse > 0) 1f else -1f
+            nudgeX.snapTo(sign * 7f)
+            nudgeX.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 520f))
+        }
+    }
 
     IconButton(
         onClick = {
@@ -263,7 +272,7 @@ fun LioraBounceIconButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = tint,
-            modifier = Modifier.size(iconSize),
+            modifier = Modifier.graphicsLayer { translationX = nudgeX.value }.size(iconSize),
         )
     }
 }

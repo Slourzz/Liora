@@ -19,6 +19,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.styropyr0.prismal.sources.PrismalGlassLayer
 import com.liora.android.ui.theme.isDark
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazePerformanceMode
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.blur.hazeBlur
 
 /** El tinte que usan todos los botones de cristal de Liora. */
 @Composable
@@ -41,6 +45,7 @@ fun LioraCircleAction(
     liquidGlass: Boolean,
     backdrop: PrismalGlassLayer,
     modifier: Modifier = Modifier,
+    hazeState: HazeState? = null,
     size: Dp = 52.dp,
     glassShape: Shape = CircleShape,
     nonGlassBackground: Color = Color.Black.copy(alpha = 0.30f),
@@ -58,7 +63,7 @@ fun LioraCircleAction(
                 .lioraGlass(
                     liquidGlass = true,
                     backdrop = backdrop,
-                    hazeState = null,
+                    hazeState = hazeState,
                     surfaceColor = lioraGlassButtonTint(),
                     shape = glassShape,
                     refractionHeight = 12.dp,
@@ -72,9 +77,17 @@ fun LioraCircleAction(
             content()
         }
     } else {
-        Box(
-            modifier = modifier
-                .size(size)
+        val surfaceModifier = if (hazeState != null) {
+            Modifier
+                .clip(glassShape)
+                .hazeBlur(
+                    input = HazeInput.Sources(hazeState),
+                    style = lioraHazeThinStyle(),
+                    performanceMode = HazePerformanceMode.Performance,
+                )
+                .background(nonGlassBackground, glassShape)
+        } else {
+            Modifier
                 .background(nonGlassBackground, glassShape)
                 .then(
                     if (nonGlassBorder != null) {
@@ -83,6 +96,11 @@ fun LioraCircleAction(
                         Modifier
                     },
                 )
+        }
+        Box(
+            modifier = modifier
+                .size(size)
+                .then(surfaceModifier)
                 .clickable(onClick = onClick),
             contentAlignment = contentAlignment,
         ) {
@@ -124,14 +142,13 @@ fun LioraGlassPill(
                     )
                 } else {
                     Modifier
-                        .background(nonGlassBackground, shape)
-                        .then(
-                            if (nonGlassBorder != null) {
-                                Modifier.border(1.dp, nonGlassBorder, shape)
-                            } else {
-                                Modifier
-                            },
+                        .clip(shape)
+                        .hazeBlur(
+                            input = HazeInput.Sources(hazeState),
+                            style = lioraHazeThinStyle(),
+                            performanceMode = HazePerformanceMode.Performance,
                         )
+                        .background(nonGlassBackground, shape)
                 },
             ),
         verticalAlignment = Alignment.CenterVertically,

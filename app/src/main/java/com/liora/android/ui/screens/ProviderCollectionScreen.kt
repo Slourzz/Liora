@@ -1,5 +1,12 @@
 package com.liora.android.ui.screens
 
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import com.liora.android.data.prefs.LioraPrefs
+import com.liora.android.ui.components.LioraMenuHeader
+import com.liora.android.ui.components.LioraMenuHost
+import com.liora.android.ui.components.LioraMenuQuickAction
+import com.liora.android.ui.components.LioraMenuRole
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,7 +25,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -34,6 +42,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -85,6 +97,7 @@ import com.liora.android.ui.components.PlaylistAutoArtwork
 import com.liora.android.ui.components.SmartArtwork
 import com.liora.android.ui.components.SmartArtworkLoader
 import com.liora.android.ui.components.QueueSwipeBox
+import com.liora.android.ui.components.softerQueueSwipeBandColor
 import com.liora.android.ui.components.rememberSongArtwork
 import com.liora.android.ui.components.TopFadeBlur
 import com.liora.android.ui.components.glassSource
@@ -140,6 +153,7 @@ internal fun ProviderCollectionScreen(
     var editedCoverPath by remember(collection.id) { mutableStateOf<String?>(null) }
     var editedTracks by remember(collection.id, page.tracks) { mutableStateOf(page.tracks) }
     var editSheetOpen by remember { mutableStateOf(false) }
+    val usePixelTheme = LioraPrefs(LocalContext.current).themesEnabled
     var confirmDeleteCollection by remember { mutableStateOf(false) }
 
     val isSpotify = collection.providerId == "spotify"
@@ -153,19 +167,25 @@ internal fun ProviderCollectionScreen(
     var accent by remember(activeCoverSource) { mutableStateOf<Color?>(null) }
     var isLightCover by remember(activeCoverSource) { mutableStateOf(false) }
 
+    var neutralStrength by remember(activeCoverSource) { mutableStateOf(0f) }
+    var ambientBlur by remember(activeCoverSource) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(activeCoverSource) {
         accent = null
         isLightCover = false
+        neutralStrength = 0f
+        ambientBlur = null
         if (activeCoverSource == null) return@LaunchedEffect
-        val analysis: Pair<Color?, Boolean>? = withContext(Dispatchers.IO) {
+        val analysis: PlaylistBackdropSample? = withContext(Dispatchers.IO) {
             runCatching {
                 val bitmap = SmartArtworkLoader.load(context, activeCoverSource, 512) ?: return@runCatching null
-                Pair(ArtworkRepository.colorFor(bitmap), isTopArtworkLight(bitmap))
+                samplePlaylistBackdrop(bitmap)
             }.getOrNull()
         }
         if (analysis != null) {
-            accent = analysis.first
-            isLightCover = analysis.second
+            accent = analysis.accentColor
+            isLightCover = analysis.isLightCover
+            neutralStrength = analysis.neutralStrength
+            ambientBlur = analysis.ambientBlur
         }
     }
 
@@ -182,7 +202,7 @@ internal fun ProviderCollectionScreen(
     }
 
     val dark = scheme.isDark
-    val gradient = computeVividPlaylistGradient(accent ?: base, isLightCover, dark)
+    val gradient = computeVividPlaylistGradient(accent ?: base, isLightCover, dark, neutralStrength)
     val top by animateColorAsState(gradient.topColor, label = "collection-top")
     val middle by animateColorAsState(gradient.middleColor, label = "collection-middle")
     val bottom by animateColorAsState(gradient.bottomColor, label = "collection-bottom")
@@ -292,6 +312,7 @@ internal fun ProviderCollectionScreen(
                             description = editedDescription,
                             pageBackground = playlistBackground,
                             isLightCover = isLightCover,
+                        ambientBlur = ambientBlur,
                             tracks = visibleTracks,
                             downloading = downloading,
                             downloaded = downloaded,
@@ -356,7 +377,11 @@ internal fun ProviderCollectionScreen(
                             downloaded = track.isMarkedDownloaded(downloaded),
                             showDivider = index < visibleTracks.lastIndex,
                             backdrop = backdrop,
+                            hazeState = hazeState,
+                            liquidGlass = liquidGlass,
+                            themesEnabled = usePixelTheme,
                             isLightCover = isLightCover,
+                            bandColor = softerQueueSwipeBandColor(playlistBackground),
                             onPlay = onTrackPlay,
                             onDownload = onTrackDownload,
                             onAddToQueue = onTrackQueue,
@@ -385,6 +410,10 @@ internal fun ProviderCollectionScreen(
                             progress = downloading[track.downloadKey()],
                             downloaded = track.isMarkedDownloaded(downloaded),
                             backdrop = backdrop,
+                            hazeState = hazeState,
+                            liquidGlass = liquidGlass,
+                            themesEnabled = usePixelTheme,
+                            bandColor = softerQueueSwipeBandColor(middle),
                             onPlay = onTrackPlay,
                             onDownload = onTrackDownload,
                             onAddToQueue = onTrackQueue,
@@ -426,6 +455,7 @@ internal fun ProviderCollectionScreen(
             LibraryBackBar(
                 liquidGlass = liquidGlass,
                 backdrop = backdrop,
+                hazeState = hazeState,
                 onBack = onBack,
                 modifier = Modifier.align(Alignment.TopStart),
             )
@@ -438,7 +468,12 @@ internal fun ProviderCollectionScreen(
             onDismissRequest = { optionsOpen = false },
             anchorBounds = optionsAnchor,
             backdrop = backdrop,
+            hazeState = hazeState,
+            liquidGlass = liquidGlass,
+            themesEnabled = usePixelTheme,
             isLightCover = isLightCover,
+            playlistTitle = editedTitle,
+            playlistCoverUrl = activeCoverSource,
             canEditPlaylist = canEditPlaylist,
             onDownloadCollection = onDownloadCollection,
             onImportPlaylist = onImportPlaylist,
@@ -455,7 +490,7 @@ internal fun ProviderCollectionScreen(
             backdrop = backdrop,
             hazeState = hazeState,
             liquidGlass = liquidGlass,
-            themesEnabled = false,
+            themesEnabled = usePixelTheme,
             sortMode = sortMode,
             showAddedDate = false,
             playlistTitle = editedTitle,
@@ -465,26 +500,76 @@ internal fun ProviderCollectionScreen(
     }
 
     if (confirmDeleteCollection && canEditPlaylist && onDeleteCollection != null) {
-        AlertDialog(
-            onDismissRequest = { confirmDeleteCollection = false },
-            title = { Text("¿Eliminar «$editedTitle»?") },
-            text = { Text("Se quitará de YouTube Music y de Liora.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmDeleteCollection = false
-                        onDeleteCollection()
-                    },
-                ) {
-                    Text("Eliminar", color = Color(0xFFE56B6F))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDeleteCollection = false }) {
-                    Text("Cancelar")
-                }
-            },
-        )
+        if (usePixelTheme) {
+            AlertDialog(
+                onDismissRequest = { confirmDeleteCollection = false },
+                shape = RoundedCornerShape(28.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 0.dp,
+                icon = {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.errorContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = LioraIcons.Rounded.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                },
+                title = {
+                    Text(
+                        text = "¿Eliminar «$editedTitle»?",
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Se quitará de YouTube Music y de Liora.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            confirmDeleteCollection = false
+                            onDeleteCollection()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                    ) {
+                        Text("Eliminar")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDeleteCollection = false }) {
+                        Text("Cancelar", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                },
+            )
+        } else {
+            GlassStackedConfirmDialog(
+                title = "¿Eliminar «$editedTitle»?",
+                message = "Se quitará de YouTube Music y de Liora.",
+                confirmLabel = "ELIMINAR PLAYLIST",
+                liquidGlass = liquidGlass,
+                backdrop = backdrop,
+                hazeState = hazeState,
+                onDismiss = { confirmDeleteCollection = false },
+                onConfirm = {
+                    confirmDeleteCollection = false
+                    onDeleteCollection()
+                },
+            )
+        }
     }
 
     if (editSheetOpen && canEditPlaylist) {
@@ -518,6 +603,7 @@ private fun RemotePlaylistHero(
     description: String,
     pageBackground: Color,
     isLightCover: Boolean,
+    ambientBlur: ImageBitmap? = null,
     tracks: List<ProviderTrack>,
     downloading: Map<String, Float>,
     downloaded: Set<String>,
@@ -559,12 +645,52 @@ private fun RemotePlaylistHero(
             Color.White.copy(alpha = if (isLightCover) 0.34f else 0.24f),
         ),
     )
-    val playIconTint = lerp(pageBackground, Color.Black, 0.12f).copy(alpha = 0.74f)
-    val playLabelTint = lerp(pageBackground, Color.Black, 0.34f)
+    val playInkTint = lerp(pageBackground, Color.Black, 0.42f)
+    val playIconTint = playInkTint
+    val playLabelTint = playInkTint
     val descriptionText = description.trim()
     val shufflePhysics = rememberPrismalButtonPhysics()
     val downloadPhysics = rememberPrismalButtonPhysics()
 
+    Box(modifier = Modifier.fillMaxWidth()) {
+        if (ambientBlur != null) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.0f to Color.Black,
+                                0.50f to Color.Black.copy(alpha = 0.88f),
+                                0.78f to Color.Black.copy(alpha = 0.44f),
+                                1.0f to Color.Transparent,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
+            ) {
+                Image(
+                    bitmap = ambientBlur,
+                    contentDescription = null,
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                0.52f to Color.Black.copy(alpha = 0.12f),
+                                0.85f to Color.Black.copy(alpha = 0.24f),
+                                1.0f to Color.Black.copy(alpha = 0.30f),
+                            ),
+                        ),
+                )
+            }
+        }
     Column(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
@@ -572,44 +698,49 @@ private fun RemotePlaylistHero(
                 .aspectRatio(0.90f),
         ) {
             val autoCoverUrls = tracks.map { it.artworkUrl }
-            if (likedSongs) {
-                LikedSongsArtwork(
-                    modifier = Modifier.matchParentSize(),
-                    spotify = collection.providerId == "spotify",
-                )
-            } else if (coverSource.isNullOrBlank() &&
-                autoCoverUrls.any { !it.isNullOrBlank() }
-            ) {
-                PlaylistAutoArtwork(
-                    artworkUrls = autoCoverUrls,
-                    maxSizePx = 1280,
-                    iconSize = 96.dp,
-                    cornerRadius = 0.dp,
-                    modifier = Modifier.matchParentSize(),
-                )
-            } else {
-                SmartArtwork(
-                    source = coverSource,
-                    maxSizePx = 1280,
-                    iconSize = 96.dp,
-                    modifier = Modifier.matchParentSize(),
-                )
-            }
-
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.30f to Color.Transparent,
-                            0.55f to pageBackground.copy(alpha = 0.30f),
-                            0.78f to pageBackground.copy(alpha = 0.80f),
-                            0.92f to pageBackground.copy(alpha = 0.97f),
-                            1.0f to pageBackground,
-                        ),
-                    ),
-            )
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.0f to Color.Black,
+                                0.30f to Color.Black,
+                                0.56f to Color.Black.copy(alpha = 0.60f),
+                                0.78f to Color.Black.copy(alpha = 0.18f),
+                                0.94f to Color.Transparent,
+                                1.0f to Color.Transparent,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
+            ) {
+                if (likedSongs) {
+                    LikedSongsArtwork(
+                        modifier = Modifier.matchParentSize(),
+                        spotify = collection.providerId == "spotify",
+                    )
+                } else if (coverSource.isNullOrBlank() &&
+                    autoCoverUrls.any { !it.isNullOrBlank() }
+                ) {
+                    PlaylistAutoArtwork(
+                        artworkUrls = autoCoverUrls,
+                        maxSizePx = 1280,
+                        iconSize = 96.dp,
+                        cornerRadius = 0.dp,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                } else {
+                    SmartArtwork(
+                        source = coverSource,
+                        maxSizePx = 1280,
+                        iconSize = 96.dp,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                }
+            }
 
             Column(
                 modifier = Modifier
@@ -634,7 +765,7 @@ private fun RemotePlaylistHero(
                     Text(
                         text = subtitle,
                         fontSize = 13.sp,
-                        color = Color.White.copy(alpha = 0.68f),
+                        color = lerp(pageBackground, Color.White, 0.72f),
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -650,15 +781,15 @@ private fun RemotePlaylistHero(
                 .fillMaxWidth()
                 .padding(horizontal = 22.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
         ) {
             Box(
                 modifier = Modifier
                     .prismalButtonScale(shufflePhysics, pressLift = 3.dp)
-                    .size(54.dp)
+                    .size(52.dp)
                     .clip(CircleShape)
                     .background(sideButtonGlassTint)
-                    .border(1.dp, sideButtonRim, CircleShape)
+                    .border(0.5.dp, sideButtonRim, CircleShape)
                     .prismalButtonPress(shufflePhysics)
                     .clickable(enabled = tracks.isNotEmpty(), onClick = onShuffle),
                 contentAlignment = Alignment.Center,
@@ -667,43 +798,67 @@ private fun RemotePlaylistHero(
                     imageVector = LioraTransportIcons.Shuffle,
                     contentDescription = "Reproducir en aleatorio",
                     tint = Color.White,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(21.dp),
                 )
             }
 
-            Row(
+                        Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(54.dp)
+                    .height(52.dp)
+                    .widthIn(min = 192.dp)
                     .clip(CircleShape)
-                    .background(Color.White)
-                    .clickable(enabled = tracks.isNotEmpty(), onClick = onPlay)
-                    .padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
+                    .clickable(enabled = tracks.isNotEmpty(), onClick = onPlay),
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = LioraIcons.Default.PlayArrow,
-                    contentDescription = null,
-                    tint = playIconTint,
-                    modifier = Modifier.size(28.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "Reproducir",
-                    fontSize = 16.sp,
-                    color = playLabelTint,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(Color.White),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Row(
+                            modifier = Modifier.graphicsLayer(blendMode = BlendMode.DstOut),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = LioraIcons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.Black,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Reproducir",
+                                fontSize = 16.sp,
+                                color = Color.Black,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip,
+                            )
+                        }
+                    }
+                }
             }
 
             Box(
                 modifier = Modifier
                     .prismalButtonScale(downloadPhysics, pressLift = 3.dp)
-                    .size(54.dp)
+                    .size(52.dp)
                     .clip(CircleShape)
                     .background(sideButtonGlassTint)
-                    .border(1.dp, sideButtonRim, CircleShape)
+                    .border(0.5.dp, sideButtonRim, CircleShape)
                     .prismalButtonPress(downloadPhysics)
                     .clickable(enabled = tracks.isNotEmpty(), onClick = onDownloadCollection),
                 contentAlignment = Alignment.Center,
@@ -718,13 +873,13 @@ private fun RemotePlaylistHero(
                         imageVector = LioraIcons.Default.Check,
                         contentDescription = "Descargadas",
                         tint = Color.White,
-                        modifier = Modifier.size(23.dp),
+                        modifier = Modifier.size(21.dp),
                     )
                     else -> Icon(
                         imageVector = LioraIcons.Default.ArrowDownward,
                         contentDescription = "Descargar todo",
                         tint = Color.White,
-                        modifier = Modifier.size(23.dp),
+                        modifier = Modifier.size(21.dp),
                     )
                 }
             }
@@ -735,14 +890,23 @@ private fun RemotePlaylistHero(
             PlaylistExpandableBio(
                 text = descriptionText,
                 expanded = bioExpanded,
+                tintBase = pageBackground,
                 onToggle = { bioExpanded = !bioExpanded },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp),
             )
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 20.dp),
+                thickness = 0.5.dp,
+                color = lerp(pageBackground, Color.White, 0.16f),
+            )
+            Spacer(Modifier.height(4.dp))
         }
 
         Spacer(Modifier.height(10.dp))
+    }
     }
 }
 
@@ -754,7 +918,11 @@ private fun RemotePlaylistCleanTrackRow(
     downloaded: Boolean,
     showDivider: Boolean,
     backdrop: PrismalGlassLayer,
+    hazeState: HazeState,
+    liquidGlass: Boolean,
+    themesEnabled: Boolean,
     isLightCover: Boolean,
+    bandColor: Color,
     onPlay: () -> Unit,
     onDownload: () -> Unit,
     onAddToQueue: () -> Unit,
@@ -768,6 +936,7 @@ private fun RemotePlaylistCleanTrackRow(
         key = track.providerId to track.id,
         onAddToQueue = onAddToQueue,
         onSwipeToLike = onSwipeToLike,
+        bandColor = bandColor,
     ) { swipeModifier ->
         Column(
             modifier = swipeModifier
@@ -819,7 +988,7 @@ private fun RemotePlaylistCleanTrackRow(
                     Text(
                         text = track.artist,
                         fontSize = 13.sp,
-                        color = Color.White.copy(alpha = 0.56f),
+                        color = Color.White.copy(alpha = 0.58f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -836,29 +1005,34 @@ private fun RemotePlaylistCleanTrackRow(
                 downloaded -> Box(
                     modifier = Modifier
                         .padding(horizontal = 4.dp)
-                        .size(18.dp)
+                        .size(17.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.22f)),
+                        .background(Color.White.copy(alpha = 0.70f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = LioraIcons.Default.ArrowDownward,
                         contentDescription = "Descargada",
-                        tint = Color.White.copy(alpha = 0.78f),
+                        tint = Color.Black.copy(alpha = 0.78f),
                         modifier = Modifier.size(11.dp),
                     )
                 }
             }
 
-            Box(modifier = Modifier.lioraMenuAnchor { menuAnchor = it }) {
-                IconButton(onClick = { menuOpen = true }) {
-                    Icon(
-                        imageVector = LioraIcons.Default.MoreVert,
-                        contentDescription = "Opciones de ${track.title}",
-                        tint = Color.White.copy(alpha = 0.56f),
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .lioraMenuAnchor { menuAnchor = it }
+                    .clip(CircleShape)
+                    .clickable { menuOpen = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = LioraIcons.Default.MoreVert,
+                    contentDescription = "Opciones de ${track.title}",
+                    tint = Color.White.copy(alpha = 0.64f),
+                    modifier = Modifier.size(19.dp),
+                )
             }
         }
 
@@ -866,7 +1040,7 @@ private fun RemotePlaylistCleanTrackRow(
             HorizontalDivider(
                 modifier = Modifier.padding(start = 64.dp, end = 12.dp),
                 thickness = 0.5.dp,
-                color = Color.White.copy(alpha = 0.14f),
+                color = Color.White.copy(alpha = 0.16f),
             )
         }
         }
@@ -877,6 +1051,12 @@ private fun RemotePlaylistCleanTrackRow(
         onDismissRequest = { menuOpen = false },
         anchorBounds = menuAnchor,
         backdrop = backdrop,
+        hazeState = hazeState,
+        liquidGlass = liquidGlass,
+        themesEnabled = themesEnabled,
+        trackTitle = track.title,
+        trackArtist = track.artist,
+        trackArtworkUrl = track.artworkUrl ?: artworkFallback,
         isLightCover = isLightCover,
         downloaded = downloaded,
         progress = progress,
@@ -1029,7 +1209,7 @@ private fun CollectionActions(
             .fillMaxWidth()
             .padding(horizontal = 28.dp, vertical = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
     ) {
         CollectionCircleButton(
             liquidGlass = liquidGlass,
@@ -1048,12 +1228,12 @@ private fun CollectionActions(
 
         Row(
             modifier = Modifier
-                .weight(1f)
                 .height(56.dp)
+                .widthIn(min = 158.dp)
                 .clip(RoundedCornerShape(28.dp))
                 .background(MaterialTheme.colorScheme.onSurface)
                 .clickable { tracks.firstOrNull()?.let(onPlay) }
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = 26.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
@@ -1125,6 +1305,10 @@ private fun CollectionTrackRow(
     progress: Float?,
     downloaded: Boolean,
     backdrop: PrismalGlassLayer,
+    hazeState: HazeState,
+    liquidGlass: Boolean,
+    themesEnabled: Boolean,
+    bandColor: Color,
     onPlay: () -> Unit,
     onDownload: () -> Unit,
     onAddToQueue: () -> Unit,
@@ -1137,6 +1321,7 @@ private fun CollectionTrackRow(
         key = track.providerId to track.id,
         onAddToQueue = onAddToQueue,
         onSwipeToLike = onSwipeToLike,
+        bandColor = bandColor,
     ) { swipeModifier ->
         Row(
             modifier = swipeModifier
@@ -1210,58 +1395,82 @@ private fun CollectionTrackRow(
         }
     }
 
-    if (menuOpen) {
-        LioraGlassMenu(
-            expanded = true,
-            onDismissRequest = { menuOpen = false },
-            anchorBounds = menuAnchor,
-            backdrop = backdrop,
-            width = 246.dp,
-        ) {
-            LioraGlassMenuItem(
-                text = "Reproducir a continuación",
-                leadingIcon = { PlaylistMenuIcon(LioraIcons.Default.PlayArrow) },
+    LioraMenuHost(
+        expanded = menuOpen,
+        anchorBoundsInWindow = menuAnchor,
+        onDismiss = { menuOpen = false },
+        backdrop = backdrop,
+        hazeState = hazeState,
+        liquidGlass = liquidGlass,
+        themesEnabled = themesEnabled,
+        header = LioraMenuHeader(
+            title = track.title,
+            subtitle = track.artist.ifBlank { null },
+            artworkUrl = track.artworkUrl ?: artworkFallback,
+            trailingBadge = if (downloaded) "Offline" else null,
+        ),
+        quickActions = listOf(
+            LioraMenuQuickAction(
+                label = "Siguiente",
+                popoverLabel = "Reproducir a continuación",
+                icon = LioraIcons.Rounded.QueuePlayNext,
+                role = LioraMenuRole.Accent,
                 onClick = {
                     menuOpen = false
                     onPlayNext()
                 },
-            )
-            LioraGlassMenuItem(
-                text = "Añadir a la cola",
-                leadingIcon = { PlaylistMenuIcon(LioraIcons.Default.Add) },
+            ),
+            LioraMenuQuickAction(
+                label = "En cola",
+                popoverLabel = "Añadir a la cola",
+                icon = LioraIcons.AutoMirrored.Rounded.QueueMusic,
                 onClick = {
                     menuOpen = false
                     onAddToQueue()
                 },
-            )
-            LioraGlassMenuItem(
-                text = when {
+            ),
+            LioraMenuQuickAction(
+                label = when {
+                    downloaded -> "Descargada"
+                    progress != null -> "Bajando…"
+                    else -> "Descargar"
+                },
+                popoverLabel = when {
                     downloaded -> "Ya descargada"
                     progress != null -> "Descargando…"
                     else -> "Descargar"
                 },
+                role = if (downloaded) LioraMenuRole.Completed else LioraMenuRole.Default,
                 enabled = !downloaded && progress == null,
-                leadingIcon = {
+                leadingIcon = { tint ->
                     when {
-                        downloaded -> PlaylistMenuIcon(LioraIcons.Default.Check)
+                        downloaded -> Icon(
+                            imageVector = LioraIcons.Rounded.Check,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(22.dp),
+                        )
                         progress != null -> DownloadProgressRing(
                             progress = progress,
-                            size = 19.dp,
-                            color = Color.White.copy(alpha = 0.9f),
+                            size = 20.dp,
+                            color = tint,
                         )
-
-                        else -> PlaylistMenuIcon(LioraIcons.Default.Download)
+                        else -> Icon(
+                            imageVector = LioraIcons.Rounded.Download,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
                 },
                 onClick = {
                     menuOpen = false
                     onDownload()
                 },
-            )
-        }
-    }
+            ),
+        ),
+    )
 }
-
 @Composable
 private fun CollectionLoading(isPlaylist: Boolean = false) {
     Column(

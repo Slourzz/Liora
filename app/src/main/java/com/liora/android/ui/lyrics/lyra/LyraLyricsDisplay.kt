@@ -1,4 +1,4 @@
-package com.liora.android.ui.lyrics.lyrics.lyra
+package com.liora.android.ui.lyrics.lyra
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
