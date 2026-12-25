@@ -4,7 +4,6 @@
 
 ### Cliente minimalista de YouTube Music y música local
 
-= Proyecto vibecodeado =
 
 <p>
   <a href="https://github.com/Slourzz/Liora/releases/latest">
