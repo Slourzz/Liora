@@ -1,20 +1,24 @@
-# 🎵 Liora Music
+<div align="center">
 
-Reproductor de música local para Android, escrito en **Kotlin** con **Jetpack Compose** y **Media3 (ExoPlayer)**.
+<img src="./github-assets/LioraLogo.png" alt="Liora app icon" width="500" />
 
-Liora lee tu biblioteca de audio directamente del dispositivo (sin servidores, sin cuentas, sin internet) y la reproduce con un servicio en segundo plano, de modo que la música sigue sonando con la pantalla apagada o al salir de la app.
+### Minimalist YouTube Music & Local Client
+
+= Vibecoded project =
+
+English · [Español](README_ES.md)
+
+[**Download**](https://github.com/Slourzz/Liora/releases) · [**Features**](#features) · [**Contributing**](#contributing) · [**Discord**](https://discord.gg/nUNE9N5bNA) · [**Disclaimer**](#disclaimer)
+
+</div>
 
 ---
 
-## ✨ Características
+<div align="center">
 
-- 📚 **Biblioteca local**: descubre tus canciones usando `MediaStore` (título, artista, álbum, duración).
-- ▶️ **Reproducción en segundo plano** mediante `MediaSessionService` + `ExoPlayer`.
-- 🔔 **Notificación de medios** con controles del sistema y soporte de auriculares Bluetooth.
-- 🎨 **UI declarativa** en Jetpack Compose con Material 3.
-- 🔐 **Permisos por versión**: usa `READ_MEDIA_AUDIO` en Android 13+ y `READ_EXTERNAL_STORAGE` en versiones anteriores.
-- 📱 Compatible desde **Android 7.0 (API 24)**.
+<img src="./github-assets/preview.png" alt="Liora banner" width="100%" />
 
+<<<<<<< HEAD
 ## 🔌 Extensiones
 
 Liora admite **proveedores externos** que viven en un repositorio aparte
@@ -46,76 +50,109 @@ en un motor **Rhino** aislado, sin acceso a las clases de Java.
   servicio con su propia IPC; queda como mejora pendiente.
 
 ## 🧱 Stack técnico
+=======
+<h1><a id="features"></a>Features</h1>
+>>>>>>> origin/main
 
-| Componente | Versión |
-| --- | --- |
-| Kotlin | 2.2.10 (Kotlin integrado de AGP) |
-| Android Gradle Plugin | 9.3.1 |
-| Gradle | 9.5.0 |
-| Jetpack Compose BOM | 2026.02.01 |
-| Jetpack Media3 | 1.10.1 |
-| compileSdk / targetSdk / minSdk | 37 / 36 / 24 |
-| JDK | 21 |
+<table>
+<tr>
+<td width="50%" valign="top">
 
-> **Nota:** desde AGP 9.0 el plugin `org.jetbrains.kotlin.android` ya no se aplica; el soporte de Kotlin viene integrado en el propio plugin de Android.
+#### Playback
+- **YouTube Music** — Stream and search music through InnerTube.
+- **YouTube Music Library Sync** — Access your personal library.
+- **Local & Global Playback** — Combine local music and streaming.
+- **Spotify Playlist Import** — Import playlists into Liora.
+- **Automix** — Smooth transitions between tracks.
+- **Animated lyrics** — Word-synced Apple Music-style lyrics.
 
-## 📁 Estructura del proyecto
+#### Library
+- Access saved songs, albums and playlists.
+- Import external playlists and connect music services.
+- Manage local and streaming music together.
 
-```
-app/src/main/java/com/liora/android/
-├── LioraApplication.kt              # Application
-├── MainActivity.kt                  # Punto de entrada + permisos
-├── data/
-│   ├── model/Song.kt                # Modelo de canción
-│   └── repository/MediaRepository.kt# Lectura de MediaStore
-├── service/PlaybackService.kt       # MediaSessionService + ExoPlayer
-└── ui/
-    ├── screens/HomeScreen.kt        # Lista de canciones + mini-reproductor
-    └── viewmodel/MusicViewModel.kt  # Estado y conexión con MediaController
-```
+</td>
+<td width="50%" valign="top">
 
-## 🚀 Compilar
+#### Experience
+- **Pixel Material You** — Dynamic themes based on artwork.
+- **Liquid Glass** — Translucent surfaces and polished UI.
+- **Animated canvas** — Motion artwork on the player screen.
+- **Animated album covers** — Dynamic artwork while listening.
 
-Requisitos:
+#### Lyrics
+- **Normal** — Clean, fluid, word-synchronized lyrics powered by AMLL.
+- **Exaggerated** — Expressive lyrics powered by Spicy Lyrics.
 
-- JDK 17 o superior
-- Android SDK con la plataforma **API 37** instalada
-- Un archivo `local.properties` en la raíz con la ruta del SDK (no se versiona):
-  ```properties
-  sdk.dir=C\:\\Users\\TU_USUARIO\\AppData\\Local\\Android\\Sdk
-  ```
+</td>
+</tr>
+</table>
 
-Compilar el APK de depuración:
+</div>
 
-```powershell
-$env:JAVA_HOME = "C:\Program Files\Android\openjdk\jdk-21.0.8"
-.\gradlew.bat assembleDebug
-```
+## FAQ
 
-El APK queda en `app/build/outputs/apk/debug/app-debug.apk`.
+<details>
+<summary><strong>Is it safe to sign in with my YouTube / Spotify account?</strong></summary>
 
-Instalar en un dispositivo conectado:
+Yes. Liora only obtains the web session token when you sign in through the app; your password is never stored.
 
-```powershell
-.\gradlew.bat installDebug
-# o
-adb install -r app\build\outputs\apk\debug\app-debug.apk
-```
+</details>
 
-## 🗺️ Roadmap
+<details>
+<summary><strong>Do I have to sign in to use the app?</strong></summary>
 
-- [x] Compilación del proyecto (AGP 9 + Kotlin integrado)
-- [x] Lectura de la biblioteca local
-- [x] Reproducción en segundo plano
-- [ ] **Cola de reproducción**: siguiente / anterior y avance automático
-- [ ] Metadatos (título, artista, carátula) en la notificación
-- [ ] Carátulas de álbum en la lista y el mini-reproductor
-- [ ] Barra de progreso con *seek*
-- [ ] `ViewModel` obtenido con `viewModels()` para sobrevivir a la rotación
-- [ ] Permiso `POST_NOTIFICATIONS` también en Android 13 (API 33)
-- [ ] Pantallas de álbumes y artistas, búsqueda y favoritos
-- [ ] Ecualizador y ajustes
+No. Even without signing in, Liora handles song playback and search. Sign in only if you want to sync your YouTube Music / Spotify library or use Spotify Canvas.
 
-## 📄 Licencia
+</details>
 
-Por definir.
+<details>
+<summary><strong>What is a vibecoded project?</strong></summary>
+
+Liora is vibecoded: it is developed with the help of AI tools, guided by human ideas and direction.
+
+</details>
+
+<details>
+<summary><strong>Is Liora available for iOS?</strong></summary>
+
+No, it is only available for Android for now.
+
+</details>
+
+<details>
+<summary><strong>The app feels laggy or runs poorly, what should I do?</strong></summary>
+
+Send your report to our [Discord server](https://discord.gg/nUNE9N5bNA). Keep in mind that Liora is still in beta, so you may experience some performance issues.
+
+</details>
+
+<details>
+<summary><strong>Why isn't Liquid Glass turning on?</strong></summary>
+
+This may be because your Android version doesn't meet the requirements or your device has hardware limitations.
+
+</details>
+
+## Contributing
+
+Anyone is welcome to contribute to **Liora Music**! Whether it's bug fixes, UI refinements, translations, or new features:
+
+1. Fork the repository.
+2. Create a branch for your change (`git checkout -b feature/your-feature`).
+3. Commit your changes and open a Pull Request.
+
+Have ideas or want to discuss development? Join our [Discord server](https://discord.gg/nUNE9N5bNA).
+
+## Acknowledgments
+
+- [Spicy Lyrics](https://github.com/Spikerko/spicy-lyrics) — Animated synchronized lyrics engine
+- [AppleMusic-like Lyrics (AMLL)](https://github.com/amll-dev/applemusic-like-lyrics/tree/main) — Apple Music-style synchronized lyrics engine
+
+## Disclaimer
+
+Liora Music is an independent, open-source project and is not affiliated with, endorsed by, or connected to Google, YouTube, YouTube Music, or Spotify.
+
+## License
+
+This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**. See the `LICENSE` file for details.

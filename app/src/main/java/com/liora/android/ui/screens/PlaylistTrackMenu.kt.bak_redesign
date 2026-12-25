@@ -1,0 +1,154 @@
+package com.liora.android.ui.screens
+
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import com.liora.android.ui.components.DownloadProgressRing
+import com.liora.android.ui.components.LioraAnchoredMenuPopover
+import com.liora.android.ui.components.LioraIcons
+import com.liora.android.ui.components.LioraPopoverMenuDivider
+import com.liora.android.ui.components.LioraPopoverMenuRow
+import com.styropyr0.prismal.sources.PrismalGlassLayer
+import dev.chrisbanes.haze.HazeState
+
+/**
+ * Menú de opciones (3 puntos) de una canción dentro de una playlist.
+ * Usa [LioraAnchoredMenuPopover] (mismo estilo refractivo que el reproductor
+ * y las opciones globales de playlist) montado en el overlay raíz.
+ */
+
+private val DestructiveRed = Color(0xFFE56B6F)
+
+/** Opciones de una pista de una playlist creada en Liora. */
+@Composable
+internal fun LioraPlaylistTrackMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    anchorBounds: Rect,
+    backdrop: PrismalGlassLayer,
+    hazeState: HazeState,
+    liquidGlass: Boolean,
+    @Suppress("UNUSED_PARAMETER") isLightCover: Boolean,
+    canDownload: Boolean,
+    isOnline: Boolean,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onDownload: () -> Unit,
+    onAddToOtherPlaylist: (() -> Unit)?,
+    onRemove: () -> Unit,
+) {
+    LioraAnchoredMenuPopover(
+        expanded = expanded,
+        anchorBoundsInWindow = anchorBounds,
+        onDismiss = onDismissRequest,
+        backdrop = backdrop,
+        hazeState = hazeState,
+        liquidGlass = liquidGlass,
+        panelWidth = 248.dp,
+    ) {
+        LioraPopoverMenuRow(
+            label = "Reproducir a continuación",
+            icon = LioraIcons.Rounded.QueuePlayNext,
+            onClick = { onDismissRequest(); onPlayNext() },
+        )
+        LioraPopoverMenuRow(
+            label = "Añadir a la cola",
+            icon = LioraIcons.AutoMirrored.Rounded.QueueMusic,
+            onClick = { onDismissRequest(); onAddToQueue() },
+        )
+        if (canDownload && isOnline) {
+            LioraPopoverMenuRow(
+                label = "Descargar",
+                icon = LioraIcons.Rounded.Download,
+                onClick = { onDismissRequest(); onDownload() },
+            )
+        }
+        if (onAddToOtherPlaylist != null) {
+            LioraPopoverMenuRow(
+                label = "Añadir a otra playlist",
+                icon = LioraIcons.AutoMirrored.Rounded.PlaylistAdd,
+                onClick = { onDismissRequest(); onAddToOtherPlaylist() },
+            )
+        }
+        LioraPopoverMenuDivider()
+        LioraPopoverMenuRow(
+            label = "Quitar de la playlist",
+            icon = LioraIcons.Rounded.DeleteOutline,
+            iconTint = DestructiveRed,
+            labelColor = DestructiveRed,
+            onClick = { onDismissRequest(); onRemove() },
+        )
+    }
+}
+
+/** Opciones de una pista de una playlist remota (YouTube Music / Spotify). */
+@Composable
+internal fun ProviderPlaylistTrackMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    anchorBounds: Rect,
+    backdrop: PrismalGlassLayer,
+    hazeState: HazeState,
+    liquidGlass: Boolean,
+    @Suppress("UNUSED_PARAMETER") isLightCover: Boolean,
+    downloaded: Boolean,
+    progress: Float?,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onDownload: () -> Unit,
+) {
+    LioraAnchoredMenuPopover(
+        expanded = expanded,
+        anchorBoundsInWindow = anchorBounds,
+        onDismiss = onDismissRequest,
+        backdrop = backdrop,
+        hazeState = hazeState,
+        liquidGlass = liquidGlass,
+        panelWidth = 248.dp,
+    ) {
+        LioraPopoverMenuRow(
+            label = "Reproducir a continuación",
+            icon = LioraIcons.Rounded.QueuePlayNext,
+            onClick = { onDismissRequest(); onPlayNext() },
+        )
+        LioraPopoverMenuRow(
+            label = "Añadir a la cola",
+            icon = LioraIcons.AutoMirrored.Rounded.QueueMusic,
+            onClick = { onDismissRequest(); onAddToQueue() },
+        )
+        LioraPopoverMenuRow(
+            label = when {
+                downloaded -> "Ya descargada"
+                progress != null -> "Descargando…"
+                else -> "Descargar"
+            },
+            enabled = !downloaded && progress == null,
+            leadingIcon = {
+                when {
+                    downloaded -> Icon(
+                        imageVector = LioraIcons.Rounded.Check,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.50f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                    progress != null -> DownloadProgressRing(
+                        progress = progress,
+                        size = 19.dp,
+                        color = Color.White.copy(alpha = 0.9f),
+                    )
+                    else -> Icon(
+                        imageVector = LioraIcons.Rounded.Download,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.96f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            },
+            onClick = { onDismissRequest(); onDownload() },
+        )
+    }
+}

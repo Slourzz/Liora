@@ -1,0 +1,87 @@
+package com.liora.android.ui.components
+
+import dev.chrisbanes.haze.HazeState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.styropyr0.prismal.sources.PrismalGlassLayer
+@Composable
+fun ProviderCollectionOptionsGlassMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    anchorBounds: Rect,
+    backdrop: PrismalGlassLayer,
+    hazeState: HazeState,
+    liquidGlass: Boolean,
+    @Suppress("UNUSED_PARAMETER") isLightCover: Boolean,
+    canEditPlaylist: Boolean,
+    onDownloadCollection: () -> Unit,
+    onImportPlaylist: (() -> Unit)? = null,
+    onDeleteCollection: (() -> Unit)? = null,
+) {
+    val menuTextColor = Color.White.copy(alpha = 0.96f)
+    val destructiveColor = Color(0xFFE56B6F)
+
+    LioraAnchoredMenuPopover(
+        expanded = expanded,
+        anchorBoundsInWindow = anchorBounds,
+        onDismiss = onDismissRequest,
+        backdrop = backdrop,
+        hazeState = hazeState,
+        liquidGlass = liquidGlass,
+        panelWidth = 248.dp,
+    ) {
+        LioraPopoverMenuRow(
+            label = "Descargar todo",
+            leadingIcon = {
+                LioraCircleDownloadIcon(
+                    tint = menuTextColor,
+                    size = 20.dp,
+                )
+            },
+            onClick = {
+                onDismissRequest()
+                onDownloadCollection()
+            },
+        )
+
+        if (onImportPlaylist != null) {
+            LioraPopoverMenuDivider()
+            LioraPopoverMenuRow(
+                label = "Importar Playlist",
+                leadingIcon = {
+                    LioraImportPlaylistIcon(
+                        tint = menuTextColor,
+                        size = 20.dp,
+                    )
+                },
+                onClick = {
+                    onDismissRequest()
+                    onImportPlaylist()
+                },
+            )
+        }
+
+        if (canEditPlaylist && onDeleteCollection != null) {
+            LioraPopoverMenuDivider()
+            LioraPopoverMenuRow(
+                label = "Eliminar playlist",
+                labelColor = destructiveColor,
+                leadingIcon = {
+                    LioraTrashBinIcon(
+                        tint = destructiveColor,
+                        size = 20.dp,
+                    )
+                },
+                onClick = {
+                    onDismissRequest()
+                    onDeleteCollection()
+                },
+            )
+        }
+    }
+}
