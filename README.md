@@ -4,7 +4,6 @@
 
 ### Minimalist YouTube Music & Local Client
 
-= Vibecoded project =
 
 <p>
   <a href="https://github.com/Slourzz/Liora/releases/latest">
@@ -83,6 +82,13 @@ English · [Español](README_ES.md)
 <summary><strong>Is it safe to sign in with my YouTube / Spotify account?</strong></summary>
 
 Yes. Liora only obtains the web session token when you sign in through the app; your password is never stored.
+
+</details>
+
+<details>
+<summary><strong>Is Liora a vibecoded project?</strong></summary>
+
+Yes
 
 </details>
 
