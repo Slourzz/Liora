@@ -6,6 +6,27 @@
 
 = Vibecoded project =
 
+<p>
+  <a href="https://github.com/Slourzz/Liora/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Slourzz/Liora?style=flat-square&label=version" alt="Latest release" />
+  </a>
+  <a href="https://github.com/Slourzz/Liora/releases">
+    <img src="https://img.shields.io/github/downloads/Slourzz/Liora/total?style=flat-square&label=downloads" alt="Total downloads" />
+  </a>
+  <a href="https://github.com/Slourzz/Liora/stargazers">
+    <img src="https://img.shields.io/github/stars/Slourzz/Liora?style=flat-square&label=stars" alt="GitHub stars" />
+  </a>
+  <a href="https://github.com/Slourzz/Liora/blob/main/LICENSE">
+    <img src="https://img.shields.io/github/license/Slourzz/Liora?style=flat-square&label=license" alt="License" />
+  </a>
+</p>
+
+<p>
+  <a href="https://rookieenough.github.io/Orion-Data/app/?id=liora">
+    <img src="https://raw.githubusercontent.com/RookieEnough/Orion-Store/main/assets/orion-badge.png" alt="Get it on Orion Store" height="60" />
+  </a>
+</p>
+
 English · [Español](README_ES.md)
 
 [**Download**](https://github.com/Slourzz/Liora/releases) · [**Features**](#features) · [**Contributing**](#contributing) · [**Discord**](https://discord.gg/nUNE9N5bNA) · [**Disclaimer**](#disclaimer)
