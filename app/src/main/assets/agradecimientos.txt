@@ -1,0 +1,19 @@
+AGRADECIMIENTOS A PROYECTOS OPEN SOURCE
+
+Liora es posible gracias a la comunidad de código abierto y a los proyectos clave que potencian su motor de reproducción, efectos visuales e inteligencia artificial:
+
+• Prismal & Haze
+  Un agradecimiento especial a Chris Banes y a los desarrolladores de Prismal por los efectos avanzados de cristal líquido, refracción y desenfoque progresivo en vivo.
+
+• AndroidX Media3 / ExoPlayer
+  Por el motor de reproducción de audio y vídeo de alto rendimiento.
+
+• InnerTubeX, Jsoup & Mozilla Rhino
+  Por hacer posible el motor de extensiones, extracción de datos y ejecución de scripts de fuentes de música.
+
+• ML Kit, LiteRT, GenAI & ONNX Runtime
+  Por la tecnología de inteligencia artificial y procesamiento de lenguaje para la traducción local de letras de canciones.
+
+A todos los desarrolladores y comunidades open source que impulsan estas herramientas: ¡muchas gracias!
+
+

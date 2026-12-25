@@ -17,12 +17,17 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
 /**
- * Controla el progreso de colapso del área inferior (mini reproductor +
- * navegación), igual que Cloud: al bajar por la lista se comprime todo y al
- * subir se vuelve a expandir.
+ * Controla el colapso del área inferior (mini reproductor + navegación) al
+ * estilo de BitChord: en vez de seguir al dedo y re-morphar el cristal en cada
+ * fotograma de scroll (carísimo: recompone y redibuja todas las superficies
+ * Prismal), acumula el desplazamiento y, al pasar un umbral, cambia **una vez**
+ * de estado. El morph lo resuelve una animación corta, no el scroll.
  *
- * @param collapseDistancePx cuántos píxeles de scroll hacen falta para pasar
- *   del estado expandido al comprimido.
+ * Al bajar se comprime; al subir se expande. Cambiar de dirección reinicia la
+ * acumulación, así un rebote no alterna el estado a medias.
+ *
+ * @param collapseDistancePx desplazamiento acumulado necesario para cambiar de
+ *   estado (BitChord usa ~50 dp).
  */
 @Stable
 class BottomAreaCollapseController(
@@ -32,55 +37,63 @@ class BottomAreaCollapseController(
     var hasMiniPlayer by mutableStateOf(false)
         private set
 
-    /** Progreso objetivo: 0 = expandido, 1 = comprimido. */
+    /** Progreso objetivo: 0 = expandido, 1 = comprimido. La animación lo suaviza. */
     var target by mutableFloatStateOf(0f)
         private set
 
-    /** Verdadero mientras el dedo arrastra: se sigue al dedo sin animación. */
-    var directManipulation by mutableStateOf(false)
-        private set
+    /**
+     * Se conserva por compatibilidad con el consumidor, pero el área ya no se
+     * arrastra con el dedo: siempre se asienta con muelle desde 0 hasta 1.
+     */
+    val directManipulation: Boolean = false
+
+    private var accumulated = 0f
 
     val nestedScrollConnection = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-            if (!hasMiniPlayer || source != NestedScrollSource.UserInput) return Offset.Zero
-            if (abs(available.y) < .5f) return Offset.Zero
-            directManipulation = true
+            if (!hasMiniPlayer) return Offset.Zero
+            val delta = available.y
+            if (abs(delta) < .5f) return Offset.Zero
+
+            // Cambiar de dirección reinicia la cuenta: el umbral se mide en un
+            // solo sentido, como en BitChord.
+            if ((accumulated > 0f && delta < 0f) || (accumulated < 0f && delta > 0f)) {
+                accumulated = 0f
+            }
+            accumulated += delta
+
             // Bajar por la lista (Y negativa) comprime; subir expande.
-            target = (target - available.y / collapseDistancePx).coerceIn(0f, 1f)
+            if (accumulated <= -collapseDistancePx && target < 1f) {
+                target = 1f
+                accumulated = 0f
+            } else if (accumulated >= collapseDistancePx && target > 0f) {
+                target = 0f
+                accumulated = 0f
+            }
             return Offset.Zero
         }
 
-        override suspend fun onPreFling(available: Velocity): Velocity {
-            if (!hasMiniPlayer) return Velocity.Zero
-            directManipulation = false
-            target = when {
-                available.y < -420f -> 1f
-                available.y > 420f -> 0f
-                target >= .42f -> 1f
-                else -> 0f
-            }
-            return Velocity.Zero
-        }
+        override suspend fun onPreFling(available: Velocity): Velocity = Velocity.Zero
     }
 
     fun updateHasMiniPlayer(value: Boolean) {
         hasMiniPlayer = value
         if (!value) {
-            directManipulation = false
+            accumulated = 0f
             target = 0f
         }
     }
 
     /** Expande el área inferior (al tocar el círculo compacto). */
     fun expand() {
-        directManipulation = false
+        accumulated = 0f
         target = 0f
     }
 }
 
 @Composable
 fun rememberBottomAreaCollapseController(
-    collapseDistance: Dp = 176.dp,
+    collapseDistance: Dp = 56.dp,
 ): BottomAreaCollapseController {
     val density = LocalDensity.current
     val distancePx = with(density) { collapseDistance.toPx() }

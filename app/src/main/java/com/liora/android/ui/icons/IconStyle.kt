@@ -3,7 +3,7 @@ package com.liora.android.ui.icons
 import android.content.ComponentName
 import android.content.Context
 import androidx.annotation.DrawableRes
-import com.liora.android.R
+import com.liora.android.ui.components.LioraIcons
 
 /**
  * Estilos de icono disponibles para el launcher.
@@ -19,35 +19,41 @@ enum class IconStyle(
     val description: String,
     @param:DrawableRes val preview: Int,
 ) {
+    Monochromatic(
+        alias = "Monochromatic",
+        label = "Monocromático",
+        description = "Mantén presionado para alternar estilo",
+        preview = LioraIcons.Res.StyleMonochromatic,
+    ),
     Glass(
         alias = "Glass",
-        label = "Cristal",
-        description = "El degradado original con la nota de cristal",
-        preview = R.drawable.ic_style_glass,
-    ),
-    White(
-        alias = "White",
-        label = "Blanco glaciar",
-        description = "Nota azul noche sobre hielo",
-        preview = R.drawable.ic_style_white,
-    ),
-    Liora(
-        alias = "Liora",
-        label = "Liora",
-        description = "Nota multicolor con degradado pastel",
-        preview = R.drawable.ic_style_liora,
+        label = "Frosted",
+        description = "El degradado de cristal congelado",
+        preview = LioraIcons.Res.StyleGlass,
     ),
     Outline(
         alias = "Outline",
-        label = "Contorno",
-        description = "Trazo grueso minimalista sobre rosa melocotón",
-        preview = R.drawable.ic_style_outline,
+        label = "Contorneado",
+        description = "Trazo grueso minimalista",
+        preview = LioraIcons.Res.StyleOutline,
+    ),
+    White(
+        alias = "White",
+        label = "Glaciar",
+        description = "Nota azul noche sobre hielo",
+        preview = LioraIcons.Res.StyleWhite,
     ),
     Softblue(
         alias = "Softblue",
-        label = "Azul suave",
-        description = "Nota plana sobre rosa y azul suave",
-        preview = R.drawable.ic_style_softblue,
+        label = "SoftBlue",
+        description = "Nota plana sobre azul suave",
+        preview = LioraIcons.Res.StyleSoftblue,
+    ),
+    Predeterminado(
+        alias = "Predeterminado",
+        label = "Predeterminado",
+        description = "Icono oficial de Liora (estándar)",
+        preview = LioraIcons.Res.StylePredeterminado,
     );
 
     /** Componente del alias tal y como aparece en el manifiesto. */

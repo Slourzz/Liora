@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Tema de la ventana en modo oscuro: fondo oscuro, iconos claros.
+         Evita el destello blanco al abrir la app o una pantalla de noche. -->
+    <style name="Theme.LioraAndroid" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/liora_window_background</item>
+        <item name="android:colorBackground">@color/liora_window_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

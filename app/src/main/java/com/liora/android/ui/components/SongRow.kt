@@ -3,6 +3,7 @@ package com.liora.android.ui.components
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,16 +15,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -42,14 +50,31 @@ fun SongRow(
     subtitle: String? = null,
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
+    showDownloaded: Boolean = true,
+    trailingContent: (@Composable () -> Unit)? = null,
+    /** Deslizar hacia la derecha añade la canción a la cola manual. */
+    onSwipeToQueue: (() -> Unit)? = null,
+    /** Deslizar hacia la izquierda la suma a "Me gusta". */
+    onSwipeToLike: (() -> Unit)? = null,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-    ) {
+    QueueSwipeBox(
+        key = song.id,
+        onAddToQueue = onSwipeToQueue ?: {},
+        enabled = onSwipeToQueue != null,
+        onSwipeToLike = onSwipeToLike?.takeIf { onSwipeToQueue != null },
+        modifier = modifier,
+    ) { swipeModifier ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = swipeModifier
+                .clickable(onClick = onClick)
+                .padding(
+                    start = 16.dp,
+                    end = if (trailingContent != null) 4.dp else 16.dp,
+                    top = 8.dp,
+                    bottom = 8.dp,
+                ),
+        ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -64,22 +89,11 @@ fun SongRow(
                     ),
                 ),
         ) {
-            val artwork = rememberSongArtwork(song, sizePx = 144)
-            if (artwork != null) {
-                Image(
-                    bitmap = artwork,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Default.MusicNote,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
+            SongArtworkBox(
+                song = song,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
         Spacer(modifier = Modifier.width(14.dp))
@@ -107,13 +121,24 @@ fun SongRow(
             )
         }
 
+        if (showDownloaded) {
+            DownloadedCheck(
+                size = 18.dp,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+        }
+
         if (isCurrent && isPlaying) {
             Icon(
-                imageVector = Icons.Default.GraphicEq,
+                imageVector = LioraIcons.Default.GraphicEq,
                 contentDescription = "Reproduciendo",
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(20.dp),
             )
+        }
+
+        trailingContent?.invoke()
         }
     }
 }
