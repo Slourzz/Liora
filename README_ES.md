@@ -87,6 +87,13 @@ Sí. Liora únicamente obtiene el token de la sesión web cuando inicias sesión
 </details>
 
 <details>
+<summary><strong>Liora esta vibecodeado?</strong></summary>
+
+Si
+
+</details>
+
+<details>
 <summary><strong>¿Necesito iniciar sesión obligatoriamente?</strong></summary>
 
 No. Incluso sin iniciar sesión, Liora ya resuelve la reproducción y búsqueda de canciones. Inicia sesión solo si quieres sincronizar tu biblioteca de YouTube Music / Spotify o usar los Canvas de Spotify.
