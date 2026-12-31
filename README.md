@@ -34,7 +34,7 @@
 
 English · [Español](README_ES.md)
 
-[**Download**](https://github.com/Slourzz/Liora/releases) · [**Features**](#features) · [**Contributing**](#contributing) · [**Discord**](https://discord.gg/nUNE9N5bNA) · [**Disclaimer**](#disclaimer)
+[**Download**](https://github.com/Slourzz/Liora/releases) · [**Features**](#features) · [**Screenshots**](#screenshots) · [**Contributing**](#contributing) · [**Discord**](https://discord.gg/nUNE9N5bNA) · [**Disclaimer**](#disclaimer)
 
 </div>
 
@@ -78,6 +78,35 @@ English · [Español](README_ES.md)
 
 </td>
 </tr>
+</table>
+
+</div>
+
+---
+
+<div align="center">
+
+<h1><a id="screenshots"></a>Screenshots</h1>
+
+<table>
+  <tr>
+    <td width="25%"><img src="./github-assets/Meet.png" alt="Meet Liora" width="100%" /></td>
+    <td width="25%"><img src="./github-assets/Liora.png" alt="Liora Home" width="100%" /></td>
+    <td width="25%"><img src="./github-assets/Player.png" alt="Player" width="100%" /></td>
+    <td width="25%"><img src="./github-assets/Lyrics.png" alt="Lyrics" width="100%" /></td>
+  </tr>
+  <tr>
+    <td width="25%"><img src="./github-assets/Canvas.png" alt="Canvas" width="100%" /></td>
+    <td width="25%"><img src="./github-assets/Video.png" alt="Music Videos" width="100%" /></td>
+    <td width="25%"><img src="./github-assets/Library.png" alt="Library" width="100%" /></td>
+    <td width="25%"><img src="./github-assets/Playlist.png" alt="Playlist" width="100%" /></td>
+  </tr>
+  <tr>
+    <td width="25%"><img src="./github-assets/Artist.png" alt="Artist" width="100%" /></td>
+    <td width="25%"><img src="./github-assets/Search.png" alt="Search" width="100%" /></td>
+    <td width="25%"><img src="./github-assets/Home.png" alt="Home Second Style" width="100%" /></td>
+    <td width="25%"></td>
+  </tr>
 </table>
 
 </div>
